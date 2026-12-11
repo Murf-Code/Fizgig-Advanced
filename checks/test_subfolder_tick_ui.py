@@ -60,14 +60,23 @@ def test_one_tick_placed_on_the_start_tab_with_its_hint_on_hover():
 JS = r"""
 const {JSDOM} = require("jsdom"); const fs = require("fs");
 const html = fs.readFileSync(process.env.STATIC + "/index.html", "utf8");
-const card = html.match(/<div class="section-card accent-card">\s*<div class="card-title">Training folder[\s\S]*?id="folderOptions"><\/div>\s*<\/div>\s*<\/div>/)[0];
-const dom = new JSDOM("<body><div id='tab-start'>" + card + "</div><div id='trainingForm'></div></body>");
+const markup = new JSDOM(html);
+const card = markup.window.document.getElementById("folderOptions").closest(".section-card").outerHTML;
+const dom = new JSDOM("<body><div id='tab-start'>" + card + "</div><div id='trainingForm'></div></body>", {url:"http://localhost/"});
 global.window = dom.window; global.document = dom.window.document;
 const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
   return src.slice(a, src.indexOf("\n}\n", i) + 3); };
 const code = src.match(/const \$ = \(id\)[^\n]*\n/)[0] + src.match(/const el = \(tag[\s\S]*?\n};\n/)[0] +
-  fn("renderSections") + fn("renderPlaced") + fn("renderRow");
+  src.slice(src.indexOf("const TRAINING_MORE_FOLDERS="), src.indexOf("function trainingMoreFolderFor(")) +
+  src.slice(src.indexOf("const TRAINING_CORE_CARDS ="), src.indexOf("function trainingCoreSlot(")) +
+  src.slice(src.indexOf("const COMPACT_LEARNING_HELP_KEYS ="), src.indexOf("function renderRow(")) +
+  fn("advancedInto") + fn("explainParts") + fn("canonicalChoice") + fn("choiceAlias") + fn("choiceText") + fn("choiceTip") + fn("isVesper") + fn("renderSections") + fn("renderRow") + fn("renderPlaced");
+// This fixture exercises schema rendering; the bento and VRAM planner have separate Chromium tests.
+let choicePicker = null; const pendingForms = new Set();
+const buildTrainingBento = () => {};
+const triggerCheckBlock = () => document.createElement("div");
+
 const FORM = JSON.parse(process.env.FORM);
 const S = {fam: {form: FORM}, values: {TRAIN_SUBFOLDERS: false}, family: "krea2"};
 const onValue = (r, v) => { S.values[r.key] = v; };

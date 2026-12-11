@@ -222,10 +222,14 @@ def _flag(cmd, name):
 
 
 def test_form_row_and_default():
-    assert form.DEFAULTS["VALIDATION_GROUPS"] == "1"
+    assert form.DEFAULTS["VALIDATION_GROUPS"] == "2"
+    assert form.DEFAULTS["VALIDATION_IMAGES"] == "2"
     rows = {r["key"]: r for s in form.form(DESC)["sections"] for r in s["rows"]}
     row = rows["VALIDATION_GROUPS"]
-    assert row["kind"] == "choice" and row["choices"] == ["1", "2", "3"] and row["default"] == "1"
+    assert row["kind"] == "choice" and row["choices"] == ["1", "2", "3"] and row["default"] == "2"
+    assert rows["VALIDATION_IMAGES"]["default"] == "2"
+    assert rows["VALIDATION_HOLDOUT"]["label"] == "Validation images"
+    assert "VALIDATION_LOSS" not in rows
     assert "colour" not in row["hint"].lower() and "test" not in row["hint"].lower()
 
 
@@ -242,9 +246,9 @@ def test_command_line_carries_the_groups(tmp_path):
         st = _inputs(tmp_path, VALIDATION_LOSS=True, VALIDATION_GROUPS=val)
         cmd = launch.train_command(DESC, st, _Plan())
         assert _flag(cmd, "--validation_groups") == want, (val, want)
-        assert _flag(cmd, "--validation_images") == "4"
-    st = _inputs(tmp_path, VALIDATION_LOSS=True)                       # nothing set: the old default
-    assert _flag(launch.train_command(DESC, st, _Plan()), "--validation_groups") == "1"
+        assert _flag(cmd, "--validation_images") == "2"
+    st = _inputs(tmp_path, VALIDATION_LOSS=True)                       # new form default
+    assert _flag(launch.train_command(DESC, st, _Plan()), "--validation_groups") == "2"
 
 
 def test_holdout_pick_uses_the_groups(tmp_path):
@@ -295,9 +299,9 @@ def test_group_lines_shift_onto_the_average_and_keep_the_real_loss():
     js = open(os.path.join(ROOT, "web", "static", "app.js"), encoding="utf-8").read()
     assert "shifted onto the " in js and "average to compare their shape" in js
     assert "offset to the average" in js
-    # the form help and the training notes agree
+    # The setup hint describes the groups; the graph itself explains the overlay.
+    # Do not tie the numerical regression below to exact setup-help prose.
     form_src = open(os.path.join(ROOT, "families", "form.py"), encoding="utf-8").read()
-    assert "shifted onto the average so you can compare their shape" in form_src
     assert "under the average" not in form_src
     start = js.index("function valSections(val)")
     end = js.index("function vgMark(")
@@ -352,3 +356,25 @@ console.log(JSON.stringify(out));
     assert abs(out["dipG1"] - out["dipVal"]) < 1e-12
     assert abs(out["shiftSpan"] - out["valSpan"]) < 1e-12
     assert out["rawSpan"] > 0.04 and out["shiftSpan"] < 0.005
+
+
+def test_offer_retains_all_and_checks_snapshot_owner(tmp_path):
+    keys = ["a", "b", "c", "d"]
+    path = str(tmp_path / "owned.pt")
+    v = FixedValidation(keys, images=4)
+    v.snapshot_owner = "a"
+    v.snapshot_identity = [("cache", 1)]
+    v.snapshot_path = path
+    latents = torch.arange(8).reshape(4, 2)
+    v.offer({"item_keys": keys, "latents": latents})
+    assert v.ready and all(torch.equal(v.batches[k]["latents"], latents[i:i+1]) for i,k in enumerate(keys))
+    other = FixedValidation(keys, images=4)
+    other.snapshot_owner = "b"
+    other.snapshot_identity = v.snapshot_identity
+    assert other.restore(path) == "none" and not other.batches
+    other.snapshot_owner = "a"
+    assert other.restore(path) == "kept"
+    changed = FixedValidation(keys, images=4)
+    changed.snapshot_owner = "a"
+    changed.snapshot_identity = [("cache", 2)]
+    assert changed.restore(path) == "changed" and changed.seg == 1 and not changed.batches

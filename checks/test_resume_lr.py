@@ -100,4 +100,13 @@ def test_adaptive_keeps_its_rate_inside_new_bounds(caplog):
     with caplog.at_level(logging.INFO):
         opt, changed = _resume(sd, 1e-4, None, adaptive=AdaptiveLR(5e-5, 4e-4))
     assert changed and [g["lr"] for g in opt.param_groups] == [8e-5, 5e-5]
-    assert "inside the new adaptive LR Min/Max" in caplog.text
+    assert "inside the new adaptive LR emergency bounds" in caplog.text
+
+
+def test_starting_rate_resume_keeps_learned_rate_and_clamps_only_emergency_bounds():
+    sd = _paused(8e-5, None)
+    adaptive = AdaptiveLR.from_start(.00045)
+    adaptive.load_state_dict({"ceiling": .0006, "best_val": .2})
+    opt, changed = _resume(sd, .00045, None, adaptive=adaptive)
+    assert not changed and [g["lr"] for g in opt.param_groups] == [8e-5, 4e-5]
+    assert adaptive.ceiling == .0006 and adaptive.best_val == .2

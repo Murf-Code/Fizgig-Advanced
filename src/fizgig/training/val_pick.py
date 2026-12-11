@@ -48,19 +48,38 @@ def picked_list(value):
     return out
 
 
+def _absolute(k):
+    return k.startswith("/") or (len(k) >= 3 and k[1:3] == ":/")
+
+
 def resolve_picked(picked, keys):
-    """Picked file names/paths -> (the dataset's item keys for them, in pick order; the names not found). A name
-    matches a key with the same file stem (img01.png <-> the cache's img01); an exact key match wins."""
+    """Resolve to the selected media or its extensionless cache key, in pick order.
+
+    Directory-qualified picks never fall back to a bare stem elsewhere.
+    Legacy basename-only picks still match a unique stem, preferring the
+    root item over matches in nested folders.
+    """
     keys = sorted({str(k) for k in keys})
-    exact = {k: k for k in keys}
+    exact = set(keys)
     by_stem = {}
     for k in keys:
         by_stem.setdefault(_stem(k), []).append(k)
     found, missing = [], []
     for p in picked_list(picked):
-        # "sub/0001.png" (an Include sub-folders pick): the key under that sub-folder first, then any same stem
-        k = exact.get(p) or next((c for c in by_stem.get(_stem(p), []) if "/" in p.replace("\\", "/")
-                                  and _rel(c).endswith(_rel(p))), None) or next(iter(by_stem.get(_stem(p), [])), None)
+        k = p if p in exact else None
+        if k is None:
+            path = p.replace("\\", "/")
+            same_stem = by_stem.get(_stem(p), [])
+            relative = _rel(path)
+            matches = [c for c in same_stem if _rel(c) == relative]
+            if not matches:
+                if "/" not in path:
+                    matches = same_stem
+                elif not _absolute(path):
+                    matches = [c for c in same_stem if _absolute(c.replace("\\", "/"))
+                               and _rel(c).endswith(relative)]
+            if len(matches) == 1:
+                k = matches[0]
         if k is None:
             missing.append(p)
         elif k not in found:

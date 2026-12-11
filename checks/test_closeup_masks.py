@@ -150,4 +150,8 @@ def test_page_shows_the_note():
     js = open(os.path.join(ROOT, "src", "fizgig", "web", "static", "app.js"), encoding="utf-8").read()
     server = open(os.path.join(ROOT, "src", "fizgig", "web", "server.py"), encoding="utf-8").read()
     assert '"note": note' in server and "for name, pic, cover, found_by, note in shots" in server
-    assert '${p.note || "nothing found"}' in js and "p.cover && p.note ?" in js
+    caption = js.split("function maskShotCaption(p, wm) {", 1)[1].split("function wmTrace(", 1)[0]
+    assert 'maskShotCaption(p,' in js.split("function maskShotCaption(p, wm) {", 1)[0] + js.split("function wmTrace(", 1)[1]
+    assert '${p.note || "nothing found"}' in caption
+    assert 'p.cover ?' in caption and '% learned' in caption
+    assert 'p.note ? ` · ${p.note}`' in caption

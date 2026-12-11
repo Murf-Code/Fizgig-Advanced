@@ -16,7 +16,7 @@ from fizgig.families.registry import FAMILIES, get  # noqa: E402
 from fizgig.training import timestep_spread as TS  # noqa: E402
 
 SHAPES = {"krea2": (1, 16, 8, 8), "klein": (1, 128, 8, 8), "qwen_image21": (1, 16, 8, 8), "flux3": (1, 128, 8, 8),
-          "zimage": (1, 16, 8, 8), "anima": (1, 16, 8, 8), "sdxl": (1, 4, 8, 8)}
+          "zimage": (1, 16, 8, 8), "anima": (1, 16, 8, 8), "anima_29b": (1, 16, 8, 8), "sdxl": (1, 4, 8, 8)}
 OFFERED = set(SHAPES)
 
 
@@ -48,7 +48,7 @@ def _old_t(key, gen, n_tokens, min_t, max_t):
     if key == "zimage":
         s = _shift(torch.sigmoid(torch.randn(1, generator=gen)), 3.0)
         return float((min_t + (max_t - min_t) * s).reshape(-1)[0])
-    if key == "anima":
+    if key in ("anima", "anima_29b"):
         return float((min_t + (max_t - min_t) * torch.sigmoid(torch.randn(1, generator=gen))).reshape(-1)[0])
     if key == "sdxl":
         lo = int(round(min_t * 999))
@@ -377,3 +377,29 @@ def test_labels_old_and_new_names_map_to_same_values():
     for k in TS.PRESETS:
         assert TS.key(TS.LABELS[k]) == k and TS.key(k.capitalize()) == k
     assert TS.key("Model default") == "default" and TS.LABELS["detail"] == "Detail (clean end)"
+
+
+def test_preview_spec_matches_training_driver_parameters():
+    from fizgig.krea2.driver import _mu as krea_mu
+    from fizgig.klein.driver import _mu as klein_mu
+    from fizgig.qwen_image21.sampling import calculate_mu
+    from fizgig.flux3.sampling import ALPHA
+    from fizgig.zimage.pipeline import DEFAULT_SHIFT
+    for family, actual in [("krea2", krea_mu), ("klein", klein_mu), ("qwen_image21", calculate_mu)]:
+        d = TS.preview_spec(family)["dynamic"]
+        for tokens in (256, 961, 4096, 8192):
+            got = d["base_mu"] + (d["max_mu"] - d["base_mu"]) * (tokens - d["base_tokens"]) / (d["max_tokens"] - d["base_tokens"])
+            assert got == pytest.approx(actual(tokens), abs=1e-12)
+    assert TS.preview_spec("flux3")["native_shift"] == ALPHA
+    assert TS.preview_spec("zimage")["native_shift"] == DEFAULT_SHIFT
+    assert TS.preview_spec("zimage_base")["native_shift"] == DEFAULT_SHIFT
+    assert TS.preview_spec("anima")["native_shift"] == 1
+    assert TS.preview_spec("sdxl")["kind"] == "ddpm"
+    assert TS.preview_spec("moss_image") is None
+    for k, desc in FAMILIES.items():
+        if not desc.timestep_spread:
+            continue
+        r = _rows(desc)["TIMESTEP_SPREAD"]
+        spec = r["timestep_map"]
+        assert spec["family"] == k and spec["shift"] == TS.SHIFT and spec["width"] == TS.WIDTH
+        assert spec["window"] == bool(desc.train_areas)

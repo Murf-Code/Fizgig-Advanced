@@ -83,6 +83,9 @@ class PerfWatch:
         self._n = {k: 0 for k in self._sum}
         self.vram_peak = None
         self.vram_total = None
+        self.vram_source = None
+        self.torch_allocated_peak = None
+        self.torch_reserved_peak = None
         self.t0 = time.time()
         self._base = self._counts()
         self.last = {}
@@ -125,13 +128,28 @@ class PerfWatch:
             try:
                 m = nv.nvmlDeviceGetMemoryInfo(h)
                 s["vram_gb"], s["vram_total_gb"] = round(m.used / 2 ** 30, 2), round(m.total / 2 ** 30, 2)
+                s["vram_source"] = "device"
             except Exception:
                 pass
         elif self.gpu:
             try:
                 import torch
-                if torch.cuda.is_available():
+                if torch.cuda.is_initialized():
                     s["vram_gb"] = round(torch.cuda.memory_reserved(self.device_index) / 2 ** 30, 2)
+                    s["vram_source"] = "torch_reserved"
+            except Exception:
+                pass
+        if self.gpu:
+            try:
+                import torch
+                if torch.cuda.is_initialized():
+                    idx = self.device_index
+                    s["torch_allocated_gib"] = round(torch.cuda.memory_allocated(idx)/2**30, 3)
+                    s["torch_reserved_gib"] = round(torch.cuda.memory_reserved(idx)/2**30, 3)
+                    self.torch_allocated_peak = max(self.torch_allocated_peak or 0.,
+                                                    torch.cuda.max_memory_allocated(idx)/2**30)
+                    self.torch_reserved_peak = max(self.torch_reserved_peak or 0.,
+                                                   torch.cuda.max_memory_reserved(idx)/2**30)
             except Exception:
                 pass
         wait, busy, n = self._counts()
@@ -148,6 +166,11 @@ class PerfWatch:
                 self._sum[k] += s[k]
                 self._n[k] += 1
         if "vram_gb" in s:
+            # Do not mix allocator fallback peaks with device-wide observations.
+            source = s.get("vram_source")
+            if source != self.vram_source:
+                self.vram_peak, self.vram_total = None, None
+            self.vram_source = source
             self.vram_peak = max(self.vram_peak or 0.0, s["vram_gb"])
             self.vram_total = s.get("vram_total_gb", self.vram_total)
         self.samples += 1
@@ -197,8 +220,13 @@ class PerfWatch:
             out["wait_ms"], out["step_ms"] = round(1000 * dw / dn, 1), round(1000 * db / dn, 1)
         if self.vram_peak is not None:
             out["vram_peak_gb"] = self.vram_peak
+            out["vram_source"] = self.vram_source
             if self.vram_total:
                 out["vram_total_gb"] = self.vram_total
+        if self.torch_allocated_peak is not None:
+            out["torch_allocated_peak_gib"] = round(self.torch_allocated_peak, 3)
+        if self.torch_reserved_peak is not None:
+            out["torch_reserved_peak_gib"] = round(self.torch_reserved_peak, 3)
         out["hint"] = hint(out)
         return out
 

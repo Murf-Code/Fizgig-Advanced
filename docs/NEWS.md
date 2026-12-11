@@ -1,5 +1,25 @@
 # Fizgig news
 
+## Fizgig Advanced development (unreleased)
+
+**Three opt-in Krea 2 performance experiments.** Try **Attention without padding**, **Compile Blocks On** with eligible Standard LoRA Faster block swap, or **Half / Quarter** background for masked Standard LoRA. Off, Auto and All retain their previous behavior. [Benchmark instructions and full attribution](KREA2_UPSTREAM_PERFORMANCE.md). Thanks to knoic ([#427](https://github.com/shootthesound/Fizgig/pull/427), [#426](https://github.com/shootthesound/Fizgig/pull/426)) and Peter Neill ([Fizgig v9.9.3](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.3)). Advanced GPU gains are not yet measured.
+
+**Video captions from multiple frames.** For video-capable families using Qwen3-VL, choose **4** or **8** under **Frames per clip** to caption motion and changes. **1** still uses the middle frame, and still images and other captioners work as before. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/b9bb03b5), with thanks to [CognitiveDiffusion for #351](https://github.com/shootthesound/Fizgig/issues/351).
+
+**CAME optimizer.** Select CAME explicitly to try its confidence-guided updates and factored state. It uses the configured learning rate and can use Adaptive LR or a scheduler; existing presets are unchanged. Official MIT implementation by [Yang Luo](https://github.com/yangluo7/CAME), adapted from [Peter Neill’s Fizgig integration](https://github.com/shootthesound/Fizgig/commit/e647523b), with thanks to [sam00778 for #416](https://github.com/shootthesound/Fizgig/issues/416). [Prodigy + Schedule-Free remains under evaluation](PRODIGY_SCHEDULE_FREE_EVALUATION.md).
+
+**Vimoo memory and preview recovery.** Auto now budgets optimizer and adapter memory using the largest selected cached clip. Previews copy decoded pixels to CPU before float conversion, and the overlapping-tile retry stitches on CPU instead of allocating a full GPU canvas. Ported from [Hell-Bent-Fox’s upstream Fizgig PR #425](https://github.com/shootthesound/Fizgig/pull/425), with the ComfyUI tiling attribution and GPL-3.0 notice preserved.
+
+**Optional model-specific updates.** Set `FIZGIG_UPDATE_MY_MODELS_ONLY=1` before updating to fetch default preview LoRAs and training adapters only for configured model families. Normal updates and existing files are unchanged. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/45d4fdaf), with thanks to [Elzoz92 for #430](https://github.com/shootthesound/Fizgig/issues/430).
+
+**Studio: All blocks + / −.** Nudge all unlocked, applicable primary strengths by 0.05 with one undo step. The donor and each block’s enabled/disabled setting stay as they are. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/8ae69af2), with thanks to [DarkAlchy for #441](https://github.com/shootthesound/Fizgig/issues/441).
+
+**Fixed seeds for individual Samples prompts.** End one or more prompt lines with `--seed 77` to reuse that seed in every training preview round. Unmarked lines still follow the normal Seed setting. Use the same seed on a with-trigger and without-trigger pair to compare them. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/9a996539), with thanks to [NiceDragon8066 for #420](https://github.com/shootthesound/Fizgig/issues/420).
+
+**Optional compact Studio exports.** Use **Compact eligible epoch and LoRA mixes** when saving. This can reduce rank and file size while targeting at least 99.9% retained weight-update energy before export rounding. Leave it off to keep the existing exact export. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in [upstream Fizgig](https://github.com/shootthesound/Fizgig/commit/f7f0bc41), with thanks to [CognitiveDiffusion for #411](https://github.com/shootthesound/Fizgig/issues/411).
+
+**AVIF in Image Prep.** Mask making, Detail Crops, and Resize/Convert now include AVIF images. They preserve the existing mask/caption and source-file rules. Adapted from Peter Neill ([@shootthesound](https://github.com/shootthesound)) in upstream Fizgig: [masks](https://github.com/shootthesound/Fizgig/commit/74c337df), [detail crops](https://github.com/shootthesound/Fizgig/commit/05a73a51), and [resize/convert](https://github.com/shootthesound/Fizgig/commit/3c3e95c8).
+
 ## 17 Nov 2026: Royale renders part of a run, and Gizmo's crop box follows the mouse
 
 **LoRA Royale renders part of a run.** **Epochs from ... to ...** renders the stretch around an epoch you liked, and a finished run's folder lists its epochs again.

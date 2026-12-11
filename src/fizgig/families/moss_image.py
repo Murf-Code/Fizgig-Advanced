@@ -6,7 +6,7 @@ the model cards and pipeline_moss_image.py (huggingface.co/OpenMOSS-Team/MOSS-Im
 (huggingface.co/Comfy-Org/MOSS-Image) and ComfyUI's core support (Comfy-Org/ComfyUI PR #17095, merge e087d8f6cb).
 
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import (FamilyDescription, FamilyOption, LoRAFormat, ModelFile, SamplingSettings,
                                          SpeedLoRA, TextEncoderBuild)
 
@@ -373,6 +373,14 @@ MOSS_IMAGE = FamilyDescription(
         ("✨ MOSS-Image Fine-tune (1e-5)", _preset(16, lr=1e-5, ft=True)),
     ),
     options=(
+        FamilyOption(
+            key="MOSS_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+            choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+            default="All", section="masks", mode="lora",
+            hint="Keep the subject and border every step, and sample the outside background. "
+                 "With masks and fixed-batch Standard LoRA. Larger batches use individual forwards and one weighted update. May change how the subject blends into its surroundings.",
+            summary="Background: {}",
+        ),
         FamilyOption("MOSS_LORA_SFT", "Train attention only", kind="check", tokens="lora_sft=1",
                      hint="A LoRA or a fine-tune trains only attention (q, k, v, o), not the feed-forward layers. "
                           "Recommended on MOSS-Image SFT or a fine-tune of it, where training the feed-forward "

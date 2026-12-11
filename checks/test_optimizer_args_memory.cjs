@@ -1,0 +1,66 @@
+// Exercise the real optimizer selection block with lightweight form doubles.
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
+const source = fs.readFileSync(path.join(__dirname,"../src/fizgig/web/static/app.js"),"utf8");
+const start = source.indexOf("const PRODIGY_DEFAULT_ARGS =");
+const onValue = source.indexOf("function onValue(r, val) {");
+const end = source.indexOf("  if (!ctxIsLiveRun())", onValue);
+assert.ok(start >= 0 && onValue > start && end > onValue);
+const S = {values:{OPTIMIZER_TYPE:"adamw8bit",OPTIMIZER_ARGS:"betas=0.9,0.99",LEARNING_RATE:"2e-4"}};
+const c = {S,syncInputs(){},refreshStateSoon(){},saveStateSoon(){}};
+const pick = vm.runInNewContext(source.slice(start,end)+"\n}\n(v)=>onValue({key:'OPTIMIZER_TYPE'},v)",c);
+pick("muon_me");
+assert.match(S.values.OPTIMIZER_ARGS,/momentum=0.95/);
+assert.doesNotMatch(S.values.OPTIMIZER_ARGS,/betas=/);
+S.values.OPTIMIZER_ARGS="momentum=0.8 chunk_memory_mib=64";
+pick("adamw8bit");
+assert.equal(S.values.OPTIMIZER_ARGS,"betas=0.9,0.99");
+pick("muon_me");
+assert.equal(S.values.OPTIMIZER_ARGS,"momentum=0.8 chunk_memory_mib=64");
+pick("puresoap");
+S.values.OPTIMIZER_ARGS="max_precond_dim=256 weight_decay=0.02";
+pick("came");
+assert.equal(S.values.OPTIMIZER_ARGS,"");
+pick("puresoap");
+assert.equal(S.values.OPTIMIZER_ARGS,"max_precond_dim=256 weight_decay=0.02");
+pick("vesper_me");
+assert.match(S.values.OPTIMIZER_ARGS,/research_r13=compact/);
+S.values.OPTIMIZER_ARGS+=" budget_beta=0.9";
+pick("lora_tsd");
+assert.doesNotMatch(S.values.OPTIMIZER_ARGS,/research_r13/);
+S.values.OPTIMIZER_ARGS="magnitude_scale=4";
+pick("vesper_me");
+assert.match(S.values.OPTIMIZER_ARGS,/budget_beta=0.9/);
+pick("lora_tsd");
+assert.equal(S.values.OPTIMIZER_ARGS,"magnitude_scale=4");
+pick("torch.optim.SGD");
+assert.equal(S.values.OPTIMIZER_ARGS,"");
+S.values.OPTIMIZER_ARGS="momentum=0.9 nesterov=True";
+pick("adamw8bit");
+assert.equal(S.values.OPTIMIZER_ARGS,"betas=0.9,0.99");
+S.values=JSON.parse(JSON.stringify(S.values));
+pick("torch.optim.SGD");
+assert.equal(S.values.OPTIMIZER_ARGS,"momentum=0.9 nesterov=True");
+console.log("Per-optimizer recipes, Vesper separation and state roundtrip passed.");
+
+// Trying Schedule-Free must not overwrite the existing training settings.
+const previous={FAMILY_EMA:"0.99",FAMILY_EMA_CPU:true,MAX_GRAD_NORM:"1.5",
+  ADAPTIVE_LR:true,LEARNING_RATE:"0.00042"};
+S.values={OPTIMIZER_TYPE:"adamw",OPTIMIZER_ARGS:"betas=0.9,0.99",...previous};
+pick("prodigyplus");
+assert.equal(S.values.FAMILY_EMA,"Off");
+assert.equal(S.values.FAMILY_EMA_CPU,false);
+assert.equal(S.values.MAX_GRAD_NORM,"0");
+assert.equal(S.values.ADAPTIVE_LR,false);
+S.values.OPTIMIZER_ARGS="weight_decay=0.02";
+S.values=JSON.parse(JSON.stringify(S.values)); // draft save/reopen
+pick("adamw");
+for(const [key,value] of Object.entries(previous))assert.equal(S.values[key],value,key);
+assert.equal(S.values.OPTIMIZER_ARGS,"betas=0.9,0.99");
+assert.equal(S.values.__prodigyplus_previous,undefined);
+pick("prodigyplus");
+assert.equal(S.values.OPTIMIZER_ARGS,"weight_decay=0.02");
+pick("puresoap");
+assert.equal(S.values.LEARNING_RATE,"0.00025","another optimizer keeps its own starting rate");
+assert.equal(S.values.MAX_GRAD_NORM,"1.5");
+assert.equal(S.values.FAMILY_EMA,"0.99");

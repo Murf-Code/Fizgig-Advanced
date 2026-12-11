@@ -1,0 +1,72 @@
+name: Renderer steady-state audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [fizgig-wip]
+    paths:
+      - 'checks/bounded_playwright_capture.cjs'
+      - '.github/workflows/renderer-steady-state.yml'
+      - 'checks/profile_desktop_renderer.cjs'
+jobs:
+  steady-state:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [rotating, graph-no-log, log-only, graph-fixed-payload]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 3e57ece7510dc3b02dafa8acd0ac9d30252df598
+          path: audit-baseline
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          npx playwright install --with-deps chromium
+          python -m pip install pillow numpy
+      - name: Compare bounded repeated workloads in fresh processes
+        env:
+          FIZGIG_STRESS_VARIANT: ${{ matrix.variant }}
+          FIZGIG_STRESS_STEADY: "1"
+          FIZGIG_STRESS_TICKS: "2881"
+          FIZGIG_STRESS_QUIET: "120"
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          mkdir -p "$root/steady-profiles"
+          server=""
+          cleanup() {
+            if [[ -n "$server" ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
+            server=""
+          }
+          trap cleanup EXIT
+          failed=0
+          for revision in baseline candidate; do
+            if [[ "$revision" == baseline ]]; then checkout="$root/audit-baseline"; else checkout="$root"; fi
+            user_dir="$(mktemp -d)"
+            cd "$checkout"
+            FIZGIG_USER_DATA="$user_dir" python fizgig.py --web --host 127.0.0.1 --port 18947 >"$root/steady-profiles/$revision-server.log" 2>&1 &
+            server=$!
+            curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:18947/ >/dev/null
+            cd "$root"
+            if ! FIZGIG_STRESS_OUTPUT="$root/steady-profiles/$revision.json" node checks/profile_desktop_renderer.cjs; then
+              echo "::error::Steady-state measurement failed: $revision"
+              failed=1
+            fi
+            cleanup
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: steady-state-${{ matrix.variant }}
+          path: steady-profiles/
+          if-no-files-found: warn

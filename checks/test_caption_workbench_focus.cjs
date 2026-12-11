@@ -6,6 +6,7 @@ const fs=require("node:fs");
 const vm=require("node:vm");
 const app=fs.readFileSync("src/fizgig/web/static/app.js","utf8");
 const css=fs.readFileSync("src/fizgig/web/static/style.css","utf8");
+const html=fs.readFileSync("src/fizgig/web/static/index.html","utf8");
 const get=(start,end)=>{
   const a=app.indexOf(start),b=app.indexOf(end,a+start.length);
   assert(a>=0&&b>a,"Missing implementation "+start);
@@ -38,20 +39,21 @@ assert.match(app,/const end=Math.min\(items.length,studioThumbIndex\(offsets,bot
 assert.match(app,/thumbs\.revealPath=path=>revealIndex\(/);
 assert.match(app,/S\.cap\.studioThumbScrollTop=priorRail\.scrollTop/);
 assert.match(app,/thumbs\.addEventListener\("scroll",queueWindow,\{passive:true\}\)/);
-assert.match(app,/thumbs\.dataset\.rendered=String\(end-start\)/);
+assert.match(app,/CaptionThumbRail\.reconcile\(windowRows,mountedThumbs,start,end,/);
+assert.match(app,/thumbs\.dataset\.rendered=String\(mountedThumbs\.size\)/);
 assert.doesNotMatch(app,/const moreThumbs=el\(/);
 assert.match(css,/\.studio-thumb-rail\.is-windowed \.studio-thumb-window\{/);
 
 // The compact status must never imply success while a draft is unsaved.
-assert.match(app,/id:"studioLiveStatus"/);
+assert.match(html,/<button[^>]+id="captionStatusStar"[^>]+aria-controls="captionStatusDetail"/);
 assert.match(app,/if\(failedTask\)\{state="attention";label="Save failed";\}/);
 assert.match(app,/const savingTask=currentTasks\.some\(task=>task\.busy\|\|task\.pending\)/);
 assert.match(app,/else if\(status\?\.attention\)\{state="attention";label="Needs attention";\}/);
 assert.match(app,/state="saving";label="Saving…"/);
 assert.match(app,/state="pending";label="Pending next epoch"/);
 assert.match(app,/S\.cap\.studioStatusRefresh\?\.\(\)/);
-assert.match(app,/actionBar\.append\(learningToggle,learningFilter,viewButtons,liveStatus\)/);
-assert.match(css,/\.studio-workspace-status\[data-state="attention"\]/);
+assert.match(app,/captionStarStatus\(state,label,failedTask\?/);
+assert.match(css,/\.caption-bench-monogram\[data-state="attention"\]/);
 
 // Image remains a full-height stage; Remove/Crop have no large detached UI.
 assert.match(app,/const pictureActions=el\("div",\{class:"studio-image-toolbar"/);
@@ -59,3 +61,33 @@ assert.match(app,/sizeLabel\.hidden=tool!=="remove"/);
 assert.match(app,/applyImage\.hidden=!active/);
 assert.match(css,/\.studio-image-stage \.studio-preview-editing #meStage/);
 console.log("Focus-first Tags status and 11,400-image virtual rail checks passed");
+
+
+const ownershipContext={};
+vm.runInNewContext(get("function captionTextOwnsKeys(","function renderCaptionStudio("),ownershipContext);
+const owns=ownershipContext.captionTextOwnsKeys;
+const field={closest:()=>({})},plain={closest:()=>null},editable={isContentEditable:true};
+for(const [event,focus,expected] of [
+  [{target:field},plain,true],[{target:plain},field,true],
+  [{target:plain,composedPath:()=>[plain,editable]},plain,true],
+  [{target:editable},null,true],[{target:plain},plain,false],
+  [null,field,true],[null,null,false],
+  [{target:plain,composedPath:()=>[plain,{}]},plain,false]
+])assert.equal(owns(event,focus),expected);
+let keyHandler;
+const wire=app.match(/  \$\("tab-captions"\)\.addEventListener\("keydown", e => \{[\s\S]*?\n  \}\);/);
+assert.ok(wire);
+vm.runInNewContext(wire[0],{
+  $:()=>({addEventListener:(_,handler)=>{keyHandler=handler;}}),
+  document:{activeElement:plain},captionTextOwnsKeys:owns
+});
+for(const key of ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Enter"]){
+  for(const target of [field,plain]){
+    let stopped=false;
+    keyHandler({key,target,stopPropagation:()=>{stopped=true;},
+      preventDefault:()=>{assert.fail("Native caret movement must not be canceled");}});
+    assert.equal(stopped,target===field&&key.startsWith("Arrow"));
+  }
+}
+assert.match(app,/const typing=captionTextOwnsKeys\(e,document.activeElement\)/);
+console.log("18 caption keyboard ownership checks passed");

@@ -17,7 +17,7 @@ const pendingSource=section("async function mePendingTravel(","function meRatio(
   const S={imageFolder:"dataset",cap:{items:[],studioThumbPreloader:{forget:p=>forgot.push(p)}}};
   const m={folder:"dataset",name:"a.png",pic:{},mask:{},undo:[],redo:[],list:[{name:"a.png"}]};
   let fail=false;
-  const ctx=vm.createContext({S,capExt:()=>".txt",meState:()=>m,
+  const ctx=vm.createContext({S,capFolder:()=>S.cap.lossReview?.browseFolder||S.imageFolder,capWorkspaceExt:()=>".txt",meState:()=>m,
     api:async(path,body)=>{calls.push({path,body});if(fail)throw Error("disk failure");},
     loadCaptions:async()=>refreshes.push("render"),meStopRemoveWorker:()=>{},
     meRefreshFlags:async()=>{},meReload:async()=>true,meImgBar:()=>{},meDraw:()=>{},console});

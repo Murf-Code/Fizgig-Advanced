@@ -367,7 +367,7 @@ class YoloOnnxBackend:
 
     name = "yolo"
     has_gender = False
-    _sessions: Dict[str, object] = {}
+    _sessions: Dict[tuple, object] = {}
     _lock = threading.Lock()
 
     def __init__(self, model_path: str = "", conf: float = 0.35, iou: float = 0.5, classes=YOLO_FACE_CLASSES,
@@ -379,6 +379,7 @@ class YoloOnnxBackend:
                 self.model_path = here
         self.conf, self.iou, self.classes, self.providers = float(conf), float(iou), tuple(classes), list(providers)
         self._sess = None
+        self.cache_session = True
         self.names: Optional[Dict[int, str]] = None
         self.class_ids = None
         self.size = 640
@@ -410,9 +411,11 @@ class YoloOnnxBackend:
     def load(self):
         if self._sess is not None:
             return
-        path = self.resolve_path()
+        path = os.path.realpath(self.resolve_path())
+        st = os.stat(path)
+        key = (path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, tuple(self.providers))
         with self._lock:
-            sess = self._sessions.get(path)
+            sess = self._sessions.get(key) if self.cache_session else None
             if sess is None:
                 import onnxruntime as ort
                 from fizgig.utils import ort_telemetry
@@ -420,7 +423,11 @@ class YoloOnnxBackend:
                 so = ort.SessionOptions()
                 so.log_severity_level = 3
                 sess = ort.InferenceSession(path, sess_options=so, providers=self.providers)
-                self._sessions[path] = sess
+                if self.cache_session:
+                    for old in list(self._sessions):
+                        if old[0] == path and old != key:
+                            self._sessions.pop(old, None)
+                    self._sessions[key] = sess
         self._sess = sess
         inp = sess.get_inputs()[0]
         self._input = inp.name

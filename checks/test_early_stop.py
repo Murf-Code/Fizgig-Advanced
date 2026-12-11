@@ -6,6 +6,9 @@ import json
 import os
 import sys
 
+import pytest
+import torch
+
 from safetensors import safe_open
 from safetensors.torch import load_file
 
@@ -71,7 +74,7 @@ def test_every_n_steps_through_save_and_stop_and_resume(tiny, tmp_path, caplog):
     es = json.loads((out / "t-000002-state" / "training_state.json").read_text())["early_stop"]
     best, bad = es["best_step"], es["bad"]
     assert best <= SPE and bad == (SPE + 2 - best) // 2 and 0 < bad < 3   # the restore point holds the count
-    assert (out / "t-best.safetensors").exists()                     # its step has no numbered LoRA: kept on its own
+    assert list(out.glob("t-best-early-*-run*.safetensors"))
     os.remove(out / ".pause_requested")
     caplog.set_level("INFO")
     assert _run(T, cfg, out, resume=str(out / "t-000002-state"), **args) == "done"
@@ -91,7 +94,7 @@ def test_still_improving_runs_to_the_end_and_keeps_the_best(tiny, tmp_path, capl
     assert _run(T, cfg, out, validation_loss=True, validation_images=2, validation_early_stop=True,
                 validation_patience=2, learning_rate=1e-3) == "done"
     assert "stopping" not in caplog.text and "[early stop] didn't stop early" in caplog.text
-    assert (out / "t-best.safetensors").exists() and (out / "t-000003.safetensors").exists()
+    assert list(out.glob("t-best-early-*-run*.safetensors")) and (out / "t-000003.safetensors").exists()
 
 
 def test_off_without_validation(tiny, tmp_path, caplog):
@@ -107,8 +110,11 @@ def test_form_and_command(tmp_path):
     rows = {r["key"]: r for sec in form.form(desc)["sections"] if sec["id"] == "validation" for r in sec["rows"]}
     assert rows["VALIDATION_EARLY_STOP"]["kind"] == "check" and form.DEFAULTS["VALIDATION_EARLY_STOP"] is False
     assert form.DEFAULTS["VALIDATION_PATIENCE"] == "3"
-    st = form.state(desc, {**form.DEFAULTS})
+    st = form.state(desc, {**form.DEFAULTS, "VALIDATION_HOLDOUT": False})
     assert {"VALIDATION_EARLY_STOP", "VALIDATION_PATIENCE"} <= set(st["disabled"])   # Image Validation off
+    st = form.state(desc, {**form.DEFAULTS})
+    assert "VALIDATION_EARLY_STOP" not in st["disabled"]
+    assert "VALIDATION_PATIENCE" in st["disabled"]
     st = form.state(desc, {**form.DEFAULTS, "VALIDATION_LOSS": True})
     assert "VALIDATION_EARLY_STOP" not in st["disabled"] and "VALIDATION_PATIENCE" in st["disabled"]
     st = form.state(desc, {**form.DEFAULTS, "VALIDATION_LOSS": True, "VALIDATION_EARLY_STOP": True})
@@ -148,3 +154,305 @@ def test_server_note_and_outputs():
     assert 'and not _run.get("early_stop"))' in src                      # a pending Pause doesn't turn it into one
     js = open(os.path.join(ROOT, "src/fizgig/web/static/app.js"), encoding="utf-8").read()
     assert "const es = data.stop;" in js and '"lg-stop"' in js
+
+
+def test_owned_best_versions(tmp_path):
+    import pytest
+    from pathlib import Path
+    from fizgig.training.early_stop import keep_best, owned_best_path
+    a, ap = keep_best(tmp_path, "t", "run-a", lambda p: Path(p).write_bytes(b"A"))
+    b, bp = keep_best(tmp_path, "t", "run-b", lambda p: Path(p).write_bytes(b"B"))
+    assert ap != bp and not Path(owned_best_path(tmp_path, "t", "run-b", a)).exists()
+    assert owned_best_path(tmp_path, "t", "run-a", "../bad") is None
+    def fail(p):
+        Path(p).write_bytes(b"partial")
+        raise OSError("disk full")
+    with pytest.raises(OSError):
+        keep_best(tmp_path, "t", "run-a", fail)
+    assert Path(ap).read_bytes() == b"A" and Path(bp).read_bytes() == b"B"
+    assert len(list(tmp_path.glob("*.safetensors"))) == 2
+
+
+def test_continue_retains_original_best(tiny, tmp_path):
+    T, cfg = tiny
+    out = tmp_path / "continuation"
+    args = {**PLATEAU, "save_state_on_train_end": True}
+    assert _run(T, cfg, out, **args) == "done"
+    original = out / "original.safetensors"
+    original.write_bytes((out / "t.safetensors").read_bytes())
+    assert _run(T, cfg, out, resume=str(out / "t-000003-state"), **args) == "done"
+    assert _same(original, out / "t.safetensors")
+
+
+def test_owned_best_outputs_stay_grouped():
+    from fizgig.web.server import _CKPT
+    for stem in ("t-best-early-" + "a"*32 + "-run" + "b"*16,
+                 "t-best-val-run" + "a"*16 + "-step0000105",
+                 "t-best-train-step0000105", "t-best", "t-000001"):
+        assert _CKPT.match(stem).group(1) == "t"
+
+
+def test_best_retention_prunes_only_new_superseded_versions(tmp_path):
+    from pathlib import Path
+    from fizgig.training.early_stop import BestRetention, keep_best
+    write = lambda p: Path(p).write_bytes(b"model")
+    legacy_token, legacy = keep_best(tmp_path, "t", "r", write)
+    other_token, other = keep_best(tmp_path, "t", "other", write)
+    retention = BestRetention(tmp_path, "t", "r")
+    first, old = retention.keep(write)
+    second, active = retention.keep(write)
+    retention.prune(second)
+    assert not Path(old).exists()
+    assert Path(active).exists() and Path(legacy).exists() and Path(other).exists()
+
+
+def test_vesper_stop_waits_for_epoch_boundary():
+    from fizgig.training.early_stop import stop_at_boundary
+    assert not stop_at_boundary(epoch_only=True, epoch_finished=False)
+    assert stop_at_boundary(epoch_only=True, epoch_finished=True)
+    assert stop_at_boundary(epoch_only=False, epoch_finished=False)
+
+
+def test_embedded_best_recovers_after_external_copy_removed(tiny, tmp_path):
+    T, cfg = tiny
+    out = tmp_path / "embedded"
+    args = {**PLATEAU, "save_state_on_train_end": True}
+    assert _run(T, cfg, out, **args) == "done"
+    state = out / "t-000003-state"
+    from fizgig.training.state_safety import verified_state
+    assert verified_state(state, fresh=True)
+    assert _same(state / "early-best.safetensors", out / "t.safetensors")
+    original = out / "original.safetensors"
+    original.write_bytes((out / "t.safetensors").read_bytes())
+    for p in out.glob("t-best-early-*-run*.safetensors"):
+        p.unlink()
+    assert _run(T, cfg, out, resume=str(state), **args) == "done"
+    assert _same(original, out / "t.safetensors")
+
+
+@pytest.mark.parametrize("helper_returns", [True, False])
+def test_shared_round_checks_only_settled_weights(tiny, tmp_path, monkeypatch, caplog, helper_returns):
+    """Exercise the actual lead trainer's combine/recovery path through a file-protocol fixture."""
+    from pathlib import Path
+    from safetensors.torch import save_file
+    from fizgig.training import step_log
+    T, cfg = tiny
+    # A single picture per batch makes the helper's image split exact.
+    one = tmp_path / "single.toml"
+    one.write_text(Path(cfg).read_text().replace("batch_size = 2", "batch_size = 1"))
+    out = tmp_path / "shared"
+    monkeypatch.setattr(T, "_helper_share", lambda *a, **k: {"name": "fixture", "frac": .5, "every": 2})
+    write_json = T._write_json
+    def transport(path, data):
+        write_json(path, data)
+        if Path(path).name != "job.json":
+            return
+        folder = Path(path).parent
+        assert data["epochs"] == [1, 2]
+        if helper_returns:
+            initial = load_file(str(folder / "start.safetensors"))
+            save_file({k: torch.full_like(v, .001) for k, v in initial.items()},
+                      str(folder / "theirs.safetensors"))
+        else:
+            write_json(str(folder / "failed.json"), {"reason": "fixture"})
+    monkeypatch.setattr(T, "_write_json", transport)
+    caplog.set_level("INFO")
+    assert _run(T, str(one), out, max_train_epochs=2, save_every_n_epochs=2,
+                gradient_checkpointing=True, gradient_accumulation_steps=3,
+                validation_loss=True, validation_images=2, validation_every_steps=1,
+                validation_early_stop=True, validation_patience=100,
+                best_checkpoint_mode="validation", best_checkpoint_cooldown=1) == "done"
+    graph = step_log.read(step_log.loss_path(str(out), "t"))
+    assert [row[0] for row in graph["val"]] == [0, 16]
+    assert ("combined -" if helper_returns else "share didn't come back") in caplog.text
+    assert list(out.glob("t-best-val-run*-step*.safetensors"))
+    assert graph.get("stop") is None
+
+
+def test_vesper_early_stop_seals_epoch_and_continues(tiny, tmp_path, monkeypatch):
+    """Use the actual compact optimizer, with a deterministic plateau signal."""
+    from fizgig.training import vesper, step_log
+    from fizgig.training.val_loss import FixedValidation
+    from fizgig.training.state_safety import verified_state
+    T, cfg = tiny
+    monkeypatch.setattr(FixedValidation, "run", lambda *a, **k: (1.0, [1.0] * 4, 0.0))
+    out = tmp_path / "vesper"
+    args = {**PLATEAU, "optimizer_type": "lora_tsd", "optimizer_args": vesper.COMPACT_ARGS,
+            "learning_rate": .005, "ema_decay": .98, "validation_every_steps": 1,
+            "validation_patience": 1, "max_train_epochs": 4, "save_state_on_train_end": True}
+    assert _run(T, cfg, out, **args) == "done"
+    state = out / "t-000001-state"
+    assert verified_state(state, fresh=True)
+    meta = json.loads((state / "training_state.json").read_text())
+    assert meta["epoch"] == 1 and meta["global_step"] == SPE and "mid_epoch" not in meta
+    payload = torch.load(state / "vesper-wip.pt", weights_only=True, map_location="cpu")
+    assert payload["counter"] == SPE and payload["step"] == SPE
+    graph = step_log.read(step_log.loss_path(str(out), "t"))
+    assert graph["stop"]["step"] == SPE and graph["stop"]["best_step"] == 1
+    original = out / "original.safetensors"
+    original.write_bytes((out / "t.safetensors").read_bytes())
+    assert _run(T, cfg, out, resume=str(state), **args) == "done"
+    state2 = out / "t-000002-state"
+    assert verified_state(state2, fresh=True)
+    payload2 = torch.load(state2 / "vesper-wip.pt", weights_only=True, map_location="cpu")
+    assert payload2["counter"] == 2 * SPE and payload2["step"] == 2 * SPE
+    assert _same(original, out / "t.safetensors")
+
+
+def test_shared_round_real_cpu_helper_trainer(tiny, tmp_path, monkeypatch, caplog):
+    """Separate trainer processes exchange actual weights via the helper file protocol.
+
+    The transport is local disk, not the web Helpers network service or CUDA.
+    """
+    import shutil
+    import subprocess
+    import time
+    from pathlib import Path
+    from fizgig.training import step_log
+    T, cfg = tiny
+    one = tmp_path / "single.toml"
+    one.write_text(Path(cfg).read_text().replace("batch_size = 2", "batch_size = 1"))
+    out = tmp_path / "lead"
+    worker_dir = tmp_path / "worker-jobs"
+    worker_dir.mkdir()
+    worker_out = tmp_path / "worker-output"
+    worker_log = tmp_path / "worker.log"
+    runner = r"""
+import dataclasses, sys
+from pathlib import Path
+root, cfg, out, jobs = sys.argv[1:]
+sys.path[:0] = [str(Path(root) / "checks"), str(Path(root) / "src")]
+import torch
+from test_save_stop import TinyDriver, _CpuTorch
+from fizgig.families import registry, train as T
+registry.FAMILIES["zimage"] = dataclasses.replace(registry.FAMILIES["zimage"],
+    driver="test_save_stop:TinyDriver", batch_training=True)
+T.torch = _CpuTorch("torch")
+torch.cuda.reset_peak_memory_stats = lambda *a, **k: None
+torch.cuda.max_memory_reserved = lambda *a, **k: 0
+T.train_family("zimage", "x", cfg, out, "t", network_dim=4, network_alpha=4,
+    learning_rate=.001, lr_scheduler="constant", max_train_epochs=2,
+    seed=7, compile_blocks="off", gradient_checkpointing=True,
+    gradient_accumulation_steps=3, validation_loss=True, validation_images=2,
+    validation_every_steps=1, validation_early_stop=True, validation_patience=100,
+    share_worker=jobs)
+"""
+    monkeypatch.setattr(T, "_helper_share", lambda *a, **k: {"name": "cpu-worker", "frac": .5, "every": 2})
+    write_json = T._write_json
+    def transport(path, data):
+        write_json(path, data)
+        if Path(path).name != "job.json":
+            return
+        folder = Path(path).parent
+        start = worker_dir / "start.safetensors"
+        delta = worker_dir / "delta.safetensors"
+        shutil.copyfile(folder / "start.safetensors", start)
+        write_json(str(worker_dir / "round.job.json"), {**data, "start": str(start), "out": str(delta)})
+        # A separate Python process has its own real trainer, optimizer and RNG.
+        with worker_log.open("w") as log:
+            proc = subprocess.Popen([sys.executable, "-c", runner, ROOT, str(one), str(worker_out),
+                                     str(worker_dir)], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 90
+                done = worker_dir / "round.done.json"
+                while not done.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.1)
+                assert done.exists(), worker_log.read_text(errors="replace")
+                result = json.loads(done.read_text())
+                assert result["ok"] and result["steps"] == 8
+                weights = load_file(str(delta))
+                assert weights and any(torch.count_nonzero(v).item() for v in weights.values())
+                shutil.copyfile(delta, folder / "theirs.safetensors")
+                (worker_dir / "stop").touch()
+                assert proc.wait(timeout=15) == 0, worker_log.read_text(errors="replace")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=10)
+    monkeypatch.setattr(T, "_write_json", transport)
+    caplog.set_level("INFO")
+    assert _run(T, str(one), out, max_train_epochs=2, save_every_n_epochs=2,
+                lr_scheduler="constant", gradient_checkpointing=True, gradient_accumulation_steps=3,
+                validation_loss=True, validation_images=2, validation_every_steps=1,
+                validation_early_stop=True, validation_patience=100,
+                best_checkpoint_mode="validation", best_checkpoint_cooldown=1) == "done"
+    graph = step_log.read(step_log.loss_path(str(out), "t"))
+    assert [row[0] for row in graph["val"]] == [0, 16]
+    assert "combined -" in caplog.text
+    assert list(out.glob("t-best-val-run*-step*.safetensors"))
+    assert "[validation] step" not in worker_log.read_text(errors="replace")
+
+
+@pytest.mark.parametrize("accum", [1, 2, 4, 8])
+@pytest.mark.parametrize("frac", [.375, .625])
+@pytest.mark.parametrize("helper_returns", [True, False])
+def test_shared_scheduler_uneven_split(tiny, tmp_path, monkeypatch, accum, frac, helper_returns):
+    """Measure the actual lead scheduler with an uneven eight-image split.
+
+    The global schedule must match a full-dataset run even when a helper
+    fails and its images are caught up locally. Preserve local optimizer cadence.
+    """
+    import math
+    from pathlib import Path
+    from safetensors.torch import save_file
+    T, cfg = tiny
+    one = tmp_path / "scheduler-single.toml"
+    one.write_text(Path(cfg).read_text().replace("batch_size = 2", "batch_size = 1"))
+    out = tmp_path / "scheduler-share"
+    monkeypatch.setattr(T, "_helper_share", lambda *a, **k: {"name": "fixture", "frac": frac, "every": 2})
+    write_json = T._write_json
+    local_steps = []
+    def transport(path, data):
+        write_json(path, data)
+        if Path(path).name == "lead.json":
+            local_steps.append(data["steps"])
+        if Path(path).name == "job.json":
+            folder = Path(path).parent
+            if helper_returns:
+                initial = load_file(str(folder / "start.safetensors"))
+                save_file({k: torch.zeros_like(v) for k, v in initial.items()},
+                          str(folder / "theirs.safetensors"))
+            else:
+                write_json(str(folder / "failed.json"), {"reason": "fixture"})
+    monkeypatch.setattr(T, "_write_json", transport)
+    build = T._step_scheduler
+    schedules, optimizer_positions, clock_positions = [], [], []
+    effective_rates, updated_weights = [], []
+    before = []
+    def record(*args, **kwargs):
+        scheduler = build(*args, **kwargs)
+        schedules.append(scheduler)
+        def before_step(opt, *_):
+            optimizer_positions.append(scheduler.last_epoch)
+            effective_rates.append(opt.param_groups[0]["lr"])
+            before[:] = [(p, p.detach().clone()) for g in opt.param_groups for p in g["params"]]
+        def after_step(*_):
+            updated_weights.append(any(not torch.equal(p, old) for p, old in before))
+        scheduler.optimizer.register_step_pre_hook(before_step)
+        scheduler.optimizer.register_step_post_hook(after_step)
+        original_step = scheduler.step
+        def clock_step(*a, **k):
+            result = original_step(*a, **k)
+            clock_positions.append(scheduler.last_epoch)
+            return result
+        scheduler.step = clock_step
+        return scheduler
+    monkeypatch.setattr(T, "_step_scheduler", record)
+    assert _run(T, str(one), out, max_train_epochs=2, save_every_n_epochs=2,
+                lr_scheduler="linear", lr_warmup_steps=2,
+                gradient_checkpointing=True, gradient_accumulation_steps=accum) == "done"
+    assert len(schedules) == 1 and local_steps == [2 * (8 - round(8 * frac))]
+    actual = schedules[0].last_epoch
+    expected = 2 * math.ceil(8 / accum)
+    assert actual == expected
+    assert clock_positions == list(range(1, expected + 1))
+    local = 2 * math.ceil((8 - round(8 * frac)) / accum)
+    catchup = 0 if helper_returns else math.ceil(2 * round(8 * frac) / accum)
+    assert len(optimizer_positions) == local + catchup
+    assert optimizer_positions == sorted(optimizer_positions)
+    assert all(0 <= pos < expected for pos in optimizer_positions[:local])
+    assert optimizer_positions[local:] == [expected] * catchup
+    assert all(lr > 0 for lr in effective_rates[local:])
+    if catchup:
+        assert all(updated_weights[local:])
+    assert [g["lr"] for g in schedules[0].optimizer.param_groups] == schedules[0].get_last_lr()

@@ -13,7 +13,7 @@ Two things matter for a LoRA and pull against the "more optimizers is better" in
   produce a fried LoRA and a bug report, so `create_optimizer` warns loudly on the record when
   the LR looks wrong for the family. Prodigy estimates the rate itself (`d`) and takes `lr=1.0` as a
   multiplier; Muon with `adjust_lr_fn=match_rms_adamw` matches AdamW's step size, so AdamW's rates
-  apply. (CAME stays out; see the note above _CATALOG.)
+  apply. CAME uses the rate it is given, like Adafactor.
 
 Free-form `module.path.ClassName` is accepted too, so a user who pip-installs something exotic
 does not need a Fizgig release to use it.
@@ -31,162 +31,39 @@ import torch
 
 logger = logging.getLogger(__name__)
 
-# Default Prodigy LoRA kwargs (auto-filled in the UI's Optimizer Args box when prodigy is selected,
-# and applied as defaults in create_optimizer unless overridden in Optimizer Args).
-PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True"
-PRODIGY_ONLY_KEYS = ("decouple", "d_coef", "use_bias_correction", "safeguard_warmup",
-                     "d0", "beta3", "growth_rate", "slice_p", "fsdp_in_use")
-
-# Default Muon LoRA kwargs (RMS-matched to AdamW so standard 1e-4..2e-4 LRs and schedulers apply).
-MUON_DEFAULT_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5"
-MUON_ONLY_KEYS = ("adjust_lr_fn", "momentum", "nesterov", "ns_steps", "ns_coefficients")
-# PoLoRA's own Optimizer Args (fizgig/training/polora, Apache-2.0). The UI pre-fills magnitude_scale=3; other defaults live in
-# the Polora class. ns_steps is shared with Muon, so it is not stripped when switching between the two.
-POLORA_ONLY_KEYS = ("magnitude_scale", "curvature_beta", "beta1", "delta", "higham_iters", "compile",
-                    "decay_start", "decay_type", "log_norms_every")
-# SOAP's (fizgig/training/soap.py, MIT) and LoRA-TSD's (fizgig/training/lora_tsd.py, MIT) own Optimizer Args.
-# LoRA-TSD shares momentum and ns_steps with Muon: they're kept for it.
-SOAP_ONLY_KEYS = ("shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims", "precondition_1d",
-                  "normalize_grads", "data_format", "correct_bias")
-LORA_TSD_ONLY_KEYS = ("ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every")
-# the Muon keys each pair-wise optimizer reads too (not stripped for it)
-_SHARED_MUON_KEYS = {"polora": ("ns_steps",), "lora_tsd": ("ns_steps", "momentum")}
-# PoLoRA's keys LoRA-TSD reads too (not stripped for it): magnitude_scale, pre-filled at 3 for both
-SHARED_POLORA_KEYS = {"lora_tsd": ("magnitude_scale",)}
-
-
-def _strip_keys(raw: str, default_str: str, only_keys: tuple[str, ...]) -> str:
-    s = (raw or "").strip()
-    if not s or s == default_str:
-        return ""
-    kept, had_special = [], False
-    for tok in s.split():
-        key = tok.partition("=")[0].strip()
-        if key in only_keys:
-            had_special = True
-        else:
-            kept.append(tok)
-    if had_special and all(k.partition("=")[0].strip() == "weight_decay" for k in kept):
-        return ""
-    return " ".join(kept)
-
-
-def strip_prodigy_args(raw: str) -> str:
-    """Remove Prodigy-specific key=value tokens from an Optimizer Args string when switching to
-    another optimizer."""
-    return _strip_keys(raw, PRODIGY_DEFAULT_ARGS, PRODIGY_ONLY_KEYS)
-
-
-def strip_muon_args(raw: str) -> str:
-    """Remove Muon-specific key=value tokens from an Optimizer Args string when switching to
-    another optimizer."""
-    return _strip_keys(raw, MUON_DEFAULT_ARGS, MUON_ONLY_KEYS)
-
-
-def strip_polora_args(raw: str, to: str = "") -> str:
-    """Remove PoLoRA-specific key=value tokens from an Optimizer Args string when switching to
-    another optimizer (`to`: the one it switches to - LoRA-TSD keeps magnitude_scale)."""
-    keep = SHARED_POLORA_KEYS.get((to or "").strip().lower(), ())
-    return _strip_keys(raw, "", tuple(k for k in POLORA_ONLY_KEYS if k not in keep))
-
-
-# they never fall back to AdamW (#292)
-NEW_OPTIMIZERS = ("prodigy", "muon", "automagic4", "polora", "soap", "lora_tsd")
-PAIR_OPTIMIZERS = ("polora", "lora_tsd")     # trained as (down, up) pairs: polora_pairs(net), plain LoRA only
-
-# name -> (import to test, one-line description shown in the GUI/CLI help)
-# Removed by decision (2026-07-28): prodigy, came, adafactor — the "manage their own LR"
-# family. They fight Adaptive LR by design (prodigy wants lr=1.0 as a multiplier, adafactor
-# relative_step stores lr=None, came is an Adafactor variant), two of the three needed
-# external packages, and both prodigy and adafactor caused real bugs (silent AdamW fallback
-# at lr=1.0; TypeError against the adaptive watcher). Exotic optimizers remain available
-# via the full module.path.ClassName form.
-# Prodigy came back with #292 (@Murf-Code): vendored (fizgig/training/prodigy.py, no package),
-# Adaptive LR and the scheduler stand down for it (owns_its_rate), and it never falls back to
-# AdamW. CAME stays out; Adafactor came back at a fixed rate (#312, see its entry).
-_CATALOG = {
-    "adamw8bit":          ("bitsandbytes", "AdamW, 8-bit state (default — the validated recipe)"),
-    "adamw":              (None,           "AdamW, fp32 state, CUDA-fused where available"),
-    # Back 9 Nov 2026 (#312) at a FIXED rate (relative_step off, the rate is the Learning Rate box), so Adaptive LR
-    # and the scheduler drive it like any other: the old bugs came from relative_step's lr=None. Every full
-    # fine-tune trains on it by default.
-    "adafactor":          ("transformers",  "Adafactor - factored state, far smaller than AdamW's; the fine-tune default"),
-    "pagedadamw8bit":     ("bitsandbytes", "AdamW8bit that pages state to CPU under pressure"),
-    "ademamix8bit":       ("bitsandbytes", "AdEMAMix — second slow EMA, aimed at long runs"),
-    "pagedademamix8bit":  ("bitsandbytes", "AdEMAMix8bit with CPU paging"),
-    "lion8bit":           ("bitsandbytes", "Lion — sign updates; use ~1/10 the AdamW LR"),
-    # PoLoRA, vendored (fizgig/training/polora, Apache-2.0): trains each LoRA's down/up pair together.
-    # Sets its own step size from the Learning Rate (no scheduler, no Adaptive LR). Chris's runs: 2e-2 with
-    # magnitude_scale=2 to 3. Needs a plain LoRA (not LoKR).
-    "polora":             (None,           "PoLoRA - trains each down/up pair together, sets its own step size (no scheduler; Adaptive LR and per-image LR move its learning rate, magnitude_scale stays as set). LR 2e-2 with magnitude_scale=3 (pre-filled; 2.5-3 works well at LR 2e-2); its factor sizes are logged every 25 steps (log_norms_every=50 changes that)"),
-    # Ostris's Automagic v3, vendored (fizgig/training/automagic3.py, MIT). One learning rate per
-    # parameter group, nudged up while update signs hold steady and down while they alternate;
-    # the LR given is only its START (1e-6 is its own default). MiniMax H3 LoRA experiment,
-    # 17 Sep 2026 — unmeasured against the AdamW recipe until an A/B says otherwise.
-    "automagic3":         (None,           "Automagic v3 (Ostris) — sets its own learning rate from the update signs; "
-                                            "the LR box is its start, 1e-6 recommended. Experiment"),
-    # Automagic v4 (fizgig/training/automagic4.py, MIT): v3 plus a per-weight brake on the most
-    # sensitive weights and a rate controller that settles instead of annealing to zero.
-    "automagic4":         (None,           "Automagic v4 (Ostris) — like v3, sets its own learning rate, and evens "
-                                            "out how hard each weight is pushed; the LR box is its start, 1e-6 "
-                                            "recommended"),
-    "prodigy":            (None,           "Prodigy — estimates the learning rate itself; the Learning Rate box is "
-                                            "locked to 1.0 (a multiplier)"),
-    "muon":               (None,           "Muon — orthogonalized momentum, step size matched to AdamW's, so AdamW's "
-                                            "learning rates apply"),
-    # SOAP, vendored (fizgig/training/soap.py, MIT): Adam in the eigenbasis of Shampoo's preconditioner. A test option
-    # for the smaller models' LoRAs (Anima, SDXL) - two preconditioner matrices per weight, refreshed every 10 steps.
-    "soap":               (None,           "SOAP - Adam run in Shampoo's eigenbasis; AdamW's learning rates apply. "
-                                            "Slower and heavier than AdamW - an experiment for smaller models (Anima, "
-                                            "SDXL)"),
-    # LoRA-TSD, adapted (fizgig/training/lora_tsd.py, MIT): spectral steepest descent on the rank-r tangent space of
-    # each down/up pair. An experiment next to PoLoRA; plain LoRA only. magnitude_scale scales each step and its
-    # cap, as PoLoRA's does (pre-filled at 3: at 1 the steps were too small to change the previews much).
-    "lora_tsd":           (None,           "LoRA-TSD - trains each down/up pair together by spectral descent on the "
-                                            "LoRA's own shape (an experiment next to PoLoRA). LR 5e-3 with "
-                                            "magnitude_scale=3 (pre-filled; it makes each step bigger, and the cap "
-                                            "on each step's change, max_delta_norm=0.1, grows with it). Adaptive LR "
-                                            "and per-image LR move its learning rate"),
-}
-
-DEFAULT_OPTIMIZER = "adamw8bit"
-
-# What a full fine-tune can train with (families/ft.py make_optimizer, one optimizer per weight at the fine-tune's
-# fixed rate), Adafactor first - the default. Muon, Prodigy and Automagic are LoRA optimizers: a fine-tune given one
-# trains with Adafactor and says so. The number is the optimizer state per GB of the window's bf16 weights, which
-# the fine-tune planner adds to each window (Adafactor's factored state is in every family's measured overhead).
-FT_OPTIMIZERS = {"adafactor": 0.0, "adamw8bit": 1.0, "pagedadamw8bit": 1.0, "ademamix8bit": 1.5,
-                 "pagedademamix8bit": 1.5, "lion8bit": 0.5, "adamw": 2.0, "cmuon": 1.0}
-FT_DEFAULT_OPTIMIZER = "adafactor"
-
-
-def ft_optimizer(name) -> str:
-    """The optimizer a fine-tune runs for this choice: itself when a fine-tune can use it, else Adafactor."""
-    n = str(name or "").strip().lower()
-    return n if n in FT_OPTIMIZERS else FT_DEFAULT_OPTIMIZER
-
-
-def available_optimizers(*, probe: bool = True) -> list[str]:
-    """Catalog entries with their backing package available.
-
-    UI discovery uses probe=False: check installation without loading optional
-    native libraries (notably bitsandbytes' ROCm runtime) merely to draw a combo.
-    Actual optimizer construction still imports and validates its implementation.
-    """
-    out = []
-    for name, (module, _desc) in _CATALOG.items():
-        if module is None:
-            out.append(name)
-            continue
-        try:
-            if probe:
-                importlib.import_module(module)
-            elif importlib.util.find_spec(module) is None:
-                continue
-            out.append(name)
-        except Exception:
-            pass
-    return out
+from fizgig.training.optimizer_metadata import (
+    PRODIGY_DEFAULT_ARGS,
+    PRODIGY_PLUS_DEFAULT_ARGS,
+    validate_prodigy_plus_args,
+    PRODIGY_ONLY_KEYS,
+    MUON_DEFAULT_ARGS,
+    MUON_ONLY_KEYS,
+    POLORA_ONLY_KEYS,
+    SOAP_ONLY_KEYS,
+    LORA_TSD_ONLY_KEYS,
+    _SHARED_MUON_KEYS,
+    SHARED_POLORA_KEYS,
+    _strip_keys,
+    strip_prodigy_args,
+    strip_muon_args,
+    strip_polora_args,
+    PURESOAP_DEFAULT_ARGS,
+    PURESOAP_DEFAULT_LR,
+    PURESOAP_MAX_PRECOND,
+    NEW_OPTIMIZERS,
+    PAIR_OPTIMIZERS,
+    _CATALOG,
+    DEFAULT_OPTIMIZER,
+    FT_OPTIMIZERS,
+    FT_DEFAULT_OPTIMIZER,
+    ft_optimizer,
+    available_optimizers,
+    describe,
+    parse_optimizer_args,
+    puresoap_kwargs,
+    builtin_optimizer_args,
+    is_custom_optimizer,
+)
 
 
 def optimizer_lr(optimizer) -> float:
@@ -350,31 +227,6 @@ def owns_its_rate(optimizer) -> bool:
     return bool(groups and isinstance(groups[0], dict) and "d" in groups[0])
 
 
-def describe(name: str) -> str:
-    return _CATALOG.get(name.lower(), (None, "custom optimizer"))[1]
-
-
-def parse_optimizer_args(raw: str) -> dict:
-    """`"weight_decay=0.01 betas=0.9,0.99"` -> `{"weight_decay": 0.01, "betas": (0.9, 0.99)}`.
-
-    Values go through `ast.literal_eval`, so tuples, bools and None all survive; anything that
-    isn't a literal is kept as a plain string rather than being executed.
-    """
-    kwargs = {}
-    for tok in (raw or "").split():
-        if "=" not in tok:
-            raise ValueError(f"optimizer arg {tok!r} is not key=value")
-        key, value = tok.split("=", 1)
-        if value.lower() in ("true", "false"):
-            kwargs[key] = value.lower() == "true"
-            continue
-        try:
-            kwargs[key] = ast.literal_eval(value)
-        except (ValueError, SyntaxError):
-            kwargs[key] = value
-    return kwargs
-
-
 def _bnb(cls_name: str):
     import bitsandbytes as bnb
     return getattr(bnb.optim, cls_name)
@@ -400,7 +252,7 @@ def _warn_lr(name: str, lr: float) -> None:
     elif (name == "prodigy" or "prodigy" in name) and lr < 0.5:
         logger.warning("[optimizer] Prodigy estimates the LR itself and expects lr=1.0 as a "
                        "multiplier. At %.2e it will barely train.", lr)
-    elif name in ("polora", "lora_tsd"):
+    elif name in ("polora", "polaris_me", "lora_tsd"):
         pass                             # scales each step by the factors' size: 2e-2 is a normal LR for it
     elif name not in ("lion8bit", "prodigy") and "prodigy" not in name and lr > 1e-2:
         logger.warning("[optimizer] LR %.2e is very high for %s.", lr, name)
@@ -438,48 +290,45 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
                      eps_floor_8bit: bool = False) -> tuple:
     """Build an optimizer. Returns `(optimizer, label)`; the label goes into LoRA metadata.
 
-    Falls back to plain AdamW if the requested one cannot be constructed — a training run should
-    not die at minute one over a dropdown, but the substitution is logged as a warning, never
-    silently. Prodigy, Muon, Automagic v4 and PoLoRA never fall back: they raise instead (Prodigy's lr=1.0 on
-    AdamW would wreck the run).
+    Fail closed if the selected optimizer cannot be constructed. Substituting
+    AdamW changes the update rule, state layout, memory requirement and checkpoint
+    identity. Manual, Auto and resumed jobs must all use the requested optimizer.
 
     `eps_floor_8bit` raises the 8-bit Adam family's eps to 1e-6. OFF by default: it is a
     MiniMax H3 workaround and every other family keeps the library default. See the note below.
     """
     name = (name or DEFAULT_OPTIMIZER).strip()
-    if name.lower() not in ("muon", "prodigy") and (args_str or "").strip() in (MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS):
-        # Muon's / Prodigy's own default args left over from a preset (every picture preset is on Muon): they'd make
-        # this optimizer fail to build and fall back to plain AdamW - they don't belong to it, so they're dropped
-        logger.info("[optimizer] %s: ignoring the Optimizer Args left from Muon / Prodigy (%s)", name, args_str.strip())
-        args_str = ""
-    kwargs = parse_optimizer_args(args_str)
+    if name.lower() == "puresoap":
+        from fizgig.training.soap import SOAP
+        recipe = puresoap_kwargs(args_str)
+        if not math.isfinite(lr) or lr <= 0:
+            raise ValueError("PureSOAP learning rate must be finite and positive")
+        opt = SOAP(list(params), lr=lr, **recipe)
+        opt.enable_puresoap()
+        label = "PureSOAP(" + " ".join(f"{k}={v}" for k, v in recipe.items()) + ")"
+        logger.info("optimizer: %s — %s", label, describe("puresoap"))
+        return opt, label
     key = name.lower()
-    is_prodigy = key == "prodigy" or key.endswith(".prodigy")
-    is_muon = key == "muon" or key.endswith(".muon")
-    if is_prodigy and lr < 0.1:
+    custom = is_custom_optimizer(name)
+    effective_args = str(args_str or "").strip() if custom else builtin_optimizer_args(name, args_str)
+    if effective_args != str(args_str or "").strip():
+        logger.info("[optimizer] %s: removed incompatible legacy preset arguments", name)
+    kwargs = parse_optimizer_args(effective_args)
+    if key == "prodigy" and lr < 0.1:
         logger.info("[optimizer] Prodigy expects lr=1.0 as a multiplier (got %.2e) — using lr=1.0", lr)
         lr = 1.0
     _warn_lr(key, lr)
-
-    if not is_prodigy:
-        for k in PRODIGY_ONLY_KEYS:
-            kwargs.pop(k, None)
-    if not is_muon:
-        for k in MUON_ONLY_KEYS:
-            if k not in _SHARED_MUON_KEYS.get(key, ()):     # PoLoRA / LoRA-TSD read their own ns_steps (momentum)
-                kwargs.pop(k, None)
-    for own, keys in (("polora", POLORA_ONLY_KEYS), ("soap", SOAP_ONLY_KEYS), ("lora_tsd", LORA_TSD_ONLY_KEYS)):
-        if key != own:
-            for k in keys:
-                if k not in SHARED_POLORA_KEYS.get(key, ()):    # LoRA-TSD reads PoLoRA's magnitude_scale too
-                    kwargs.pop(k, None)
-
-    if eps_floor_8bit and "8bit" in key and "lion" not in key:
-        kwargs.setdefault("eps", 1e-6)
+    if not custom and eps_floor_8bit and "8bit" in key and "lion" not in key:
+        if "eps" not in kwargs:
+            kwargs["eps"] = 1e-6
+            effective_args = (effective_args + " eps=1e-6").strip()
 
     params_list = list(params)
     try:
-        if key == "adamw8bit":
+        if key in ("adamw_me", "lion_me", "ademamix_me"):
+            from fizgig.training.optimizer_me import create_me_optimizer
+            opt = create_me_optimizer(key, params_list, lr, kwargs)
+        elif key in ("adamw8bit", "adamw8bit_me"):
             opt = _bnb("AdamW8bit")(params_list, lr=lr, **kwargs)
         elif key == "pagedadamw8bit":
             opt = _bnb("PagedAdamW8bit")(params_list, lr=lr, **kwargs)
@@ -494,25 +343,37 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             for k, v in (("scale_parameter", False), ("relative_step", False), ("warmup_init", False)):
                 kwargs.setdefault(k, v)
             opt = Adafactor(params_list, lr=lr, **kwargs)
+        elif key == "came":
+            from fizgig.training.came import CAME
+            opt = CAME(params_list, lr=lr, **kwargs)
         elif key == "adamw":
             # Fused AdamW is one CUDA kernel over all 264 factors instead of a Python loop —
             # the "CUDA optimizer" the comparison thread was pointing at. Requires every param
             # on CUDA and floating point, which LoRA factors are.
             kwargs.setdefault("fused", torch.cuda.is_available())
             opt = torch.optim.AdamW(params_list, lr=lr, **kwargs)
+        elif key == "prodigyplus":
+            from fizgig.training.prodigy_plus import ProdigyPlusScheduleFree
+            for k, value in parse_optimizer_args(PRODIGY_PLUS_DEFAULT_ARGS).items():
+                kwargs.setdefault(k, value)
+            validate_prodigy_plus_args(kwargs)
+            opt = ProdigyPlusScheduleFree(params_list, lr=1.0, **kwargs)
         elif key == "prodigy":
             for k, v in (("decouple", True), ("weight_decay", 0.01), ("d_coef", 1.0),
                          ("use_bias_correction", True), ("safeguard_warmup", True)):
                 kwargs.setdefault(k, v)
             from fizgig.training.prodigy import Prodigy        # the vendored copy only, never a package
             opt = Prodigy(params_list, lr=lr, **kwargs)
-        elif key == "muon":
+        elif key in ("muon", "muon_me"):
             for k, v in (("adjust_lr_fn", "match_rms_adamw"), ("weight_decay", 0.01),
                          ("momentum", 0.95), ("nesterov", True), ("ns_steps", 5)):
                 kwargs.setdefault(k, v)
             flat = ([p for g in params_list for p in g.get("params", ())]
                     if (params_list and isinstance(params_list[0], dict)) else params_list)
-            if all(getattr(p, "ndim", 0) == 2 for p in flat):
+            if key == "muon_me":
+                from fizgig.training.muon_me import MuonME
+                opt = MuonME(params_list, lr=lr, **kwargs)
+            elif all(getattr(p, "ndim", 0) == 2 for p in flat):
                 # torch.optim.Muon's update with the per-matrix work batched (a LoRA's hundreds of small matrices
                 # made its per-parameter loop a third of a MOSS step, #221)
                 from fizgig.training.muon import BatchedMuon
@@ -520,19 +381,32 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             else:
                 from fizgig.training.muon import Muon
                 opt = Muon(params_list, lr=lr, **kwargs)
-        elif key == "polora":
+        elif key in ("polora", "polaris_me"):
             # params is a list of (down, up) pairs from polora_pairs(net); its defaults live in the class
             pairs = [tuple(p) for p in params_list]
             if not pairs or not all(len(p) == 2 and hasattr(p[0], "ndim") for p in pairs):
                 raise ValueError("PoLoRA needs (down, up) pairs - build them with polora_pairs(net)")
             from fizgig.training.polora import Polora
+            if key == "polaris_me":
+                kwargs.setdefault("chunk_memory_mib", 128)
+                kwargs.setdefault("magnitude_scale", 3)
+                kwargs.setdefault("compile", False)
             opt = Polora(pairs=pairs, lr=lr, **kwargs)
         elif key == "lora_tsd":
             pairs = [tuple(p) for p in params_list]
             if not pairs or not all(len(p) == 2 and hasattr(p[0], "ndim") for p in pairs):
                 raise ValueError("LoRA-TSD needs (down, up) pairs - build them with polora_pairs(net)")
-            from fizgig.training.lora_tsd import LoRATSD
-            opt = LoRATSD(pairs, lr=lr, **kwargs)
+            mode = kwargs.pop("research_r13", None)
+            if mode is None:
+                from fizgig.training.lora_tsd import LoRATSD
+                opt = LoRATSD(pairs, lr=lr, **kwargs)
+            elif mode == "compact":
+                from fizgig.training.vesper import load_compact
+                from fizgig.training.r13_preflight import install_r13_preflight
+                opt = load_compact()(pairs, lr=lr, **kwargs)
+                install_r13_preflight(opt)
+            else:
+                raise ValueError("Only the compact Vesper-ME candidate is staged in WIP")
         elif key == "soap":
             from fizgig.training.soap import SOAP          # the vendored copy only
             opt = SOAP(params_list, lr=lr, **kwargs)
@@ -553,16 +427,9 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
             raise ValueError(f"unknown optimizer {name!r} — use one of {available_optimizers()} "
                              "or a full module.path.ClassName")
     except Exception as e:
-        if key in NEW_OPTIMIZERS:        # no AdamW at Prodigy's lr=1.0: say what's wrong and stop
-            raise ValueError(f"could not create {name}: {e}") from e
-        fallback_lr = 1e-4 if lr >= 0.01 else lr     # an AdamW never runs at another optimizer's high rate
-        if fallback_lr != lr:
-            logger.warning("[optimizer] could not create %s (%s) — falling back to AdamW at lr=%.1e "
-                           "(clamped from %.2g)", name, e, fallback_lr, lr)
-        else:
-            logger.warning("[optimizer] could not create %s (%s) — falling back to AdamW", name, e)
-        return torch.optim.AdamW(params_list, lr=fallback_lr), "adamw (fallback)"
+        raise ValueError(f"could not create {name}: {e}; correct Optimizer Args or install its dependency, "
+                         "then restart with the same optimizer or explicitly select another") from e
 
-    label = name + (f"({args_str.strip()})" if args_str.strip() else "")
+    label = name + (f"({effective_args})" if effective_args else "")
     logger.info("optimizer: %s — %s", label, describe(key))
     return opt, label

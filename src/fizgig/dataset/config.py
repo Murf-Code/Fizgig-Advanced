@@ -59,6 +59,7 @@ class BaseDatasetParams:
 
     resolution: Tuple[int, int] = (960, 544)
     enable_bucket: bool = False
+    balance_buckets: bool = False
     bucket_no_upscale: bool = False
     caption_extension: Optional[str] = None
     batch_size: int = 1
@@ -102,10 +103,12 @@ class ImageDatasetParams(BaseDatasetParams):
     mask_directory: Optional[str] = None
     # The pictures' training-key prefix (ImageDataset.item_prefix): a sub-folder's path, or another folder's tag
     item_prefix: str = ""
+    default_caption: Optional[str] = None  # fallback for missing or empty caption files
     # words always kept, first, when tags are shuffled or dropped (the folder's trigger word)
     keep_words: Optional[list] = None
     # Per-folder training weight (a loss scale on backward only; 1.0 = unchanged)
     loss_weight: float = 1.0
+    smart_bucket_plan: Optional[str] = None  # frozen, per-dataset geometry
 
 
 @dataclass
@@ -156,6 +159,7 @@ class ConfigSanitizer:
             __validate_and_convert_scalar_or_twodim.__func__, int
         ),
         "enable_bucket": bool,
+        "balance_buckets": bool,
         "bucket_no_upscale": bool,
         # MiniMax H3: clips are cached and trained at this size or smaller, photos at resolution
         "clip_megapixels": Any(int, float),
@@ -179,8 +183,10 @@ class ConfigSanitizer:
         "photos_only": bool,
         "mask_directory": str,
         "item_prefix": str,
+        "default_caption": str,
         "keep_words": [str],
         "loss_weight": Any(int, float),
+        "smart_bucket_plan": str,
     }
 
     # Options that come from argparse only (not from user config)

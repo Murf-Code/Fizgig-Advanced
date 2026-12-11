@@ -6,7 +6,6 @@ assembly.
 
 from concurrent.futures import ThreadPoolExecutor
 import glob
-from importlib.util import find_spec
 import math
 import os
 import random
@@ -26,6 +25,7 @@ from PIL import Image
 import cv2
 
 from fizgig.dataset import compact_text
+from fizgig.dataset.picture_formats import CORE_EXTENSIONS, training_extensions
 from fizgig.dataset.masks import (SEG_AREAS, element_map, face_box, folder_names, is_mask_file, load_element,
                                   load_face, load_mask, mask_for_stem, mask_problem)
 from fizgig.utils.safetensors import mem_eff_save_file, MemoryEfficientSafeOpen
@@ -46,19 +46,9 @@ logging.basicConfig(level=logging.INFO)
 # Constants
 # ---------------------------------------------------------------------------
 
-IMAGE_EXTENSIONS = [
-    ".png", ".jpg", ".jpeg", ".webp", ".bmp",
-    ".PNG", ".JPG", ".JPEG", ".WEBP", ".BMP",
-    ".avif", ".AVIF",
-]
-
-if find_spec("jxlpy") is not None:
-    from jxlpy import JXLImagePlugin  # noqa: F401
-    IMAGE_EXTENSIONS.extend([".jxl", ".JXL"])
-
-if find_spec("pillow_jxl") is not None:
-    import pillow_jxl  # noqa: F401
-    IMAGE_EXTENSIONS.extend([".jxl", ".JXL"])
+IMAGE_EXTENSIONS = [*CORE_EXTENSIONS, *(e.upper() for e in CORE_EXTENSIONS)]
+for _suffix in training_extensions()[len(CORE_EXTENSIONS):]:
+    IMAGE_EXTENSIONS.extend((_suffix, _suffix.upper()))
 
 # Video clips, MiniMax H3 only — passed in per-dataset rather than added to IMAGE_EXTENSIONS, so
 # a stray .mp4 in a Klein or Krea 2 folder is still ignored rather than handed to PIL. Declared
@@ -140,10 +130,24 @@ def superseded_stems(directory: str) -> set:
     """Stems of pictures in *directory* that Image Prep made a resized copy of (in its resized/ sub-folder): those
     train from the copy, so the full-size picture is left out here (no duplicates)."""
     d = os.path.join(directory or "", "resized")
-    if not directory or not os.path.isdir(d):
+    if not directory:
         return set()
-    return {os.path.splitext(f)[0] for f in os.listdir(d)
-            if os.path.splitext(f)[1].lower() in {e.lower() for e in IMAGE_EXTENSIONS} and not is_mask_file(f)}
+    exts = {e.lower() for e in IMAGE_EXTENSIONS}
+    stems = set()
+    try:
+        with os.scandir(d) as entries:
+            for entry in entries:
+                stem, ext = os.path.splitext(entry.name)
+                if entry.name.startswith(".") or ext.lower() not in exts or is_mask_file(entry.name):
+                    continue
+                try:
+                    if entry.is_file():
+                        stems.add(stem)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return stems
 
 
 def glob_images(directory: str, base: str = "*", caption_extension: Optional[str] = None,
@@ -154,13 +158,29 @@ def glob_images(directory: str, base: str = "*", caption_extension: Optional[str
     MiniMax H3, empty for everyone else. Opt-in per dataset so a stray .mp4 in a Klein folder is
     still skipped rather than opened as an image.
     """
+    # Match suffixes case-insensitively on every OS, including mixed case
+    # (.JpG, .AvIf). A single directory pass also avoids one glob per suffix.
+    # Preserve literal stem matching and the wildcard's hidden-file behavior.
+    extensions = {ext.lower() for ext in (*IMAGE_EXTENSIONS, *extra_extensions)}
     img_paths: list[str] = []
-    for ext in list(IMAGE_EXTENSIONS) + list(extra_extensions):
-        if base == "*":
-            img_paths.extend(glob.glob(os.path.join(glob.escape(directory), base + ext)))
-        else:
-            img_paths.extend(glob.glob(glob.escape(os.path.join(directory, base + ext))))
-    img_paths = [p for p in set(img_paths) if not is_mask_file(p)]      # photo-masklabel.png is photo.png's mask
+    try:
+        with os.scandir(directory or ".") as entries:
+            for entry in entries:
+                stem, ext = os.path.splitext(entry.name)
+                if ext.lower() not in extensions or is_mask_file(entry.name):
+                    continue
+                if base == "*":
+                    if entry.name.startswith("."):
+                        continue
+                elif os.path.normcase(stem) != os.path.normcase(base):
+                    continue
+                try:
+                    if entry.is_file():
+                        img_paths.append(os.path.join(directory, entry.name))
+                except OSError:
+                    continue
+    except OSError:
+        pass
     _gone = superseded_stems(directory)                 # trained from Image Prep's resized/ copy instead
     img_paths = [p for p in img_paths if os.path.splitext(os.path.basename(p))[0] not in _gone]
 
@@ -293,7 +313,7 @@ def source_stamp(path) -> str:
         stamp = f"{st.st_size}:{int(st.st_mtime)}"
     except (OSError, TypeError):
         return ""
-    if os.path.splitext(str(path))[1].lower() in (".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".png"):
+    if os.path.splitext(str(path))[1].lower() in (*training_extensions(), ".tif", ".tiff"):
         try:
             from fizgig.utils.upright import orientation
             with Image.open(path) as im:
@@ -503,6 +523,14 @@ def global_random_sink(sink):
     return sink
 
 
+SIDE_BY_SIDE = "fizgig_mp_"      # LoRA Isolation's side-by-side pictures' names (families/multi_person.PREFIX)
+
+
+def side_by_side(key) -> bool:
+    """Is this item key (its dataset block's prefix + its name) one of LoRA Isolation's side-by-sides?"""
+    return str(key).rsplit(":", 1)[-1].startswith(SIDE_BY_SIDE)
+
+
 class BucketBatchManager:
     """Manages batched iteration over bucketed items, loading cached tensors."""
 
@@ -511,8 +539,11 @@ class BucketBatchManager:
         bucketed_item_info: dict[Tuple[int, int], list[ItemInfo]],
         batch_size: int,
         num_timestep_buckets: Optional[int] = None,
+        balance_buckets: bool = False,
     ):
         self.batch_size = batch_size
+        self.balance_buckets = bool(balance_buckets and batch_size > 1)
+        self._balance_rows = []
         self.buckets = bucketed_item_info
         # Keys are (w, h) tuples — except the audio sentinel ("audio", w, h), which a plain
         # sort would crash on (str vs int). Stringify per element; the order is only cosmetic.
@@ -523,6 +554,9 @@ class BucketBatchManager:
         self.epoch = 0
 
         self.quota: Optional[dict] = None   # limit(): items a bucket gives each epoch (None = all of them)
+        # Uncapped managers keep their historical epoch-order fingerprint.
+        # Only limit() selects the new sampling policy.
+        self.quota_mode = "fractional-v2"
         self.live_pools = {}  # reso -> original and newly admitted entries
         self.live_capacity = {}  # fixed original number of image slots
         self.reindex()
@@ -533,26 +567,107 @@ class BucketBatchManager:
             del self.buckets[reso]
         self.bucket_resos = sorted(self.buckets.keys(), key=lambda k: tuple(str(x) for x in k))
         self.bucket_batch_indices: list[Tuple[Tuple[int, int], int]] = []
+        if self.balance_buckets:
+            self._balance_schedule(0, 0)
+            return
         for reso in self.bucket_resos:
             num_batches = math.ceil(len(self.buckets[reso]) / self.bucket_batch(reso))
             for i in range(num_batches):
                 self.bucket_batch_indices.append((reso, i))
 
-    def limit(self, per_epoch: int) -> int:
-        """At most per_epoch items an epoch (a LoRA's regularisation set, --reg_per_epoch). Each bucket gives a fixed
-        share of them by its size, so an epoch's steps are the same every epoch (the run's totals hold), and the
-        buckets' shuffle at each epoch's start makes them a different handful each time. Returns the items there are."""
+    def _balance_schedule(self, epoch, seed):
+        from fizgig.dataset.balance_buckets import balanced_window
+        photos = {r: self.buckets[r] for r in self.bucket_resos if self.bucket_batch(r) > 1}
+        self._balance_rows = balanced_window(photos, self.batch_size, epoch, seed,
+                                             key=lambda it: str(it.item_key))
+        # Clip and audio items keep their established single-item batches.
+        for r in self.bucket_resos:
+            if self.bucket_batch(r) == 1:
+                self._balance_rows.extend((r, self.buckets[r], i, None)
+                                          for i in range(len(self.buckets[r])))
+        self.bucket_batch_indices = [(r, i // self.bucket_batch(r)) for r, _, i, _ in self._balance_rows]
+
+    def limit(self, per_epoch: int, quota_mode="fractional-v4") -> int:
+        """Cap a regularisation dataset without changing its epoch step count.
+
+        Capped runs sample fresh subsets. In v4, feasible whole-step exchanges
+        can give buckets that had zero chance under v3 some exposure.
+        Returns the uncapped number of items.
+        """
         total = sum(len(b) for b in self.buckets.values())
         if per_epoch <= 0 or per_epoch >= total:
             return total
-        raw = {r: per_epoch * len(self.buckets[r]) / total for r in self.bucket_resos}
-        quota = {r: int(v) for r, v in raw.items()}
-        for r in sorted(self.bucket_resos, key=lambda r: raw[r] - quota[r], reverse=True)[:per_epoch - sum(quota.values())]:
-            quota[r] += 1                      # largest remainders first: the shares add up to per_epoch
+        if quota_mode not in ("fixed-v1", "fractional-v1", "fractional-v2", "fractional-v3", "fractional-v4"):
+            raise ValueError(f"Unknown regularisation quota mode: {quota_mode}")
+        # A capped regularisation quota uses its own sampler, not padding.
+        if self.balance_buckets:
+            self.balance_buckets = False
+            self._balance_rows = []
+            self.reindex()
+            logger.info("[balance buckets] capped regularisation keeps its native quota")
+        self.quota_mode = quota_mode
+        if quota_mode in ("fractional-v2", "fractional-v3", "fractional-v4"):
+            # Stable starting order across processes and filesystem enumeration orders.
+            self.buckets = {r: sorted(self.buckets[r], key=lambda it: str(it.item_key)) for r in self.bucket_resos}
+        self._raw = {r: per_epoch * len(self.buckets[r]) / total for r in self.bucket_resos}
+        quota = {r: int(v) for r, v in self._raw.items()}
+        for r in sorted(self.bucket_resos, key=lambda r: self._raw[r] - quota[r], reverse=True)[:per_epoch - sum(quota.values())]:
+            quota[r] += 1                      # the count: largest remainders first, the shares add up to per_epoch
+        if quota_mode in ("fractional-v3", "fractional-v4"):
+            from fizgig.dataset.regularisation_quota import FixedStepQuota, RotatingStepQuota
+            sampler = RotatingStepQuota if quota_mode == "fractional-v4" else FixedStepQuota
+            self._quota_sampler = sampler({r: len(self.buckets[r]) for r in self.bucket_resos},
+                                                  {r: self.bucket_batch(r) for r in self.bucket_resos}, per_epoch)
+            quota = self._quota_sampler.initial()
         self.quota = quota
-        self.bucket_batch_indices = [(r, i) for r in self.bucket_resos
-                                     for i in range(math.ceil(quota[r] / self.bucket_batch(r)))]
+        self._fixed_quota = dict(quota)
+        self.bucket_batch_indices = self._indices(quota)
+        self._n_batches = len(self.bucket_batch_indices)
         return total
+
+    def _indices(self, quota):
+        return [(r, i) for r in self.bucket_resos for i in range(math.ceil(quota[r] / self.bucket_batch(r)))]
+
+    def _draw_quota(self, rng):
+        """This epoch's shares: each bucket's whole part, plus the leftover places by systematic sampling over the
+        buckets in a random order, so a bucket gets one with a chance equal to its share's fraction."""
+        if self.quota_mode in ("fractional-v3", "fractional-v4"):
+            self.quota = self._quota_sampler.draw(rng)
+            self.bucket_batch_indices = self._indices(self.quota)
+            if len(self.bucket_batch_indices) != self._n_batches:
+                raise RuntimeError("Regularisation quota changed fixed epoch length")
+            return
+        quota = {r: int(v) for r, v in self._raw.items()}
+        extra = sum(self.quota.values()) - sum(quota.values())
+        if extra > 0:
+            order = list(self.bucket_resos)
+            rng.shuffle(order)
+            u, acc, got = rng.random(), 0.0, []
+            for r in order:
+                frac = self._raw[r] - quota[r]
+                if frac > 0 and math.floor(acc + frac - u) > math.floor(acc - u):
+                    got.append(r)
+                acc += frac
+            rest = sorted((r for r in order if r not in got), key=lambda r: self._raw[r] - quota[r], reverse=True)
+            for r in (got + rest)[:extra]:           # rounding can leave one short or over: the count holds
+                quota[r] += 1
+        idx = self._indices(quota)
+        if self.quota_mode == "fractional-v2":
+            # Larger batches cannot always realise a new allocation in the original number
+            # of steps. Fall back rather than duplicate/drop images or change the scheduler.
+            if len(idx) != self._n_batches:
+                quota = dict(self._fixed_quota)
+                idx = self._indices(quota)
+            self.quota = quota
+            self.bucket_batch_indices = idx
+            return
+        self.quota = quota
+        if len(idx) > self._n_batches:               # batches over 1 picture: the steps stay the count made at start
+            rng.shuffle(idx)
+            idx = idx[:self._n_batches]
+        while len(idx) < self._n_batches:
+            idx.append(rng.choice(idx))
+        self.bucket_batch_indices = idx
 
     def bucket_batch(self, reso):
         """Items a step from this bucket: Batch size for pictures, 1 for a clip's or a voice's bucket (a step packs
@@ -563,6 +678,17 @@ class BucketBatchManager:
         for reso in self.bucket_resos:
             logger.info(f"bucket: {reso}, count: {len(self.buckets[reso])}")
         logger.info(f"total batches: {len(self)}")
+        if self.balance_buckets:
+            from fizgig.dataset.balance_buckets import exposure_budget
+            counts = [len(self.buckets[r]) for r in self.bucket_resos if self.bucket_batch(r) > 1]
+            if counts:
+                budget = exposure_budget(counts, self.batch_size, 1)
+                logger.info(f"[balance buckets] {budget.original} original exposures; "
+                            f"{budget.padded} padded slots per cycle; "
+                            f"{100 * (budget.padded/budget.original - 1):.1f}% padding; "
+                            f"{budget.batches_per_logical_epoch} full photo batches per logical epoch "
+                            f"({budget.extra_slots} rounding slots); "
+                            f"{float(budget.effective_epochs):.4f} padded cycles per logical epoch")
 
     def add_live_item(self, bucket_reso, item, repeats=1):
         """Add an encoded image to a fixed-size epoch sample pool.
@@ -580,15 +706,20 @@ class BucketBatchManager:
         self.live_pools[bucket_reso].extend([item] * max(1, int(repeats)))
         return True
 
-    def shuffle(self, rng=random):
+    def shuffle(self, rng=random, *, epoch=0, seed=0):
         """The epoch's order: each bucket, the batches, the timestep pool - drawn from ``rng`` (the global random by
         default)."""
         for reso, pool in self.live_pools.items():
             rng.shuffle(pool)
             self.buckets[reso][:] = pool[:self.live_capacity[reso]]
-        for bucket in self.buckets.values():
-            rng.shuffle(bucket)
-        rng.shuffle(self.bucket_batch_indices)
+        if self.balance_buckets:
+            self._balance_schedule(epoch, seed)
+        else:
+            for bucket in self.buckets.values():
+                rng.shuffle(bucket)
+            if self.quota is not None and self.quota_mode != "fixed-v1":
+                self._draw_quota(rng)
+            rng.shuffle(self.bucket_batch_indices)
 
         if self.num_timestep_buckets is not None and self.num_timestep_buckets > 1:
             num_batches = len(self.bucket_batch_indices)
@@ -610,18 +741,34 @@ class BucketBatchManager:
         return len(self.bucket_batch_indices)
 
     def __getitem__(self, idx: int) -> dict[str, Any]:
-        bucket_reso, batch_idx = self.bucket_batch_indices[idx]
-        bucket = self.buckets[bucket_reso]
-        start = batch_idx * self.bucket_batch(bucket_reso)
-        end = min(start + self.bucket_batch(bucket_reso), len(bucket) if self.quota is None
-                  else self.quota.get(bucket_reso, len(bucket)))
+        balance_weights = None
+        if self.balance_buckets:
+            bucket_reso, bucket, start, balance_weights = self._balance_rows[idx]
+            end = start + self.bucket_batch(bucket_reso)
+        else:
+            bucket_reso, batch_idx = self.bucket_batch_indices[idx]
+            bucket = self.buckets[bucket_reso]
+            start = batch_idx * self.bucket_batch(bucket_reso)
+            end = min(start + self.bucket_batch(bucket_reso), len(bucket) if self.quota is None
+                      else self.quota.get(bucket_reso, len(bucket)))
 
         batch_tensor_data: dict[str, list[torch.Tensor]] = {}
         picks = []
 
         for pos, item_info in enumerate(bucket[start:end], start=start):
-            sd_latent = load_file(item_info.latent_cache_path)
-            sd_te = compact_text.load(item_info.text_encoder_output_cache_path)   # compact or full (Krea 2)
+            from fizgig.dataset import cache_validation as _cv
+            _krea = _cv.krea2_path(item_info.text_encoder_output_cache_path)
+            if _krea:
+                size = getattr(item_info, "bucket_size", None)
+                expected_spatial = (size[1] // 8, size[0] // 8) if size and len(size) == 2 else None
+                sd_latent = _cv.read(item_info.latent_cache_path, kind="latent",
+                                     expected=getattr(self, "krea2_vae_stamp", None),
+                                     expected_spatial=expected_spatial)
+                sd_te = _cv.read(item_info.text_encoder_output_cache_path,
+                                 expected=getattr(self, "krea2_text_stamp", None))
+            else:
+                sd_latent = load_file(item_info.latent_cache_path)
+                sd_te = compact_text.load(item_info.text_encoder_output_cache_path)
             if self.variants is not None:
                 # this image's caption this step: its own, a shuffled / tag-dropped variant, or the empty caption -
                 # by (seed, epoch, image, which repeat of it this is), so a resume picks the same
@@ -633,6 +780,8 @@ class BucketBatchManager:
                         sd_te = {**{k: v for k, v in sd_te.items() if not k.startswith("cond__")},
                                  **self.variants.load(item_info.text_encoder_output_cache_path, ch)}
                     except Exception:
+                        if _krea:
+                            raise  # corrupt or replaced Krea 2 variants must not silently alter training
                         logger.warning(f"[tags] could not read the caption variants of {item_info.item_key} - "
                                        "it trains on its own caption", exc_info=True)
                         ch = "orig"
@@ -755,6 +904,8 @@ class BucketBatchManager:
         # (each folder caches in its own folder) - DOP's per-item caption and targets key on it
         stacked["item_te_paths"] = [str(getattr(item_info, "text_encoder_output_cache_path", "") or "")
                                     for item_info in bucket[start:end]]
+        if balance_weights is not None:
+            stacked["balance_weights"] = balance_weights
         if picks:
             # which caption each image trained on ("orig", "empty" or a variant's index): validation keeps the
             # originals (original_text_batch), the loss watch keys on item_keys as ever
@@ -786,8 +937,10 @@ class ImageDirectoryDatasource:
         caption_replace=None,
         extra_reference_directory: Optional[str] = None,
         holdout=(set(), False),
+        default_caption: Optional[str] = None,
     ):
         import re
+        self.default_caption = str(default_caption or "").strip() or None
         self.caption_replace = [(re.compile(r"(?<!\w)" + re.escape(str(a)) + r"(?!\w)", re.I), str(b))
                                 for a, b in (caption_replace or []) if str(a)]
         self.image_directory = image_directory
@@ -803,7 +956,7 @@ class ImageDirectoryDatasource:
 
         logger.info(f"glob images in {self.image_directory}")
         self.image_paths = glob_images(self.image_directory,
-                                       caption_extension=(None if self.captions_optional
+                                       caption_extension=(None if self.captions_optional or self.default_caption
                                                           else self.caption_extension),
                                        extra_extensions=self.extra_extensions)
         _held, _only = holdout
@@ -954,11 +1107,14 @@ class ImageDirectoryDatasource:
     def get_caption(self, idx: int) -> Tuple[str, str]:
         image_path = self.image_paths[idx]
         caption_path = os.path.splitext(image_path)[0] + self.caption_extension if self.caption_extension else ""
-        if self.captions_optional and not (caption_path and os.path.isfile(caption_path)):
+        if not (caption_path and os.path.isfile(caption_path)) and self.default_caption:
+            caption = self.default_caption
+        elif self.captions_optional and not (caption_path and os.path.isfile(caption_path)):
             return image_path, ""
-        with open(caption_path, "rb") as f:
-            raw = f.read()
-        caption = decode_caption(raw, caption_path).strip()
+        else:
+            with open(caption_path, "rb") as f:
+                raw = f.read()
+            caption = decode_caption(raw, caption_path).strip() or (self.default_caption or "")
         for pat, to in self.caption_replace:
             caption = pat.sub(lambda _m, t=to: t, caption)
         return image_path, caption
@@ -1001,6 +1157,10 @@ class ImageDataset(torch.utils.data.Dataset):
     # on its latent's grid as `loss_mask` in the batch. Set on the CLASS by the trainer before the dataset group is
     # generated, like clip_still_as_photo.
     loss_masks: bool = False
+    # LoRA Isolation's side-by-sides (families/multi_person.py, files named SIDE_BY_SIDE...) get their masks whether or
+    # not the run trains masked: the trainer weights them at floor 0 (#407). Set on the CLASS, for a family with masked
+    # training.
+    side_by_side_masks: bool = False
     # Tag variants (dataset/tag_variants.py): the run's seed, set on the CLASS by the trainer like loss_masks. None (the
     # cache pass, tools) = no per-step picks: every item trains on its own caption.
     variant_seed: Optional[int] = None
@@ -1040,13 +1200,16 @@ class ImageDataset(torch.utils.data.Dataset):
         holdout_file: Optional[str] = None,
         holdout_only: bool = False,
         loss_weight: float = 1.0,
+        smart_bucket_plan: Optional[str] = None,
+        balance_buckets: bool = False,
+        default_caption: Optional[str] = None,
         **kwargs,
     ):
         super().__init__()
         # Validation hold-out (training/holdout.py): the set-aside pictures never cache or train as training pictures;
         # holdout_only = just them, plain captions, in the cache folder's own sub-folder (validation's)
         from fizgig.training.holdout import HOLDOUT_CACHE, held_stems
-        self.holdout_stems = held_stems(holdout_file, image_directory)
+        self.holdout_stems = held_stems(holdout_file, image_directory, holdout_only=holdout_only)
         self.holdout_only = bool(holdout_only)
         if self.holdout_only:
             cache_directory = os.path.join(cache_directory or image_directory, HOLDOUT_CACHE)
@@ -1076,6 +1239,9 @@ class ImageDataset(torch.utils.data.Dataset):
             self.loss_weight = 1.0
         if not (self.loss_weight > 0):
             self.loss_weight = 1.0
+        self.balance_buckets = bool(balance_buckets and not self.holdout_only)
+        if self.balance_buckets and (not enable_bucket or smart_bucket_plan):
+            raise ValueError("Balance Buckets requires native bucket geometry and cannot use Smart Bucketing")
         self.enable_bucket = enable_bucket
         self.bucket_no_upscale = bucket_no_upscale if enable_bucket else False
         self.image_directory = image_directory
@@ -1118,7 +1284,8 @@ class ImageDataset(torch.utils.data.Dataset):
                                                    control_directory, extra_extensions=_extra,
                                                    family=self.family, caption_replace=caption_replace,
                                                    extra_reference_directory=extra_reference_directory,
-                                                   holdout=(self.holdout_stems, self.holdout_only))
+                                                   holdout=(self.holdout_stems, self.holdout_only),
+                                                   default_caption=default_caption)
 
         if self.cache_directory is None:
             self.cache_directory = self.image_directory
@@ -1126,6 +1293,19 @@ class ImageDataset(torch.utils.data.Dataset):
         self.batch_manager: Optional[BucketBatchManager] = None
         self.num_train_items = 0
         self.has_control = self.datasource.has_control
+        from fizgig.dataset import smart_bucketing as _sb
+        self.smart_bucket_plan = _sb.decode(smart_bucket_plan if not self.holdout_only else None,
+            batch=self.batch_size, repeats=self.num_repeats,
+            selector=BucketSelector(self.resolution, self.enable_bucket, self.bucket_no_upscale, self.reso_steps)) if smart_bucket_plan and not self.holdout_only else None
+        if self.smart_bucket_plan is not None:
+            _sb.validate_inventory(self.smart_bucket_plan, self.datasource.image_paths)
+            logger.info(_sb.report_line(self.smart_bucket_plan))
+
+    def planned_bucket(self, selector, key, size):
+        if getattr(self, "smart_bucket_plan", None) is not None:
+            from fizgig.dataset.smart_bucketing import resolution
+            return resolution(self.smart_bucket_plan, key, size)
+        return selector.get_bucket_resolution(size)
 
     # -- metadata ----------------------------------------------------------
 
@@ -1137,6 +1317,7 @@ class ImageDataset(torch.utils.data.Dataset):
             "num_repeats": self.num_repeats,
             "enable_bucket": bool(self.enable_bucket),
             "bucket_no_upscale": bool(self.bucket_no_upscale),
+            **({"smart_bucketing": True} if getattr(self, "smart_bucket_plan", None) is not None else {}),
         }
         if self.image_directory is not None:
             metadata["image_directory"] = os.path.basename(self.image_directory)
@@ -1282,7 +1463,7 @@ class ImageDataset(torch.utils.data.Dataset):
                     # would re-encode them every launch). The placeholder is already at
                     # AUDIO_SENTINEL_RESO — no resize, just the ndarray the aggregator expects.
                     return image_size, image_key, [np.asarray(img) for img in images], caption, None
-                bucket_reso = bucket_selector.get_bucket_resolution(image_size)
+                bucket_reso = self.planned_bucket(bucket_selector, os.path.splitext(os.path.basename(image_key))[0], image_size)
                 # A clip costs far more to ENCODE than a still of the same size — a whole
                 # 17-frame group is live in the VAE at once — so a mixed dataset lets someone
                 # pick a megapixel target that is fine for their photographs and impossible for
@@ -1378,7 +1559,7 @@ class ImageDataset(torch.utils.data.Dataset):
 
     @staticmethod
     def latent_cache_matches_reso(cache_file: str, bucket_reso: Tuple[int, int],
-                                  architecture: str) -> Optional[bool]:
+                                  architecture: str, *, strict_still: bool = False) -> Optional[bool]:
         """Does the cached latent inside `cache_file` match `bucket_reso` (pixel w, h)?
 
         The cache FILENAME encodes the original image size, which never changes — so a cache
@@ -1402,6 +1583,18 @@ class ImageDataset(torch.utils.data.Dataset):
             from safetensors import safe_open
             with safe_open(cache_file, framework="pt") as f:
                 keys = list(f.keys())
+                if strict_still:
+                    h, w = int(bucket_reso[1]) // factor, int(bucket_reso[0]) // factor
+                    main = [k for k in keys if k.startswith("latent_") and not k.startswith("latent_control_")]
+                    # Some photo drivers retain a singleton frame dimension. Accept
+                    # its explicit H,W order, not a transposed or multi-frame latent.
+                    if len(main) != 1:
+                        return False
+                    k = main[0]
+                    shape = tuple(f.get_slice(k).get_shape())
+                    return (k in (f"latent_{h}x{w}", f"latent_1x{h}x{w}")
+                            and (len(shape) == 3 or (len(shape) == 4 and shape[1] == 1))
+                            and shape[-2:] == (h, w))
         except Exception:
             return None
         expected = {int(bucket_reso[0]) // factor, int(bucket_reso[1]) // factor}
@@ -1444,6 +1637,10 @@ class ImageDataset(torch.utils.data.Dataset):
                                         self.reso_steps)
 
         latent_cache_files = glob.glob(os.path.join(glob.escape(self.cache_directory), f"*_{self.architecture}.safetensors"))
+        smart = getattr(self, "smart_bucket_plan", None)
+        if smart is not None or getattr(self, "balance_buckets", False):
+            latent_cache_files.sort()  # exact initial order on every process and resume
+        smart_seen = set()
 
         # The training set is built from CACHE files, not from the image folder — so stale cache
         # entries get silently TRAINED ON: an image deleted from the dataset lingers as its cache,
@@ -1488,6 +1685,9 @@ class ImageDataset(torch.utils.data.Dataset):
             image_size = (image_width, image_height)
 
             item_key = "_".join(tokens[:-2])
+            if smart is not None and (item_key not in smart['items'] or tuple(smart['items'][item_key][0]) != image_size):
+                skipped_stale += 1
+                continue
             if valid_keys is not None and item_key not in valid_keys:
                 skipped_stale += 1
                 continue
@@ -1506,14 +1706,15 @@ class ImageDataset(torch.utils.data.Dataset):
                 bucket_reso = AUDIO_SENTINEL_RESO
                 bucket_key: Tuple = ("audio",) + AUDIO_SENTINEL_RESO
             else:
-                bucket_reso = bucket_selector.get_bucket_resolution(image_size)
+                bucket_reso = self.planned_bucket(bucket_selector, item_key, image_size)
                 if self.clip_megapixels and self.latent_cache_frames(cache_file) > 1:
                     bucket_reso = self._clip_target_bucket(image_size, bucket_reso)
                 # A cache written at a different Target Megapixels has the SAME filename (it
                 # encodes the original size, not the bucket) — training on it would silently run
                 # at the old resolution. Skip it and tell the user to re-run cache preparation.
-                _reso_ok = self.latent_cache_matches_reso(cache_file, bucket_reso, self.architecture)
-                if _reso_ok is False:
+                _reso_ok = (self.latent_cache_matches_reso(cache_file, bucket_reso, self.architecture, strict_still=True)
+                            if smart is not None else self.latent_cache_matches_reso(cache_file, bucket_reso, self.architecture))
+                if _reso_ok is False or (smart is not None and _reso_ok is not True):
                     skipped_wrong_reso += 1
                     continue
                 if _reso_ok == "smaller":
@@ -1531,7 +1732,8 @@ class ImageDataset(torch.utils.data.Dataset):
             _mdir = self.mask_directory or self.image_directory
             # a regularisation set's pictures train whole and plain: no mask, no Boost the face (an anchor for the kind
             # of thing they show, not a subject)
-            if self.loss_masks and _mdir and bucket_key == bucket_reso and not self.is_reg \
+            if (self.loss_masks or (self.side_by_side_masks and item_key.startswith(SIDE_BY_SIDE))) and _mdir \
+                    and bucket_key == bucket_reso and not self.is_reg \
                     and self.latent_cache_frames(cache_file) <= 1:          # stills only: never a clip or a voice
                 if _mask_names is None:
                     _mask_names = folder_names(_mdir)
@@ -1558,6 +1760,10 @@ class ImageDataset(torch.utils.data.Dataset):
                     item_info.face_box = face_box(_pic) if _pic else None
                     face_items += item_info.face_box is not None
 
+            if smart is not None:
+                if item_key in smart_seen:
+                    raise ValueError(f"Smart Bucketing: duplicate latent cache for {item_key}")
+                smart_seen.add(item_key)
             bucket = bucketed.get(bucket_key, [])
             for _ in range(self.num_repeats):
                 bucket.append(item_info)
@@ -1618,7 +1824,11 @@ class ImageDataset(torch.utils.data.Dataset):
                 shown = ", ".join(misfit_masks[:8]) + (f", … {len(misfit_masks) - 8} more" if len(misfit_masks) > 8 else "")
                 logger.warning(f"[masks] {len(misfit_masks)} mask(s) can't be used - those pictures train WITHOUT a "
                                f"mask: {shown}")
-        self.batch_manager = BucketBatchManager(bucketed, self.batch_size, num_timestep_buckets=num_timestep_buckets)
+        if smart is not None and smart_seen != set(smart['items']):
+            missing = sorted(set(smart['items']) - smart_seen)
+            raise ValueError(f"Smart Bucketing: {len(missing)} planned images lack compatible caches; prepare caches again ({', '.join(missing[:5])})")
+        self.batch_manager = BucketBatchManager(bucketed, self.batch_size, num_timestep_buckets=num_timestep_buckets,
+                                                balance_buckets=getattr(self, "balance_buckets", False))
         if self.tag_settings.active and self.variant_seed is not None:
             from fizgig.dataset.tag_variants import VariantPicker
             self.batch_manager.variants = VariantPicker(self.tag_settings, self.variant_seed)
@@ -1668,7 +1878,10 @@ class ImageDataset(torch.utils.data.Dataset):
         # always has (a trainer's own global draws follow on from it). Read on background loading's helper thread
         # (training/prefetch.py), the global state is handed over with the batch instead, and set when it is taken.
         rng = random.Random(self.seed + self.current_epoch)
-        self.batch_manager.shuffle(rng)
+        if getattr(self.batch_manager, "balance_buckets", False):
+            self.batch_manager.shuffle(rng, epoch=max(0, self.current_epoch - 1), seed=self.seed)
+        else:
+            self.batch_manager.shuffle(rng)
         sink = getattr(_GLOBAL_RANDOM, "sink", None)
         if sink is None:
             random.setstate(rng.getstate())

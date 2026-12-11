@@ -1194,7 +1194,7 @@ def run_refmod(*, dataset_config: str, output_dir: str, output_name: str, dit_pa
         turbo = load_preview_turbo(dit, turbo_lora_path, turbo_lora_strength)
     sample_dir = os.path.join(output_dir, "sample")
 
-    def _preview(mod, epoch):
+    def _preview(mod, epoch, *, dit=dit, decoder=decoder, turbo=turbo):
         if not encoded:
             return
         render_previews(dit, mod, encoded, out_dir=sample_dir, output_name=output_name, epoch=epoch,
@@ -1245,7 +1245,7 @@ def run_refmod(*, dataset_config: str, output_dir: str, output_name: str, dit_pa
                     f"ComfyUI/models/refmods/ and load it with the ComfyUI-MiniMaxH3Mod nodes")
     # The audio VAE (345 MB fp32 plus its chunk activations) must not land beside the DiT,
     # Turbo LoRA and decoder on a 16 GB card after an optimised run with previews.
-    del dit, turbo, decoder, _preview
+    del _preview, dit, turbo, decoder
     import gc
     gc.collect()
     if torch.cuda.is_available():

@@ -11,6 +11,10 @@ Standalone on purpose: scripts run by path (the updater's) import it without the
 import json
 import os
 import shutil
+import logging
+import tempfile
+import threading
+import uuid
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # a second Fizgig on this computer's other GPU (web/helpers.py local_start) keeps its own settings and state there;
@@ -39,6 +43,160 @@ _GONE = (
 # a Preferences folder still on its old default follows its folder in
 _PREF_DIRS = (("cache_dir", "cache"), ("profiles_dir", "profiles"))
 _done = []
+
+
+# Settings are small but irreplaceable. Keep three prior valid generations.
+# Standalone (also imported by the updater), no training dependencies.
+_JSON_LOCK = threading.RLock()
+_JSON_BACKUPS = 3
+_log = logging.getLogger(__name__)
+
+
+def _sync_dir(directory):
+    # Windows does not expose directory fsync through the Python os API.
+    if os.name != "nt":
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _atomic_bytes(path, payload):
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".fizgig-save-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        _sync_dir(directory)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def _raw(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def _decode(payload, expected):
+    if payload is None:
+        return None
+    try:
+        data = json.loads(payload)
+    except (ValueError, UnicodeError):
+        return None
+    return data if isinstance(data, expected) else None
+
+
+def _backups(path):
+    return [path + ".bak"] + [path + ".bak." + str(i) for i in range(1, _JSON_BACKUPS)]
+
+
+def _preserve_bad(path, payload):
+    if payload is not None:
+        _atomic_bytes(path + ".corrupt." + uuid.uuid4().hex, payload)
+        _log.warning("Preserved damaged settings file: %s", path)
+
+
+def read_json(path, expected=dict, default=None):
+    """Prefer the committed primary; silently recover from the newest valid backup.
+    A legacy .tmp is a last resort, never preferred over committed data.
+    Access errors propagate rather than being mistaken for an empty file.
+    """
+    path = os.fspath(path)
+    with _JSON_LOCK:
+        raw = _raw(path)
+        data = _decode(raw, expected)
+        if data is not None:
+            return data
+        for candidate in [*_backups(path), path + ".tmp"]:
+            payload = _raw(candidate)
+            data = _decode(payload, expected)
+            if data is None:
+                continue
+            _preserve_bad(path, raw)
+            _atomic_bytes(path, payload)
+            _log.warning("Recovered settings file: %s", path)
+            return data
+        return default
+
+
+def write_json(path, data, *, indent=2, default=None):
+    """Flush and replace, retaining validated snapshots; never rotate corrupt bytes
+    into the good backup chain. A failed write leaves the previous primary intact
+    unless the final rename already completed.
+    """
+    path = os.fspath(path)
+    if not isinstance(data, (dict, list)):
+        raise TypeError("Settings must be a JSON object or array")
+    expected = dict if isinstance(data, dict) else list
+    payload = json.dumps(data, indent=indent, default=default).encode("utf-8")
+    with _JSON_LOCK:
+        # Recover before rotating, including on migration or an external writer.
+        read_json(path, expected)
+        raw = _raw(path)
+        previous = _decode(raw, expected)
+        if previous is None:
+            _preserve_bad(path, raw)
+        slots = _backups(path)
+        # A repeated autosave must not consume a backup generation.
+        if raw == payload and any(_decode(_raw(slot), expected) is not None for slot in slots):
+            return
+        snapshots = []
+        if previous is not None:
+            snapshots.append(raw)
+        for slot in slots:
+            old = _raw(slot)
+            if _decode(old, expected) is not None and old not in snapshots:
+                snapshots.append(old)
+        if not snapshots:
+            snapshots.append(payload)
+        # Oldest first so a crash during rotation cannot erase the newest copy.
+        for slot, old in reversed(list(zip(slots, snapshots))):
+            if _raw(slot) != old:
+                _atomic_bytes(slot, old)
+        if raw != payload:
+            _atomic_bytes(path, payload)
+
+
+def read_training_prefs(path, *, default_margin="0.3"):
+    """Migrate the old materialized default once, without resetting other settings.
+
+    Old releases saved defaults along with explicit choices, so an old saved
+    1.5 cannot be distinguished from an intentional 1.5. Treat it as legacy
+    once; after migration any user-selected value (including 1.5) persists.
+    The marker and preference are committed together with the existing
+    atomic backup writer.
+    """
+    with _JSON_LOCK:
+        prefs = read_json(path, dict, {})
+        marker = "_vram_margin_default_v2"
+        if prefs.get(marker) is True:
+            return prefs
+        try:
+            legacy = float(str(prefs.get("vram_margin_gb", "")).strip()) == 1.5
+        except (TypeError, ValueError):
+            legacy = False
+        if legacy:
+            prefs["vram_margin_gb"] = str(default_margin)
+        prefs[marker] = True
+        try:
+            write_json(path, prefs)
+        except OSError:
+            _log.warning("Could not persist VRAM margin migration; using previous saved preferences",
+                         exc_info=True)
+            return read_json(path, dict, {})
+        return prefs
 
 
 def user_file(name):
@@ -75,10 +233,8 @@ def _move(src, dest):
 
 
 def _repoint_prefs():
-    try:
-        with open(PREFS_FILE, encoding="utf-8") as f:
-            prefs = json.load(f)
-    except (OSError, ValueError):
+    prefs = read_json(PREFS_FILE)
+    if prefs is None:
         return
     changed = False
     # a model downloaded into the old models folder: its path follows the folder in
@@ -97,10 +253,7 @@ def _repoint_prefs():
             prefs[key] = "user_data/" + old
             changed = True
     if changed:
-        tmp = PREFS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(prefs, f, indent=2)
-        os.replace(tmp, PREFS_FILE)
+        write_json(PREFS_FILE, prefs)
 
 
 def _carry_over():
@@ -109,11 +262,8 @@ def _carry_over():
     runs in its queue, into the web app's queue (held: nothing starts by itself). Its queue file is then renamed so
     the runs come across once."""
     def read(path):
-        try:
-            with open(path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return None
+        expected = list if os.path.basename(path) in ("training_queue.json", "web_queue.json", "runs.json") else dict
+        return read_json(path, expected)
     try:
         from fizgig.families import registry
     except Exception:
@@ -133,11 +283,14 @@ def _carry_over():
                 state["values"] = values
             _write(state_file, state)
     runs_file = os.path.join(USER_DATA, "runs.json")
-    if not os.path.exists(runs_file):
+    if read(runs_file) is None:
         runs = _past_runs(read(LAST_USED_FILE) or {}, registry, read(PREFS_FILE) or {})
         if runs:
             _write(runs_file, runs)
     old_queue = os.path.join(PRESETS_DIR, "training_queue.json")
+    # Do not re-import an intentionally retired migration source from a backup.
+    if not os.path.exists(old_queue):
+        return
     items = read(old_queue)
     if not isinstance(items, list):
         return
@@ -203,11 +356,7 @@ def _past_runs(last_used, registry, prefs=None) -> list:
 
 
 def _write(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, path)
+    write_json(path, data)
 
 
 def migrate(log=print):

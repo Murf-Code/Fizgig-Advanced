@@ -1,13 +1,10 @@
-"""Blocks Swap only where the model can swap blocks. SDXL, Anima and ACE-Step can't (their drivers' max_blocks_to_swap is
-0, so training loads without block swap whatever number it gets), yet the Training tab offered 1-16, and on SDXL
-Start refused the listed 12 and 16 with "exceeds maximum (9)" while 1-9 did nothing. Now they have no Blocks Swap row
-and Start never refuses a block swap there; every other model's row and Start check are unchanged."""
+"""Block Swap availability and architecture-specific limits."""
 import sys
 
 from fizgig.families import form, launch
 from fizgig.families.registry import get, training_families
 
-NO_SWAP = {"sdxl", "anima", "acestep15xl"}
+NO_SWAP = {"acestep15xl"}
 
 
 def _problems(tmp_path, key, swap):
@@ -32,6 +29,17 @@ def test_the_row_follows_the_driver():
         assert ("BLOCKS_SWAP" in keys) == swaps, desc.key
 
 
+def test_swap_availability_does_not_load_drivers(monkeypatch):
+    from fizgig.families.description import FamilyDescription
+    def forbid(*args, **kwargs):
+        raise AssertionError("driver must not be loaded to build UI capability")
+    monkeypatch.setattr(FamilyDescription, "load_driver", forbid)
+    for desc in training_families():
+        assert launch.swaps_blocks(desc) == (desc.key not in NO_SWAP)
+        keys = {r["key"] for s in form.form(desc)["sections"] for r in s["rows"]}
+        assert ("BLOCKS_SWAP" in keys) == (desc.key not in NO_SWAP)
+
+
 def test_start_never_refuses_a_block_swap_the_model_ignores(tmp_path):
     for key in NO_SWAP:
         for swap in ("4  (Light — 14GB fp8 / 20GB bf16)", "12 (Aggressive — 10GB fp8 / 12GB bf16)",
@@ -44,3 +52,14 @@ def test_the_others_are_checked_as_before(tmp_path):
     assert _problems(tmp_path, "klein", "Auto (detect from GPU)") == []
     out = _problems(tmp_path, "klein", "31")
     assert len(out) == 1 and "exceeds maximum" in out[0]
+
+
+def test_new_swap_units_and_form_limits(tmp_path):
+    for key, cap in (("anima", 26), ("sdxl", 58)):
+        d = get(key)
+        assert d.load_driver().max_blocks_to_swap() == cap
+        assert d.swap_capacity == cap and not d.swap_auto_qualified
+        assert _problems(tmp_path, key, str(cap)) == []
+        assert len(_problems(tmp_path, key, str(cap+1))) == 1
+        assert d.streams_blocks("int8") and d.streams_blocks("bf16")
+        assert not d.streams_blocks("nf4")

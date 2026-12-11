@@ -80,9 +80,11 @@ const fn = (name) => { const i = src.indexOf("function " + name + "("); const a 
 const i = src.indexOf('if (r.kind === "choice") {'), j = src.indexOf('} else if (r.kind === "text")', i);
 const choiceBody = src.slice(src.indexOf("\n", i) + 1, j);
 const code = src.match(/const \$ = \(id\)[^\n]*\n/)[0] + src.match(/const el = \(tag[\s\S]*?\n};\n/)[0] +
-  fn("choiceAlias") + fn("fillCombo") + fn("syncInputs") +
+  fn("canonicalChoice") + fn("choiceAlias") + fn("choiceText") + fn("choiceTip") + fn("fillCombo") + fn("syncInputs") +
+  src.match(/const BUCKET_MODE_KEYS=[^\n]*\n/)[0] + fn("syncChoicePicker") +
   "function drawChoice(r) { const v = S.values[r.key]; let input; const set = () => {};\n" + choiceBody +
   "\nreturn input; }\n";
+let choicePicker = null; // No custom picker is open in this native-select fixture.
 const ROW = JSON.parse(process.env.ROW);
 const S = {values: {}, fam: {form: {sections: [{rows: [ROW]}]}}};
 eval(code + "; global.drawChoice = drawChoice; global.syncInputs = syncInputs;");

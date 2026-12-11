@@ -1,6 +1,7 @@
 """Batch size above 1 (Other Options): a batch of pictures whose captions differ in length gives each picture what the
 one-picture forward gives it alone - tiny MOSS-Image and Qwen Image 2.1 models on the CPU, captions padded with a mask
 - and a batch of one stacks as it always did."""
+import pytest
 import torch
 
 from fizgig.moss_image.model import MOSSImageDiT
@@ -265,7 +266,8 @@ def test_h3_reference_distillation_trains_one_picture_a_step():
     assert not any("distill" in str(a) for a in st), st
 
 
-def test_krea2_batch_matches_one_at_a_time(monkeypatch):
+@pytest.mark.parametrize("spread", ["default", "detail", "composition", "balanced"])
+def test_krea2_batch_matches_one_at_a_time(monkeypatch, spread):
     from fizgig.families.registry import get as get_family
     from fizgig.krea2 import driver as KD
     from fizgig.krea2.model import SingleMMDiTConfig, SingleStreamDiT
@@ -274,6 +276,7 @@ def test_krea2_batch_matches_one_at_a_time(monkeypatch):
     dit = SingleStreamDiT(SingleMMDiTConfig(features=64, tdim=32, txtdim=24, heads=4, multiplier=2, layers=2, patch=2,
                                             channels=16, txtlayers=3, txtheads=4, txtkvheads=4)).float().eval()
     drv = get_family("krea2").load_driver()
+    drv.set_options({"timestep_spread": spread})
     g = torch.Generator().manual_seed(1)
     conds = []
     for n in (5, 11, 3):                                # the encoder's layout: prompt, padding, template suffix
@@ -440,10 +443,134 @@ def test_a_single_item_step_in_a_batched_run_trains_alone():
     """Batch size above 1 batches a step only when that step holds more than one item: an H3 clip or voice (always
     a bucket of one) or a bucket's last picture takes the one-item path, not _batch_loss (H3's refuses a clip or a
     voice, ending the run - reported by @mabseyuk)."""
-    import re
+    import ast
     from pathlib import Path
+    from types import SimpleNamespace
     src = (Path(__file__).resolve().parents[1] / "src" / "fizgig" / "families" / "train.py").read_text(encoding="utf-8")
-    assert re.search(r"_many = bsz > 1 and len\(batch\.get\(\"item_keys\"\)", src)
-    assert "if _many:\n                    _frozen_now = _step_freeze(driver.step_frozen_blocks(batch))\n" \
-           "                    loss, _info = _batch_loss(batch, latents)" in src
+    tree = ast.parse(src)
+    assignment = next(n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                      and any(isinstance(t, ast.Name) and t.id == "_many" for t in n.targets))
+    expr = compile(ast.Expression(assignment.value), "<batch dispatch>", "eval")
+    for special in (False, True):
+        for bsz, count in ((1, 1), (4, 1), (4, 2)):
+            # Only the new Krea2 packed/replay path deliberately uses the
+            # per-image batch objective for singleton tails.
+            batched_krea = special and bsz > 1
+            got = eval(expr, {}, dict(_batched_krea=batched_krea, bsz=bsz,
+                                      batch={"item_keys": list(range(count))},
+                                      latents=SimpleNamespace(shape=(count,))))
+            assert got == (batched_krea or (bsz > 1 and count > 1))
+    dispatch = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
+                    and isinstance(n.test, ast.Name) and n.test.id == "_many")
+    assert any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+               and n.func.id == "_batch_loss" for n in ast.walk(dispatch))
     assert "if bsz > 1 else None" not in src and "and bsz > 1 and _wb" not in src
+
+
+@pytest.mark.parametrize("family", ("anima", "moss_image"))
+@pytest.mark.parametrize("batch_size", ("1", "4"))
+def test_image_loss_tracking_is_independent_of_optimizer(tmp_path, family, batch_size):
+    import sys
+    from PIL import Image
+    from fizgig.families import form, launch
+    from fizgig.families.registry import get as get_family
+
+    desc = get_family(family)
+    assert desc.loss_watch and desc.batch_training
+    d = tmp_path / "imgs"
+    d.mkdir()
+    Image.new("RGB", (64, 64)).save(d / "p.png")
+    (d / "p.txt").write_text("zwxem a photo")
+    models = {}
+    for mf in desc.model_files:
+        f = tmp_path / f"{mf.pref_key}.safetensors"
+        f.write_bytes(b"0")
+        models[mf.pref_key] = str(f)
+
+    def inputs(values):
+        return form.inputs(desc, values, models=models, python=sys.executable, repo_dir=str(tmp_path),
+                           image_folder=str(d), cache_root=str(tmp_path / "cache"),
+                           samples_dir=str(tmp_path / "out" / "sample"))
+
+    base = {**form.DEFAULTS, "LORA_NAME": "t", "LORA_OUTPUT_DIR": str(tmp_path / "out"),
+            "DATASET_CONFIG": str(tmp_path / "dataset.toml"), "BATCH_SIZE": batch_size,
+            "KREA2_LOSS_WATCH": True, "KREA2_PER_IMAGE_LR": False, "KREA2_WARMUP_LOOK": False,
+            "KREA2_AUTO_RECAPTION": False, "ADAPTIVE_LR": False, "OPTIMIZER_ARGS": ""}
+    # The selectable catalog, including entries backed by optional packages when installed.
+    # This is a form/command test, not certification that each optimizer runs on CUDA.
+    for opt in form._optimizers():
+        if opt in ("adamw_me", "lion_me", "ademamix_me"):
+            continue  # bounded research candidates are not offered on these families
+        v = {**base, "OPTIMIZER_TYPE": opt, "LEARNING_RATE": "1.0" if opt == "prodigy" else "0.0001"}
+        state = form.state(desc, v, str(d))
+        assert "KREA2_LOSS_WATCH" not in state["disabled"] + state["hidden"], opt
+        assert state["force"].get("KREA2_LOSS_WATCH", True), opt
+        cmd = launch.train_command(desc, inputs(v), launch.LaunchPlan())
+        assert "--log_per_image_loss" in cmd, opt
+        assert "--per_image_lr" not in cmd and "--warmup_look_outliers" not in cmd, opt
+        assert cmd[cmd.index("--optimizer_type") + 1] == opt
+
+    # Native rate controllers must retain both image-weighting options in UI and queue/CLI plans.
+    for opt in ("automagic3", "automagic4", "prodigy"):
+        v = {**base, "OPTIMIZER_TYPE": opt, "LEARNING_RATE": "1.0" if opt == "prodigy" else "0.000001",
+             "KREA2_LOSS_WATCH": False, "KREA2_PER_IMAGE_LR": True,
+             "KREA2_WARMUP_LOOK": True, "ADAPTIVE_LR": True}
+        state = form.state(desc, v, str(d))
+        for key in ("KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK"):
+            assert key not in state["disabled"] + state["hidden"], opt
+            assert state["force"].get(key, True), opt
+        p = launch.plan(desc, inputs(v))
+        assert not p.problems, (opt, p.problems)
+        cmd = next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd))
+        assert "--per_image_lr" in cmd and "--warmup_look_outliers" in cmd, opt
+        assert "--adaptive_lr" not in cmd, opt
+        assert cmd[cmd.index("--optimizer_type") + 1] == opt
+        # Deliberately turning all watch features off must still work.
+        off = {**v, "KREA2_PER_IMAGE_LR": False, "KREA2_WARMUP_LOOK": False}
+        state = form.state(desc, off, str(d))
+        assert not state["force"].get("KREA2_LOSS_WATCH", False), opt
+        p = launch.plan(desc, inputs(off))
+        assert not p.problems, (opt, p.problems)
+        cmd = next(s.cmd for s in p.stages if "train.py" in " ".join(s.cmd))
+        assert "--log_per_image_loss" not in cmd, opt
+
+
+def test_shared_short_accumulation_normalizes_before_clipping():
+    import ast
+    from pathlib import Path
+    import torch
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py").read_text(encoding="utf-8"))
+    update = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_update")
+    correction = next(n for n in update.body if isinstance(n, ast.If)
+                      and "pending < accum" in ast.unparse(n.test))
+    code = compile(ast.Module(body=[correction], type_ignores=[]), "<accumulation>", "exec")
+    for pending, expected in ((2,4.), (4,2.)):
+        p = torch.nn.Parameter(torch.tensor([1.]))
+        p.grad = torch.tensor([2.])
+        untouched = torch.nn.Parameter(torch.tensor([1.]))
+        exec(code, dict(_batched_krea=False, _image_accum=False, slider=False, pending=pending, accum=4,
+                        params=[p, untouched]))
+        assert p.grad.item() == expected and untouched.grad is None
+    for replay, slider in ((True,False),(False,True)):
+        p.grad.fill_(2.)
+        exec(code, dict(_batched_krea=replay, _image_accum=False, slider=slider, pending=2, accum=4, params=[p]))
+        assert p.grad.item() == 2.
+
+
+def test_shared_variable_microbatch_retained_image_mean():
+    import ast
+    from pathlib import Path
+    import torch
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py").read_text(encoding="utf-8"))
+    update = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_update")
+    normalize = next(n for n in update.body if isinstance(n, ast.If)
+                     and "_image_accum" in ast.unparse(n.test))
+    code = compile(ast.Module(body=[normalize], type_ignores=[]), "<batch normalization>", "exec")
+    p = torch.nn.Parameter(torch.tensor(1.))
+    # Two retained images in the first microbatch, one in the second.
+    # First mean gradient 3, singleton gradient 9 => (2*3+9)/3 = 5.
+    (p*3*2).backward()
+    (p*9).backward()
+    ns = dict(_batched_krea=False, _image_accum=True, _window_images=3, accum=4, params=[p])
+    exec(code, ns)
+    assert p.grad.item() == 5. and ns["_window_images"] == 0

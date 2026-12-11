@@ -191,12 +191,11 @@ class H3FTBackend:
     always_label = "token_refiner (when ticked)"
 
     # ---- the window plan ---------------------------------------------------------------------------------------------
+    plans_optimizer_state = True
+
     def plan(self, free_gb, allow_stream=True, mp=None, max_parts=0, held_grads=False, state_factor=0.0):
-        """plan_h3_ft_windows over usable = free + the NF4 trunk already resident - 1.5, less a clip dataset's
-        activation reserve (the stills calibration has no idea a 56-frame clip adds ~2.3 GB a step). held_grads (a DOP
-        fine-tune, the shared trainer's argument): H3's window sizes are its own calibration and aren't re-planned for
-        it; taken so the call matches families/ft.py's. state_factor likewise: H3 fine-tunes plan for Adafactor
-        (no plans_optimizer_state, so the trainer keeps it)."""
+        """Use the historical H3 base plus modeled held gradients and optimizer state."""
+        self.window_factor = (2.0 if held_grads else 1.0) + float(state_factor)
         from fizgig.minimax.rotation_ft import ft_clip_activation_gb, plan_h3_ft_windows
         act = margin = 0.0
         if self.n_clip_items:
@@ -207,8 +206,15 @@ class H3FTBackend:
                 logger.info("[h3-ft] clip activations ~%.1f GB + %.1f GB fragmentation margin (%d-latent-frame clips "
                             "at %.2f MP) reserved before window sizing", act, margin, lt, smp)
         usable = free_gb + 0.21 * self.n_blocks - 1.5 - act - margin
+        details = {}
         windows, stream, why = plan_h3_ft_windows(usable, subset=self.subset, n_blocks=self.n_blocks,
-                                                  allow_stream=allow_stream, max_parts=max_parts)
+                                                  allow_stream=allow_stream, max_parts=max_parts, details=details,
+                                                  held_grads=held_grads, state_factor=state_factor)
+        self.memory_reference_gib = None
+        if windows and torch.cuda.is_available():
+            allocated = torch.cuda.memory_allocated() / 1e9
+            self.memory_reference_gib = (max(0., allocated-0.21*self.n_blocks)
+                                         + details["window_peak_gb"] + act)*1e9/2**30
         self.stream = bool(stream)
         return windows, stream, why, usable
 
@@ -249,7 +255,7 @@ class H3FTBackend:
             torch.cuda.empty_cache()
         if not want:
             return 0
-        free, need = plannable_free_vram(), self._window_gb(want) + 2.0
+        free, need = plannable_free_vram(), self._window_gb(want) * self.window_factor + 2.0
         if free < need and not self.stream:
             logger.info("[h3-ft] %.1f GB free before activating the next window (needs ~%.1f) - defragmenting via a "
                         "full park/restore round-trip.", free, need)

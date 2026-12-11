@@ -1,0 +1,5 @@
+/* Shared by the pre-server desktop splash and web loading cover. */
+.boot-pigeon { position:relative; display:grid; place-items:center; flex:none;
+  width:min(80vw,309px,54vh); aspect-ratio:612 / 702; background:#0d0c10; }
+.boot-pigeon[hidden] { display:none; }
+.boot-pigeon-frame { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }

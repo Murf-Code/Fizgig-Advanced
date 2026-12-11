@@ -26,7 +26,7 @@ DTYPE = torch.bfloat16
 _DOUBLE_MODULES = ("img_attn.qkv", "img_attn.proj", "img_mlp.0", "img_mlp.2",
                    "txt_attn.qkv", "txt_attn.proj", "txt_mlp.0", "txt_mlp.2")
 _SINGLE_MODULES = ("linear1", "linear2")
-N_DOUBLE, N_SINGLE = 8, 24
+from fizgig.klein.block_layout import N_DOUBLE, N_SINGLE
 
 
 def _mu(n_tokens):
@@ -175,7 +175,7 @@ class KleinDriver(FamilyDriver):
         tok, ids = pack_control_latent([r.to(device) for r in refs])
         return tok.to(device=device, dtype=torch.float32), ids.to(device)
 
-    def _forward(self, dit, noisy, t, cond, refs=None):
+    def _forward(self, dit, noisy, t, cond, refs=None, keep=None):
         """The old call_dit: pack, float32 inputs, guidance 1, timesteps (t * 1000 + 1) / 1000, bf16 autocast,
         image tokens back to (B, C, h, w)."""
         from fizgig.klein.position import prc_img, prc_txt
@@ -189,6 +189,11 @@ class KleinDriver(FamilyDriver):
         x = x.to(device=device, dtype=torch.float32)
         ctx = ctx.to(device=device, dtype=torch.float32)
         ctx_ids = ctx_ids.to(device)
+        if keep is not None:
+            if b != 1 or refs:
+                raise ValueError("Klein kept tokens require one unpaired image.")
+            x = x.index_select(1, keep.to(x.device))
+            x_ids = x_ids.index_select(1, keep.to(x_ids.device))
         n = x.shape[1]
         ref_tok, ref_ids = self._refs(refs, device)
         if ref_tok is not None:
@@ -197,10 +202,12 @@ class KleinDriver(FamilyDriver):
         ts = (t.to(device=device, dtype=torch.float32) * 1000.0 + 1) / 1000.0
         with torch.autocast(device_type=device.type, dtype=DTYPE):
             pred = dit(x=x, x_ids=x_ids, timesteps=ts, ctx=ctx, ctx_ids=ctx_ids, guidance=guidance)
+        if keep is not None:
+            return pred[:, :n]
         return rearrange(pred[:, :n], "b (h w) c -> b c h w", h=h, w=w)
 
     def loss_at(self, dit, latents, noise, t, cond, *, refs=None, diff_ref=None, diff_weight=0.0, loss_mask=None,
-                prior=None, per=False):
+                prior=None, per=False, keep=None):
         """The training loss for a given latent, noise and t - the old trainer's arithmetic in its dtype order.
         training_loss draws noise and t; tests call this directly to compare with the old trainer. per: each
         picture's own loss, (B,) (training_loss_batch)."""
@@ -208,6 +215,18 @@ class KleinDriver(FamilyDriver):
         t_ = t.view(-1, 1, 1, 1)
         noise = noise.to(device=latents.device, dtype=latents.dtype)
         noisy = (1 - t_) * latents + t_ * noise
+        if keep is not None:
+            # Kept-token loss follows upstream Fizgig 2e774a17 (Apache-2.0).
+            target = (noise - latents.float()).flatten(2).transpose(1, 2).index_select(1, keep)
+            weights = loss_mask.float().to(latents.device).flatten(1).index_select(1, keep)
+            def run():
+                return self._forward(dit, noisy, t, cond, keep=keep).float()
+            base = prior_base(prior, loss_mask, run)
+            pred = run()
+            loss = weighted_loss((pred - target).square().mean(-1), weights)
+            if base is not None:
+                loss = with_prior(loss, prior, base, (pred - base).square().mean(-1), weights)
+            return loss.reshape(1) if per else loss
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, noisy, t, cond, refs))
         pred = self._forward(dit, noisy, t, cond, refs)
         target = noise - latents.to(torch.float32)
@@ -231,17 +250,37 @@ class KleinDriver(FamilyDriver):
         return loss
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept, select_tokens
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or refs or diff_ref is not None or diff_weight):
+            raise ValueError("Klein background thinning requires one unpaired training image.")
         h, w = latents.shape[-2:]
         noise = torch.randn(latents.shape, generator=generator)
         t = self._sample_t(h * w, generator, min_t, max_t, self.timestep_spread)
+        keep = None
+        if thin and loss_mask is not None:
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            keep, total = select_tokens(selection.to(latents.device), 1, int(cond["ctx_vec"].shape[-2]), generator, frac)
+            steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+            if steps in (1, 10) or steps % 100 == 0:
+                import logging
+                logging.getLogger(__name__).info("[masks] Klein background kept %.0f%%: %d/%d image tokens",
+                    frac * 100, total if keep is None else keep.numel(), total)
+        extra = {"keep": keep} if keep is not None else {}
         loss = self.loss_at(dit, latents, noise, t, cond, refs=refs, diff_ref=diff_ref, diff_weight=diff_weight,
-                            loss_mask=loss_mask, prior=prior)
+                            loss_mask=loss_mask, prior=prior, **extra)
         return loss, {"t": float(t.mean())}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then
         one loss_at over the batch (its MSE, and a mask's per-picture weights, are the pictures' mean)."""
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         h, w = latents.shape[-2:]
         noises, ts = [], []
         for i in range(latents.shape[0]):

@@ -24,3 +24,23 @@ assert.equal(context.studioAiJobOptions().instruction,"Custom tag prompt");
 context.S.cap.studioAi.format="natural";
 assert.equal(context.studioAiJobOptions().instruction,"Write a caption.");
 console.log("Auto-Captioner presets and append routing passed");
+
+// Workbench selection and Caption All share this job envelope. Unsupported families/models do not transmit a preference.
+const frameControlContext={
+  S:{cap:{opts:{clips:true}}},
+  capDesc:()=>({frames:8}), capFamily:()=>"minimax_h3", capFolder:()=>"/clips", capWorkspaceExt:()=>".txt",
+  capInstruction:()=>"Describe it.",capTagBody:()=>({}),
+  $:(id)=>({value:{capFrames:"8",capTokens:"120",capThreshold:"0.35"}[id] || "", checked:false}),
+};
+const limit=app.match(/^const capClipLimit = .*$/m)?.[0];
+assert.ok(limit);
+vm.runInNewContext(limit+"\n"+app.slice(app.indexOf("function capJobBody("),app.indexOf("async function capRun(")),frameControlContext);
+assert.equal(frameControlContext.capJobBody({only:["/clips/one.mp4"]}).clip_frames,8);
+assert.equal(frameControlContext.capJobBody().clip_frames,8);
+frameControlContext.S.cap.opts.clips=false;
+assert.equal(frameControlContext.capJobBody().clip_frames,undefined);
+frameControlContext.S.cap.opts.clips=true;
+frameControlContext.capDesc=()=>({frames:1});
+assert.equal(frameControlContext.capJobBody().clip_frames,undefined);
+assert.match(fs.readFileSync("src/fizgig/web/static/index.html","utf8"), /id="capFramesRow" style="display:none"[\s\S]*?<option value="1">/);
+console.log("Auto-Captioner clip-frame settings passed");

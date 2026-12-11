@@ -53,6 +53,25 @@ def _strip(key):
     return key
 
 
+def block_count(keys):
+    """Read the contiguous transformer block count from checkpoint weight names.
+
+    Adapted from upstream Fizgig 64ca8f21 (Apache-2.0); check the header before
+    allocating weights, and reject missing block indices.
+    """
+    ids = set()
+    for key in keys:
+        parts = _strip(key).split(".")
+        if len(parts) > 2 and parts[0] == "blocks" and parts[1].isdigit():
+            ids.add(int(parts[1]))
+    if not ids:
+        return 0
+    n = max(ids) + 1
+    if len(ids) != n:
+        raise RuntimeError("Anima checkpoint has missing transformer blocks.")
+    return n
+
+
 def _batched(key, v):
     """qwen (Lq, 1024) -> (1, Lq, 1024); t5_ids (Lt,) -> (1, Lt)."""
     return v if v.dim() == (3 if key == "qwen" else 2) else v[None]
@@ -108,15 +127,27 @@ class _TextEncoder:
             torch.cuda.empty_cache()
 
 
-class AnimaDriver(FamilyDriver):
+from fizgig.training.frozen_block_stream import FrozenBlockStreamDriver
+
+
+class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from accelerate import init_empty_weights
+        from safetensors import safe_open
         from safetensors.torch import load_file
         from fizgig.anima.model import Anima
+        with safe_open(path, framework="pt") as header:
+            n = block_count(header.keys())
+        want = self.description.n_blocks if self.description is not None else DIT_CONFIG["num_blocks"]
+        if n != want:
+            other = {28: "Anima", 40: "Anima 2.9B"}.get(n)
+            name = self.description.display_name if self.description is not None else "Anima"
+            raise RuntimeError(f"This DiT file has {n} blocks; {name} needs {want}"
+                               + (f" - pick {other} on the Training tab." if other else "."))
         with init_empty_weights():
-            dit = Anima(**DIT_CONFIG)
+            dit = Anima(**{**DIT_CONFIG, "num_blocks": n})
         sd = {_strip(k): v.to(DTYPE) for k, v in load_file(path).items()}
         missing, unexpected = dit.load_state_dict(sd, strict=False, assign=True)
         missing = [k for k in missing if not any(b in k for b in ("seq", "dim_spatial_range", "dim_temporal_range",
@@ -124,6 +155,13 @@ class AnimaDriver(FamilyDriver):
         if missing or unexpected:
             raise RuntimeError(f"not an Anima DiT file: missing {missing[:5]}, unexpected {unexpected[:5]}")
         return dit.to(device).eval().requires_grad_(False)
+
+    def stream_blocks(self, dit):
+        return list(dit.blocks)
+
+    def max_blocks_to_swap(self, dit=None):
+        return (len(dit.blocks) if dit is not None else
+                (self.description.n_blocks if self.description is not None else DIT_CONFIG["num_blocks"])) - 2
 
     def load_vae(self, path, device):
         from fizgig.krea2.vae_loader import load_vae
@@ -171,9 +209,46 @@ class AnimaDriver(FamilyDriver):
         mask = torch.zeros(x.shape[0], 1, x.shape[-2], x.shape[-1], device=x.device, dtype=DTYPE)
         return dit.forward_mini_train_dit(x.to(DTYPE), t.to(x.device, DTYPE)[:, None], ctx, padding_mask=mask)
 
+    @staticmethod
+    def _rows(x, p):
+        """One still in the original patch/latent order used by unpatchify."""
+        _, c, _, h, w = x.shape
+        return x[0, :, 0].reshape(c, h // p, p, w // p, p).permute(1, 3, 2, 4, 0).reshape(-1, p * p, c)
+
+    def _kept_loss(self, dit, xt, target, t, cond, loss_mask, selection, prior, frac, generator):
+        from fizgig.families.thinning import select_tokens
+        import logging
+        p = dit.patch_spatial
+        keep, total = select_tokens(selection.to(xt.device), p, 0, generator, frac)
+        steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+        if steps in (1, 10) or steps % 100 == 0:
+            logging.getLogger(__name__).info("[masks] Anima background kept %.0f%%, step %d: %d/%d image tokens",
+                frac * 100, steps, total if keep is None else keep.numel(), total)
+        if keep is None:
+            return None
+        tgt = self._rows(target, p).index_select(0, keep)
+        w = self._rows(loss_mask.float().to(xt.device)[:, :, None], p).index_select(0, keep)[..., 0].reshape(1, -1)
+        pad = torch.zeros(1, 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=DTYPE)
+        def run():
+            ctx = self._context(dit, cond, xt.device)
+            rows = dit.forward_mini_train_dit(xt.to(DTYPE), t.to(xt.device, DTYPE)[:, None], ctx,
+                                              padding_mask=pad, token_keep=keep)
+            return rows.float().reshape_as(tgt)
+        base = prior_base(prior, loss_mask, run)
+        pred = run()
+        loss = weighted_loss((pred - tgt).square().mean(-1).reshape(1, -1), w)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).square().mean(-1).reshape(1, -1), w)
+        return loss, {"t": float(t.mean())}
+
     # ---- training -------------------------------------------------------------------------------
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or refs or diff_ref is not None or diff_weight):
+            raise ValueError("Anima background thinning requires one unpaired training image.")
         x0 = latents.float()
         if x0.dim() == 4:
             x0 = x0.unsqueeze(2)                                                    # (B, 16, 1, h, w)
@@ -183,6 +258,13 @@ class AnimaDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         tb = t.view(-1, 1, 1, 1, 1)
         xt = (1 - tb) * x0 + tb * noise
+        if thin and loss_mask is not None:
+            if x0.shape[2] != 1:
+                raise ValueError("Anima background thinning requires a still image.")
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            result = self._kept_loss(dit, xt, noise - x0, t, cond, loss_mask, selection, prior, frac, generator)
+            if result is not None:
+                return result
         base = prior_base(prior, loss_mask, lambda: self._velocity(dit, xt, t, cond))
         pred = self._velocity(dit, xt, t, cond).float()
         w = None
@@ -209,9 +291,14 @@ class AnimaDriver(FamilyDriver):
         comes out the fixed 512 tokens the DiT takes (_context), so a batch never pads a caption."""
         return {"items": conds}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's t and noise drawn as training_loss draws them, picture by picture, its
         context made alone, one DiT call for them all; the MSE (and a mask's per-picture weights) is their mean."""
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         x0 = latents.float()
         if x0.dim() == 4:
             x0 = x0.unsqueeze(2)                                                    # (B, 16, 1, h, w)
@@ -307,13 +394,53 @@ class AnimaDriver(FamilyDriver):
         arr = (pixels[0].float().permute(1, 2, 0).clamp(0, 1) * 255.0).round().byte().cpu().numpy()
         return Image.fromarray(arr)
 
+    # Official Turbo preview checkpoints (upstream Fizgig 64ca8f21).
+    _PREVIEW_ROOM_GB = 3.0
+
+    def park_for_preview(self, dit, device):
+        """Park without moving frozen CPU masters onto the GPU on restoration.
+
+        Always park on CUDA: a cached BF16 Turbo may be larger than the INT8
+        checkpoint that would otherwise fit alongside the training model.
+        """
+        if torch.device(device).type != "cuda" or not torch.cuda.is_available():
+            return None
+        from fizgig.families import quant
+        stream = getattr(dit, "_frozen_block_stream", None)
+        if stream is not None:
+            return self.park_for(dit, device, None, "Turbo checkpoint")
+        quant.move(dit, "cpu")
+        torch.cuda.empty_cache()
+        return "cpu"
+
+    def load_preview_checkpoint(self, path, device, int8=False):
+        """Frozen 28-block Turbo, independent of training precision and optimizer."""
+        import logging
+        from fizgig.families import quant
+        cuda = torch.cuda.is_available() and torch.device(device).type == "cuda"
+        size = self.dit_gb(path)
+        free = quant.free_vram_gb() if cuda else float("inf")
+        precision = "int8" if int8 or free < size + self._PREVIEW_ROOM_GB else "bf16"
+        model, swapped = quant.load_base(self, path, device, precision, 0, supports_backward=False)
+        logging.getLogger(__name__).info("[sample] Anima Turbo checkpoint: %s", precision)
+        return model.eval().requires_grad_(False), swapped
+
+    def unpark_after_preview(self, dit, device, token):
+        if token is None:
+            return
+        if token == "cpu":
+            from fizgig.families import quant
+            quant.move(dit, device)
+        else:
+            self.unpark(dit, device, token)
+
     def ft_spec(self, dit):
         """Fine-tuning: the 28 blocks' attention and MLP Linears (the NF4 trunk's), in four windows of similar size per
         block (self-attention ~17M parameters, cross-attention ~13M, each MLP matrix ~17M). The LLM adapter is never
         trained (the model card: it degrades easily), nor are the modulation layers. The file names every DiT weight
         under "net."; checkpoints keep that layout, so ComfyUI loads them as it loads the base."""
         from fizgig.families.ft import FTSpec
-        return FTSpec(blocks="blocks", components=("self_attn", "cross_attn", "mlp.layer1", "mlp.layer2"),
+        return FTSpec(blocks="blocks", streams=False, components=("self_attn", "cross_attn", "mlp.layer1", "mlp.layer2"),
                       file_prefix="net.",
                       # measured 5 Oct on a 5090: window peaks 2.7-3.7 GB at 0.25 MP, 4.0-4.3 GB at 1 MP (1.92 GB
                       # allocated at planning, 0.93 GB NF4 trunk) -> resident base 2.4 GB at 1 MP (+0.1; the planner

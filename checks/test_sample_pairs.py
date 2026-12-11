@@ -80,7 +80,10 @@ def test_scoring_writes_paired_and_skips_unpaired(tmp_path):
     vec = {str(data / "x.png"): np.array([1.0, 0.0])}
     n = sp.score_pass(str(s), embed_fn=lambda p: vec.get(p, np.array([0.6, 0.8])))
     d = gl.read(str(s))
-    assert n == 1 and d["paired"] == {"run_e000001_00_1_1.png": {"score": 0.6, "image": "x.png", "index": 0}}
+    assert n == 1 and set(d["paired"]) == {"run_e000001_00_1_1.png"}
+    row = d["paired"]["run_e000001_00_1_1.png"]
+    assert {k: row[k] for k in ("score", "image", "index")} == {"score": 0.6, "image": "x.png", "index": 0}
+    assert row["identity"]["reference"] == sp._file_identity(data / "x.png")
     assert gl.read(str(s), "run")["scores"] == {"run_e000001_00_1_1.png": 0.5}  # the face scores stay (the run's file)
     assert sp.score_pass(str(s), embed_fn=lambda p: 1 / 0) == 0                 # scored once, not again
     gl._write(str(s), "run", [], "", {})                                         # the face scorer rewriting...
@@ -216,7 +219,9 @@ def test_mid_run_update_writes_the_sidecar_and_scores_existing_previews(tmp_path
     assert sp.score_pass(str(s), embed_fn=emb) == 1                             # the existing epoch-3 preview
     sp.update(str(s), "run", "a\nb", _pairs((0, "a", "y.png")), str(data))      # re-picked: rescored
     assert sp.score_pass(str(s), embed_fn=emb) == 1
-    assert gl.read(str(s))["paired"]["run_e000003_00_1_1.png"] == {"score": 0.8, "image": "y.png", "index": 0}
+    row = gl.read(str(s))["paired"]["run_e000003_00_1_1.png"]
+    assert {k: row[k] for k in ("score", "image", "index")} == {"score": 0.8, "image": "y.png", "index": 0}
+    assert row["identity"]["reference"] == sp._file_identity(data / "y.png")
     sp.update(str(s), "run", "a\nb", "", str(data))                             # switched off: emptied
     assert sp.read_sidecar(str(s), "run") == []
 
@@ -320,12 +325,14 @@ def test_resolve_pairs_updates_on_manual_or_copied_prompt_edit():
     js = _app_js()
     fn = (js[js.index("function promptHash"):js.index("function setPairs")]
           + "\n" + js[js.index("function captionMatch"):js.index("async function pairCaptions")])
-    script = fn + r"""
+    picks = os.path.join(os.path.dirname(__file__), "..", "src", "fizgig", "web", "static",
+                         "caption_studio_training_picks.js")
+    script = f"const CaptionStudioTrainingPicks = require({json.dumps(os.path.abspath(picks))});\n" + fn + r"""
 const S = {values: {SAMPLE_PAIRS: JSON.stringify([{index: 0, hash: promptHash("old prompt"), image: "1.png"}])},
            pairCaps: {"1.png": "a red fox in snow"}};
 const r1 = resolvePairs("a red fox in snow\nsecond prompt");
 S.values.SAMPLE_PAIRS = JSON.stringify([{index: 2, hash: promptHash("gone"), image: "1.png"}]);
-const r2 = resolvePairs("first\na red fox in snow");
+const r2 = resolvePairs("first\na red fox in snow --seed 77");
 console.log(JSON.stringify({r1, r2, match: captionMatch("a red fox in snow", S.pairCaps["1.png"])}));
 """
     out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
@@ -345,3 +352,141 @@ def test_pairs_follow_the_numbered_prompt_boxes():
     assert 'r.key === "SAMPLE_PROMPT"' in box and "pairRows(pairs, S.values[r.key]" in box
     pair = js[js.index("function pairRows"):js.index("function captionMatch")]
     assert '$("f_SAMPLE_PROMPT").value' not in pair and "promptLines(" not in pair
+
+
+def test_paired_scores_follow_reference_path_and_file_generation(tmp_path):
+    samples, data = tmp_path / "sample", tmp_path / "data"
+    samples.mkdir()
+    for sub in ("first", "second"):
+        (data / sub).mkdir(parents=True)
+    a, b = data / "first" / "same.png", data / "second" / "same.png"
+    _img(a, 10)
+    _img(b, 20)
+    sample = samples / "run_e000001_00_1_1.png"
+    _img(sample, 30)
+    def choose(name):
+        (samples / ".pairs_run.json").write_text(
+            sp.sidecar_text(_pairs((0, "cat", name)), ["cat"], str(data)))
+    def embed(path):
+        with Image.open(path) as im:
+            return [im.getpixel((0, 0))[0] / 100, 0]
+    choose("first/same.png")
+    assert sp.score_pass(str(samples), embed_fn=embed) == 1
+    choose("second/same.png")
+    assert sp.score_pass(str(samples), embed_fn=embed) == 1
+    assert gl.read(str(samples))["paired"][sample.name]["score"] == 0.06
+    replacement = b.with_name("replacement.png")
+    _img(replacement, 40)
+    os.replace(replacement, b)
+    assert sp.score_pass(str(samples), embed_fn=embed) == 1
+    assert gl.read(str(samples))["paired"][sample.name]["score"] == 0.12
+    _img(sample, 50)
+    assert sp.score_pass(str(samples), embed_fn=embed) == 1
+    assert gl.read(str(samples))["paired"][sample.name]["score"] == 0.2
+    assert sp.score_pass(str(samples), embed_fn=lambda _: 1 / 0) == 0
+    sample.unlink()
+    assert sp.score_pass(str(samples), embed_fn=lambda _: 1 / 0) == 0
+    assert gl.read(str(samples))["paired"] == {}
+
+
+def test_paired_score_uses_each_preview_round_not_latest_epoch_prompt(tmp_path):
+    samples, data = tmp_path / "sample", tmp_path / "data"
+    samples.mkdir()
+    data.mkdir()
+    _img(data / "x.png", 10)
+    first = "run_e000001_00_20261208010101_1.png"
+    second = "run_e000001_00_20261208010201_1.png"
+    for name in (first, second):
+        _img(samples / name, 20)
+    (samples / ".prompts_run.json").write_text(json.dumps({
+        "1": ["dog"],
+        "rounds": [[1, "20261208010100", ["cat"]], [1, "20261208010200", ["dog"]]]
+    }))
+    sidecar = samples / ".pairs_run.json"
+    sidecar.write_text(sp.sidecar_text(_pairs((0, "cat", "x.png")), ["cat"], str(data)))
+    assert sp.score_pass(str(samples), embed_fn=lambda _: [1, 0]) == 1
+    assert set(gl.read(str(samples))["paired"]) == {first}
+    sidecar.write_text(sp.sidecar_text(_pairs((0, "dog", "x.png")), ["dog"], str(data)))
+    assert sp.score_pass(str(samples), embed_fn=lambda _: [1, 0]) == 1
+    assert set(gl.read(str(samples))["paired"]) == {second}
+
+
+def test_removing_one_active_slot_prunes_only_its_badges(tmp_path, monkeypatch):
+    monkeypatch.setattr(sp, "kick", lambda _: None)
+    for name in ("x.png", "y.png", "run_e000001_00_1_1.png", "run_e000001_01_1_1.png",
+                 "other_e000001_01_1_1.png"):
+        _img(tmp_path / name, 1)
+    root = str(tmp_path)
+    a, b = (0, "a", "x.png"), (1, "b", "y.png")
+    assert sp.update(root, "run", "a\nb", _pairs(a, b), root) == 2
+    assert sp.update(root, "other", "a\nb", _pairs(b), root) == 1
+    assert sp.score_pass(root, embed_fn=lambda _: [1, 0]) == 3
+    gl._write(root, "run", ["face.png"], "live", {"face.png": 0.4})
+    before = gl.read(root)["paired"]
+    assert sp.update(root, "run", "a\nb", _pairs(a), root) == 1
+    assert gl.read(root)["paired"] == {f: row for f, row in before.items() if f != "run_e000001_01_1_1.png"}
+    assert gl.read(root, "run")["scores"] == {"face.png": 0.4}
+    assert sp.update(root, "run", "a\nb", "", root) == 0
+    assert sp.score_pass(root, embed_fn=lambda _: 1 / 0) == 0
+    assert "run_e000001_00_1_1.png" in gl.read(root)["paired"]
+
+
+def test_repick_during_embed_rejects_old_score_and_queues_refresh(tmp_path, monkeypatch):
+    import threading
+
+    name = "run_e000001_00_1_1.png"
+    for f in ("x.png", "y.png", name):
+        _img(tmp_path / f, 1)
+    root = str(tmp_path)
+    started, release, refreshed = (threading.Event() for _ in range(3))
+    pass_results = []
+    actual_pass = sp.score_pass
+
+    def embed(path):
+        if path.endswith("x.png"):
+            started.set()
+            assert release.wait(5)
+            return [1, 0]
+        return [0, 1] if path.endswith("y.png") else [0.6, 0.8]
+
+    def score(*args):
+        pass_results.append(actual_pass(*args, embed_fn=embed))
+        if len(pass_results) >= 2:
+            refreshed.set()
+
+    monkeypatch.setattr(sp, "score_pass", score)
+    try:
+        assert sp.update(root, "run", "a", _pairs((0, "a", "x.png")), root) == 1
+        assert started.wait(5)
+        assert sp.update(root, "run", "a", _pairs((0, "a", "y.png")), root) == 1
+        assert not gl.read(root).get("paired")
+    finally:
+        release.set()
+    assert refreshed.wait(5)
+    assert pass_results == [0, 1]
+    row = gl.read(root)["paired"][name]
+    assert row["image"] == "y.png" and row["score"] == 0.8
+
+
+def test_reference_replaced_during_embed_retires_old_badge(tmp_path, monkeypatch):
+    monkeypatch.setattr(sp, "kick", lambda _: None)
+    root = str(tmp_path)
+    ref = tmp_path / "x.png"
+    sample = tmp_path / "run_e000001_00_1_1.png"
+    _img(ref, 1)
+    _img(sample, 1)
+    sp.update(root, "run", "a", _pairs((0, "a", "x.png")), root)
+    assert sp.score_pass(root, embed_fn=lambda _: [1, 0]) == 1
+    _img(sample, 2)  # make the cached row require a refresh
+
+    def changed(path):
+        if path == str(sample):
+            replacement = tmp_path / "new.png"
+            _img(replacement, 3)
+            os.replace(replacement, ref)
+        return [1, 0]
+
+    assert sp.score_pass(root, embed_fn=changed) == 0
+    assert gl.read(root)["paired"] == {}
+    assert sp.score_pass(root, embed_fn=lambda _: [1, 0]) == 1
+    assert gl.read(root)["paired"][sample.name]["identity"]["reference"] == sp._file_identity(ref)

@@ -143,11 +143,15 @@ def encode_datasets(datasets, encode_fn, args):
                         return os.path.getmtime(item.item_key) > os.path.getmtime(item.latent_cache_path)
                     except Exception:           # unreadable: the size check above has the final say
                         return False
+                def geometry_ok(item):
+                    if getattr(dataset, "smart_bucket_plan", None) is not None:
+                        return _ID.latent_cache_matches_reso(item.latent_cache_path, item.bucket_size,
+                                                           dataset.architecture, strict_still=True) is True
+                    return _ID.latent_cache_matches_reso(item.latent_cache_path, item.bucket_size,
+                                                       dataset.architecture) is True
                 batch = [item for item in batch
                          if not os.path.exists(item.latent_cache_path)
-                         or _ID.latent_cache_matches_reso(item.latent_cache_path,
-                                                          item.bucket_size,
-                                                          dataset.architecture) is not True
+                         or not geometry_ok(item)
                          or (_needs is not None and _needs(item.latent_cache_path))
                          or _newer(item)]
                 if not batch:

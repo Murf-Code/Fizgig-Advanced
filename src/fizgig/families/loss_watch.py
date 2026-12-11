@@ -14,6 +14,7 @@ import os
 import time
 
 import torch
+from fizgig.training.epoch_safety import restore_all, StateRestorationError
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,16 @@ def _tag_settings(group):
                 for it in bucket:
                     out[str(it.item_key)] = ts
     return out
+
+
+def _source_generation(path):
+    """Stat identity for the source generation actually read by an encoder."""
+    try:
+        st = os.stat(path)
+        return (os.path.realpath(path), st.st_size, st.st_mtime_ns,
+                st.st_ctime_ns, st.st_dev, st.st_ino)
+    except FileNotFoundError:
+        return ("", 0, 0, 0, 0, 0)
 
 
 def _items(group):
@@ -311,6 +322,8 @@ class Watch:
         prepared = []
         for ds, key, source, cap_path in candidates[:64]:
             try:
+                source_stat = _source_generation(source)
+                cap_stat = _source_generation(cap_path)
                 im = open_upright(source)
                 if im.mode not in ("RGB", "RGBA"):
                     im = im.convert("RGB")
@@ -343,35 +356,35 @@ class Watch:
                         item.mask_path = mask
                 self._owner_dataset(key)  # initialize the owner map before adding this entry
                 self._owner_cache[key] = ds
+                ref_stat = tuple(_source_generation(p) for p in self._reference_paths(key, source))
                 references = (self._reference_images(key, source, bucket)
                               if getattr(ds, "has_control", False) else [])
                 item.control_content = references or None
-                source_stat = (os.stat(source).st_size, os.stat(source).st_mtime_ns)
-                cap_stat = (os.stat(cap_path).st_size, os.stat(cap_path).st_mtime_ns) if cap_path and os.path.isfile(cap_path) else None
-                prepared.append((ds, key, source, cap_path, item, im, references, source_stat, cap_stat))
+                prepared.append((ds, key, source, cap_path, item, im, references, source_stat, cap_stat, ref_stat))
             except Exception:
                 logger.warning("[live-dataset] cannot prepare new image %s", key, exc_info=True)
         if not prepared:
             return
         if parkable:
-            quant.move(dit, "cpu")
-            gc.collect()
-            torch.cuda.empty_cache()
+            restore_all([("live model park", lambda: quant.move(dit, "cpu")),
+                         ("live park cleanup", lambda: (gc.collect(), torch.cuda.empty_cache()))])
         latent_prepared = []
         admitted = []
+        admitted_generations = {}
         try:
             vae = self.driver.load_vae(self.vae_path, device)
             try:
                 with torch.no_grad():
                     for row in prepared:
-                        ds, key, source, cap_path, item, image, refs, source_stat, cap_stat = row
+                        ds, key, source, cap_path, item, image, refs, source_stat, cap_stat, ref_stat = row
                         scratch = copy.copy(item)
                         scratch.latent_cache_path += ".live-update"
                         try:
                             pixels = resize_image_to_bucket(image, tuple(item.bucket_size))
                             target = self.driver.encode_images(vae, [pixels])[0]
                             controls = [self.driver.encode_images(vae, [ref])[0] for ref in refs]
-                            cache.save_latents(self.driver.description, scratch, target, controls)
+                            cache.save_latents(self.driver.description, scratch, target, controls,
+                                               vae_encoder=cache.vae_stamp(self.vae_path, strict=self.driver.description.arch_id == "krea2drv"))
                             latent_prepared.append(row)
                         except Exception:
                             _remove(scratch.latent_cache_path)
@@ -400,23 +413,25 @@ class Watch:
                 (reference if ref_text else plain).append(row)
 
             def activate(row, condition, refs_text=""):
-                ds, key, source, cap_path, item, _image, _refs, source_stat, cap_stat = row
-                original = os.stat(source)
-                now = (original.st_size, original.st_mtime_ns)
-                caption_now = (os.stat(cap_path).st_size, os.stat(cap_path).st_mtime_ns) if cap_path and os.path.isfile(cap_path) else None
-                if now != source_stat or caption_now != cap_stat:
-                    raise ValueError("Source or caption changed while encoding; will retry next boundary")
+                ds, key, source, cap_path, item, _image, _refs, source_stat, cap_stat, ref_stat = row
+                def validate_sources():
+                    if (_source_generation(source) != source_stat or
+                            _source_generation(cap_path) != cap_stat or
+                            tuple(_source_generation(p) for p in self._reference_paths(key, source)) != ref_stat):
+                        raise ValueError("Source, caption or reference changed while encoding; will retry next boundary")
+                validate_sources()
                 text_tmp = copy.copy(item)
                 text_tmp.text_encoder_output_cache_path += ".live-update"
                 try:
                     _save_live_text(self.driver.description, text_tmp, condition,
-                                    refs=refs_text, encoder=cache.encoder_stamp(self.te_path))
-                    if _refs and (not all(os.path.isfile(p) for p in self._reference_paths(key, source))):
-                        raise ValueError("Reference removed during new-image encoding")
+                                    refs=refs_text, encoder=cache.encoder_stamp(
+                                        self.te_path, strict=self.driver.description.arch_id == "krea2drv"))
+                    validate_sources()
                     os.replace(item.latent_cache_path + ".live-update", item.latent_cache_path)
                     os.replace(text_tmp.text_encoder_output_cache_path, item.text_encoder_output_cache_path)
                     if ds.batch_manager.add_live_item(tuple(item.bucket_size), item, ds.num_repeats):
                         admitted.append(key)
+                        admitted_generations[key] = (source_stat, cap_stat, cap_path, ref_stat)
                         if self.folder_weights is not None and float(getattr(ds, "loss_weight", 1.0)) != 1.0:
                             self.folder_weights[key] = float(ds.loss_weight)
                         logger.info("[live-dataset] epoch %s: admitted new image %s (fixed steps/epoch)", epoch, key)
@@ -470,13 +485,14 @@ class Watch:
             # Baseline ONLY newly admitted keys. Rebaselining existing keys could
             # erase an edit made while the encoder was occupied.
             if admitted:
-                fresh = self._source_state()
-                self._source_snapshot.update({k: fresh[k] for k in admitted if k in fresh})
+                # Record the generation that was encoded, not a later stat
+                # which might already describe a different source.
+                self._source_snapshot.update(admitted_generations)
         finally:
             for row in latent_prepared:
                 _remove(row[4].latent_cache_path + ".live-update")
             if parkable:
-                quant.move(dit, device)
+                restore_all([("live model unpark", lambda: quant.move(dit, device))])
 
     def _unscheduled_inputs(self):
         """Keys of newly present source media outside the fixed active batch schedule.
@@ -738,14 +754,8 @@ class Watch:
             folder = folder or os.path.dirname(source) or self.image_dir or ""
             caption_ext = getattr(ds, "caption_extension", None) or self.caption_ext
             caption = os.path.splitext(source)[0] + caption_ext if source else os.path.join(folder, stem + caption_ext)
-            def stamp(path):
-                try:
-                    st = os.stat(path)
-                    return (os.path.realpath(path), st.st_size, st.st_mtime_ns)
-                except OSError:
-                    return ("", 0, 0)
-            refs = tuple(stamp(p) for p in self._reference_paths(key, source, ref_listings)) if source else ()
-            seen[str(key)] = (stamp(source), stamp(caption), caption, refs)
+            refs = tuple(_source_generation(p) for p in self._reference_paths(key, source, ref_listings)) if source else ()
+            seen[str(key)] = (_source_generation(source), _source_generation(caption), caption, refs)
         return seen
 
     def _scan_sources(self):
@@ -804,13 +814,13 @@ class Watch:
 
     # ---- Batch Size above 1: each picture its own weight and record, as its own step would have them (the driver
     # hands back each picture's loss, info["per"] - the idea from @Murf-Code's Fizgig Advanced) ------------------
-    def weigh(self, info, keys, reg_keys=(), reg_mult=1.0):
+    def weigh(self, info, keys, reg_keys=(), reg_mult=1.0, *, coefficients=False, exposure_weights=None):
         """(loss to backpropagate, the step's recorded loss, kept indices) for a batched step: each picture at its
         per-image LR / look warm-up (a regularisation picture at reg_mult), an excluded one at 0 and left out of the
         average and the records; None when the step has no per-picture losses."""
         per = info.get("per") if isinstance(info, dict) else None
         keys = [str(k) for k in keys or []]
-        if per is None or len(keys) < 2 or int(per.shape[0]) != len(keys):
+        if per is None or len(keys) < (1 if coefficients else 2) or int(per.shape[0]) != len(keys):
             return None
         raw = info.get("per_raw") or [float(x) for x in per.detach().float().cpu()]
         blocked = getattr(self, "removed_keys", set()) | getattr(self, "invalid_mask_keys", set()) | getattr(self, "unsupported_media_keys", set()) | getattr(self, "stale_caption_keys", set())
@@ -818,11 +828,18 @@ class Watch:
         kept = [i for i, o in enumerate(out) if not o]
         mult = [0.0 if out[i] else float(reg_mult) if reg_keys and k in reg_keys else
                 (self.watch.multiplier([k]) if self.watch is not None else 1.0) for i, k in enumerate(keys)]
+        if exposure_weights is not None:
+            if len(exposure_weights) != len(keys) or any(not 0 < float(w) < float("inf") for w in exposure_weights):
+                raise ValueError("Invalid Balance Buckets exposure weights")
+            mult = [m * float(w) for m, w in zip(mult, exposure_weights)]
         if all(m == 1.0 for m in mult):
             scaled = per.mean()
         else:
             scaled = (per * torch.tensor(mult, device=per.device, dtype=per.dtype)).sum() / max(1, len(kept))
-        return scaled, torch.tensor(sum(raw[i] for i in kept) / max(1, len(kept))), kept
+        result = (scaled, torch.tensor(sum(raw[i] for i in kept) / max(1, len(kept))), kept)
+        if coefficients:
+            return (*result, [m / max(1, len(kept)) for m in mult])
+        return result
 
     def observe_each(self, epoch, step, keys, ts, raw, kept):
         """One record per kept picture of a batched step, with its own t and raw loss."""
@@ -845,30 +862,42 @@ class Watch:
             self.watch.epoch_boundary(epoch)
         try:
             changed_images, changed_text = self._scan_sources()
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-dataset] source scan failed; queued UI edits still apply", exc_info=True)
             changed_images, changed_text = {}, {}
         try:
             self._images(epoch, dit, device, parkable, changed_images)
+        except StateRestorationError:
+            raise
         except Exception:
             _recover_processing(os.path.join(self.output_dir, "loss_log", "image_updates.json"), changed_images)
             logger.warning("[image-fix] image refresh failed this boundary - training continues", exc_info=True)
         try:
             self._admit_new_images(epoch, dit, device, parkable)
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-dataset] new-image admission failed; no unencoded images were scheduled",
                            exc_info=True)
         try:
             self._refresh_masks(changed_images)
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-mask] mask refresh failed; old mask state retained", exc_info=True)
         try:
             self._captions(epoch, dit, device, parkable, changed_text)
+        except StateRestorationError:
+            raise
         except Exception:
             _recover_processing(os.path.join(self.output_dir, "loss_log", "caption_updates.json"), changed_text)
             logger.warning("[caption-fix] caption repair failed this boundary - training continues", exc_info=True)
         try:
             self._report_unscheduled_inputs()
+        except StateRestorationError:
+            raise
         except Exception:
             logger.warning("[live-dataset] could not report outstanding source changes", exc_info=True)
 
@@ -999,7 +1028,8 @@ class Watch:
                     updates = json.load(f)
             if not isinstance(updates, dict):
                 raise ValueError("Image queue must be a mapping")
-            updates = {**(detected or {}), **updates}
+            updates = {**updates, **(detected or {})}
+            # Recovered queue entries may predate a newer on-disk edit.
         except Exception:
             logger.warning("[image-fix] could not read queued images; queue preserved", exc_info=True)
             raise
@@ -1024,11 +1054,11 @@ class Watch:
             if not folder:
                 folder = self.image_dir or ""
             source = self._source_for_key(str(k), listings)
-            if action == "removed" or not source:
+            if not source:
                 self.removed_keys.add(str(k))
                 self.stale_image_keys.discard(str(k))
                 logger.info("[image-fix] %s excluded from subsequent epochs", k)
-            elif action == "updated":
+            elif action in ("updated", "removed"):
                 # Never train on stale cache while the edited source is waiting to refresh.
                 self.removed_keys.add(str(k))
                 self.stale_image_keys.add(str(k))
@@ -1058,9 +1088,8 @@ class Watch:
         from fizgig.utils.upright import open_upright
         pending = {}
         if parkable:
-            quant.move(dit, "cpu")
-            gc.collect()
-            torch.cuda.empty_cache()
+            restore_all([("live model park", lambda: quant.move(dit, "cpu")),
+                         ("live park cleanup", lambda: (gc.collect(), torch.cuda.empty_cache()))])
         try:
             # H3 media needs the native encoder, NOT the preview video decoder
             # returned by driver.load_vae (which would double-load many GB).
@@ -1085,10 +1114,10 @@ class Watch:
                         if paired and not getattr(self.driver, "supports_references", False) \
                                 and self.driver.description.key != "minimax":
                             raise ValueError("The driver cannot live-refresh paired references")
-                        def signature(paths):
-                            return tuple((p, os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in paths)
-                        inputs = [source] + (self._reference_paths(k, source) if paired else [])
-                        fingerprint = signature(inputs)
+                        def signature():
+                            paths = [source] + (self._reference_paths(k, source) if paired else [])
+                            return tuple(_source_generation(p) for p in paths)
+                        fingerprint = signature()
                         with torch.no_grad():
                             upright = open_upright(source)
                             new_source_size = upright.size
@@ -1114,8 +1143,9 @@ class Watch:
                             old_cache = item.latent_cache_path
                             try:
                                 cache.save_latents(self.driver.description, scratch, encoded,
-                                                   encoded_controls)
-                                if signature(inputs) != fingerprint:
+                                                   encoded_controls,
+                                                   vae_encoder=cache.vae_stamp(self.vae_path, strict=self.driver.description.arch_id == "krea2drv"))
+                                if signature() != fingerprint:
                                     raise ValueError("Source or reference changed during live VAE encoding")
                                 os.replace(scratch.latent_cache_path, new_cache)
                                 item.latent_cache_path = new_cache
@@ -1154,7 +1184,7 @@ class Watch:
             logger.warning("[image-fix] VAE load/encode failed; retry at next boundary", exc_info=True)
         finally:
             if parkable:
-                quant.move(dit, device)
+                restore_all([("live model unpark", lambda: quant.move(dit, device))])
         if pending:
             _requeue(path, processing, pending)
         else:
@@ -1172,7 +1202,7 @@ class Watch:
             except Exception:
                 logger.warning("[caption-fix] could not read caption_updates.json - skipping", exc_info=True)
                 raise
-        updates = {**getattr(self, "_pending_reference_text", {}), **(detected or {}), **updates}
+        updates = {**getattr(self, "_pending_reference_text", {}), **updates, **(detected or {})}
         if not hasattr(self, "stale_caption_keys"):
             self.stale_caption_keys = set()
         self.stale_caption_keys.update(updates)
@@ -1194,6 +1224,25 @@ class Watch:
             _requeue(path, processing, updates)
             return
         items = _items(self.group)
+        # UI saves persist the caption before queueing it. A retry can carry
+        # obsolete text even when the source scan has already seen the edit.
+        # Read the authoritative current caption before each manual encode.
+        from fizgig.dataset.caption_file import read_caption
+        for k in list(updates):
+            if k not in items:
+                continue
+            source = self._source_for_key(k)
+            if source:
+                ds = self._owner_dataset(k)
+                ext = getattr(ds, "caption_extension", None) or self.caption_ext
+                try:
+                    updates[k] = read_caption(os.path.splitext(source)[0] + ext)
+                except FileNotFoundError:
+                    updates[k] = ""
+                except OSError:
+                    # Leave this item pending; an unreadable source is not
+                    # equivalent to an intentionally empty caption.
+                    continue
         todo = [(k, items[k], c, 0) for k, c in updates.items() if k in items]
         for k in updates:
             if k not in items:
@@ -1206,9 +1255,8 @@ class Watch:
                     f"to auto-recaption...")
         from fizgig.families import cache, quant
         if parkable:
-            quant.move(dit, "cpu")
-            gc.collect()
-            torch.cuda.empty_cache()
+            restore_all([("live model park", lambda: quant.move(dit, "cpu")),
+                         ("live park cleanup", lambda: (gc.collect(), torch.cuda.empty_cache()))])
         ok = False
         try:
             if auto:
@@ -1245,7 +1293,7 @@ class Watch:
                 from fizgig.dataset.caption_file import read_caption
                 try:
                     latest = read_caption(cap_file)
-                except OSError:
+                except FileNotFoundError:
                     latest = ""
                 if latest.strip() != str(cap).strip():
                     raise ValueError(f"Caption of {k} changed while being encoded; will retry with the new text")
@@ -1254,7 +1302,7 @@ class Watch:
                 scratch.text_encoder_output_cache_path = item.text_encoder_output_cache_path + ".live-update"
                 try:
                     _save_live_text(desc, scratch, cond, refs=refs,
-                                    encoder=cache.encoder_stamp(self.te_path))
+                                    encoder=cache.encoder_stamp(self.te_path, strict=desc.arch_id == "krea2drv"))
                     os.replace(scratch.text_encoder_output_cache_path,
                                item.text_encoder_output_cache_path)
                 finally:
@@ -1315,7 +1363,7 @@ class Watch:
             ok = True
         finally:
             if parkable:
-                quant.move(dit, device)
+                restore_all([("live model unpark", lambda: quant.move(dit, device))])
         if not ok:     # already-written AI captions re-queue as if manual: no need to regenerate them
             _requeue(path, processing, {**updates, **{k: c for k, _, c, a in todo if a > 0}})
             return

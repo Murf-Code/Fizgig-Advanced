@@ -183,7 +183,7 @@ assert.match(css,/#tab-captions \.studio-host \.studio-tag-header\s*\{/);
 
 assert.match(app,/CaptionStudioLearning\.filterByVerdict\(items,S\.cap\.learningMap,/);
 assert.match(app,/const createLearningFilterSelect=\(\)=>/);
-assert.match(app,/actionBar\.append\(learningToggle,learningFilter,viewButtons\)/);
+assert.match(app,/actionBar\.append\(learningToggle,learningFilter,learningSort,viewButtons\)/);
 assert.match(app,/const refilter=\(S\.cap\.studioLearningFilter\|\|"all"\)!=="all"/);
 assert.match(css,/#tab-captions \.studio-learning-filter-label\{/);
 
@@ -225,7 +225,7 @@ assert.match(app,/el\("span",\{text:"Per-image Loss"\}\)/);
 assert.doesNotMatch(app,/el\("span",\{text:"Learning colors"\}\)/);
 assert.match(app,/learningFilter\.hidden=view==="constellation"\|\|!learningCheck\.checked/);
 assert.match(app,/if\(!learningCheck\.checked\)S\.cap\.studioLearningFilter="all"/);
-assert.match(app,/if\(!learningCheck\.checked&&wasFiltered\)\{/);
+assert.match(app,/if\(S\.cap\.studioWorstFirst\|\|\(!learningCheck\.checked&&wasFiltered\)\)\{/);
 assert.match(app,/if\(\$\("capView"\)\.value==="studio"&&S\.cap\.studioLearningColors\)/);
 assert.match(app,/filterLabel\.hidden=S\.cap\.studioExploreMode==="constellation"/);
 assert.match(css,/#tab-captions \.studio-learning-filter-label\[hidden\]\{display:none!important\}/);
@@ -261,7 +261,7 @@ assert.match(app,/addAction\("Add to Filter"/);
 assert.match(app,/menuAction\("Exclude from Filter"/);
 assert.match(app,/addAction\("Exclude from Filter"/);
 assert.match(app,/menuAction\(imageTagPicked\.size>1\?"Remove Selected Tags":"Remove Tag",\(\)=>void removePickedTags\(\),!editable\)/);
-assert.match(app,/addAction\(selectionState\.size>1\?"Remove Selected Tags":"Remove Tag",\(\)=>void deletePickedTags\(tag\)\)/);
+assert.match(app,/addAction\(selectionState\.size>1\?"Remove Selected Tags from All Images":[^\n]+\s*\(\)=>void removeAllTagSelection\(tag\)\)/);
 // The old window.confirm prompt was replaced by the scoped, keyboard-accessible
 // removal dialog. Check the actual confirmation branch, not deleted wording.
 assert.match(app,/if\(!\(await captionConfirmRemoval\(\{\s*title,detail,compact:true,confirmLabel:mode==="rename"\?"Rename":mode==="remove"\?"Remove":"Add",\s*destructive:mode==="remove"\s*\}\)\)\)return false/);
@@ -271,14 +271,15 @@ assert.match(app,/captionBulkTagChanges\(\s*affected,mode,old,newTag,drafts,S\.c
 assert.match(app,/const category=el\("details",\{class:"studio-tag-color-category"\}\)/);
 assert.match(css,/\.studio-tag-context-menu \.studio-tag-color-category>summary\{/);
 
-// Selected-tag deletion is scoped to one active/selected image group. Image
-// Tags can remove any number of selected tags, including the entire tag list.
+// All Tags and Constellation delete dataset-wide. Image Tags still removes
+// only its own selected tags, including the entire tag list.
 assert.match(app,/const picked=onlyTag\?new Set\(\[onlyTag\.toLowerCase\(\)\]\):new Set\(imageTagPicked\)/);
 assert.match(app,/captionTagRemovalConfirmation\(removing,\[ta\.value\]\)/);
-assert.match(app,/const deletePickedTags=async\(contextTag=null\)=>/);
-assert.match(app,/const chosen=imageTargets\(\);/);
-assert.match(app,/Delete .*selected tag/);
-assert.doesNotMatch(app,/Delete .*selected tag\(s\) from all unlocked dataset captions/);
+assert.match(app,/const deletePickedTags=async\(contextTag=null,graphTags=null\)=>/);
+assert.match(app,/const chosen=S\.cap\.items\.filter\(it=>studioCaptionMode\(it\)==="tags"/);
+assert.match(app,/Across the entire dataset: remove each selected tag wherever it occurs/);
+assert.match(app,/return deletePickedTags\(contextTag\)/);
+assert.match(app,/handled\(\);void removeAllTagSelection\(\);return;/);
 assert.match(app,/if\(!imageTagPicked\.has\(tag\.toLowerCase\(\)\)\)imageTagPicked\.clear\(\)/);
 assert.match(app,/if\(!selectionState\.has\(tag\)\)\{/);
 
@@ -303,6 +304,7 @@ assert.match(app,/overwrite\.checked=writeMode\.value==="replace"/);
 assert.match(app,/overwrite\.dispatchEvent\(new Event\("change",\{bubbles:true\}\)\)/);
 assert.match(app,/function studioAiFormat\(\)\{\s*return qwenOn\(\)\?\(studioAiState\(\)\.format==="tags"\?"tags":"natural"\):\s*\(capTagger\(\)\|\|capDesc\(\)\?\.kind==="tags"\?"tags":"natural"\)/);
 assert.match(app,/destination\.textContent=\(format==="tags"\?"Tags":"Natural language"\)\+\(instruction\?"  ⇄":""\)/);
+assert.match(app,/const options=studioAiJobOptions\(\),overwrite=options\.overwrite\|\|options\.append/);
 assert.match(app,/target\.append\(el\("section",\{class:"studio-ai-caption-card"\},header,group\)\)/);
 assert.match(app,/panel\?\.querySelector\("\.studio-ai-quick-settings"\)\?\.remove\(\)/);
 assert.match(app,/text:count\+" selected picture"/);

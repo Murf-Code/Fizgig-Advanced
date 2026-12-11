@@ -3,12 +3,25 @@ name: Checks
 on:
   pull_request:
   push:
-    branches: [master, fizgig-advanced, test/caption-workbench]
+    branches: [master, fizgig-advanced, test/caption-workbench, fizgig-wip, test/stream-sync-integration, test/refined-int4-integration]
 
 jobs:
+  # Keep the original required status name. All Linux shards must succeed.
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    needs: [core_regressions, stream_regressions, remaining_regressions]
+    if: ${{ always() }}
+    steps:
+      - name: Require all regression shards to pass
+        run: |
+          test "${{ needs.core_regressions.result }}" = success
+          test "${{ needs.stream_regressions.result }}" = success
+          test "${{ needs.remaining_regressions.result }}" = success
+
+  core_regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,52 +35,160 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt
+          pip install bitsandbytes==0.50.2
+      - name: Frozen block streaming and family swap capability
+        run: python -m pytest -q checks/test_frozen_block_stream.py checks/test_block_swap_row.py checks/test_slow_step.py checks/test_swap_memory.py
+      - name: ROCm device, attention and installer regressions
+        run: python -m pytest -q checks/test_rocm_device_helpers.py checks/test_rocm_device_pin.py checks/test_rocm_sdpa_masks.py checks/test_rocm_miopen_switch.py checks/test_rocm_installer.py checks/test_rocm_bnb_pick.py checks/test_krea2_rocm_attention.py
+      - name: Smart and Balance Buckets CPU and toggle regressions
+        run: |
+          python -m pytest --durations=10 -q checks/test_smart_bucketing.py checks/test_balance_buckets.py checks/test_balance_integration.py
+          node checks/test_bucket_modes.cjs
+      - name: Krea 2 experimental attention, swapped compile and masked thinning
+        run: >-
+          python -m pytest -q checks/test_krea2_native_gqa.py checks/test_compile_stream_swap.py
+          checks/test_krea2_background_thinning.py checks/test_krea2_performance_launch.py
+          checks/test_refined_int4_pointwise_compile.py checks/test_compile_replay.py
+      - name: CAME selection, state continuation, and memory estimates
+        run: python -m pytest -q checks/test_came.py
+      - name: Vimoo preview decode and low-memory retry
+        run: python -m pytest -q checks/test_vimoo.py checks/test_vimoo_vae_tile.py
+      - name: Fixed sample seeds and live preview overrides
+        run: python -m pytest -q checks/test_preview_prompt_seeds.py checks/test_live_previews.py checks/test_sample_prompts.py
+      - name: Durable settings and recovery regressions
+        run: python -m pytest -q checks/test_durable_user_data.py
+      - name: Refined INT4 download and file discovery regressions
+        run: python -m pytest --durations=10 -q checks/test_model_files.py checks/test_refined_int4_archive.py checks/test_web_legacy_resume.py checks/test_startup_offer.py
+      - name: Watermark detector installation safety and UI wiring
+        run: |
+          python -m pytest --durations=10 -q checks/test_watermark_install.py checks/test_detector_import.py checks/test_prep_progress.py checks/test_wm_only_masks.py checks/test_prep_folders.py checks/test_prep_output_places.py checks/test_image_prep_avif.py
+          node --check src/fizgig/web/static/app.js
+          node checks/test_prep_glass_editor.cjs
+      - name: Optimizer VRAM panel regressions
+        run: |
+          node checks/test_optimizer_vram_tabs.cjs
+          node checks/test_optimizer_args_memory.cjs
+          node checks/test_web_polling_order.cjs
+          node checks/test_ui_conservative_lifecycle.cjs
+          python -m pytest -q checks/test_console_log.py checks/test_memory_preview_errors.py checks/test_optimizer_preflight.py
+          python -m pytest --durations=10 -q checks/test_vram_planner.py -k "optimizer_panel_components or shared_planner_cap_changes or catalog_optimizer_memory_inventory or joint_history or memory_preview or local_memory_calibration_malformed_fields or large_active_clip_metadata or clip_metadata_alternating_large_inventories or incomplete_video_inventory or clip_metadata_incremental or video_reference_frame_grids"
+          python -m pytest --durations=10 -q checks/test_refined_int4_launch.py
+      - name: Shared GPU memory and phase timing regressions
+        run: python -m pytest --durations=10 -q checks/test_shared_gpu_memory.py
+      - name: Timestep map sampler and UI regressions
+        run: |
+          node checks/test_timestep_map.cjs
+          python -m pytest --durations=10 -q checks/test_timestep_spread.py -k "preview_spec"
+          node --check src/fizgig/web/static/app.js
+      - name: Starting-rate Adaptive LR regressions
+        run: |
+          python -m pytest --durations=10 -q checks/test_adaptive_lr_other.py checks/test_adaptive_lr_toggle.py checks/test_adaptive_lr_ceiling.py checks/test_adaptive_lr_smoothing.py checks/test_adaptive_lr_val.py checks/test_adaptive_lr_val_confirm.py checks/test_resume_lr.py checks/test_polora_adaptive.py
+          node --check src/fizgig/web/static/app.js
+      - name: Upstream allocator, host EMA, MOSS thinning and cache regressions
+        run: |
+          python -m pytest --durations=10 -q checks/test_memsim_allocator.py checks/test_memsim_full.py checks/test_cpu_ema.py checks/test_prodigy_plus_transaction.py checks/test_krea2_background_thinning.py checks/test_moss_background_thinning.py checks/test_upstream_picture_formats.py checks/test_standalone_text_cache.py checks/test_anima_29b.py checks/test_anima_background_thinning.py checks/test_zimage_background_thinning.py checks/test_qwen_background_thinning.py checks/test_flux_background_thinning.py checks/test_fibo_h3_background_thinning.py
+      - name: WIP training safety CPU regressions
+        run: |
+          python -m pytest --durations=10 -q checks/test_cache_preflight.py checks/test_resume_cache_skip.py checks/test_epoch_safety.py checks/test_state_safety.py checks/test_astra_release_regressions.py checks/test_caption_ai_append.py checks/test_caption_progressive_scan.py checks/test_caption_dataset_index.py checks/test_caption_file_location.py checks/test_epoch_order.py checks/test_cache_payload.py checks/test_compile_float_inputs.py checks/test_studio_save_error.py checks/test_studio_mix_rank.py checks/test_numerical_safety.py checks/test_tag_shuffle.py checks/test_tag_variant_dedupe.py checks/test_compact_text_cache.py
+          python -m pytest --durations=10 -q checks/test_batch_training.py -k krea2_batch_matches_one_at_a_time
+      - name: Upstream integration regression checks
+        run: python -m pytest --durations=10 checks/test_likeness_per_run.py checks/test_royale_sheet_epochs.py checks/test_cache_rocm_release.py checks/test_lora_regularisation.py checks/test_regularisation_resume.py checks/test_app_window.py checks/test_app_browser_fallback.py checks/test_isolation_masks.py -q
       - name: WebView2 browser-parity performance and hook regression checks
         run: python -m unittest discover -s checks -p test_webview2_performance.py -v
       - name: Caption Studio CPU optimization, lazy explorer and thumbnail cache
         run: |
           node checks/test_caption_cpu_perf.cjs
-          python -m pytest checks/test_caption_thumbnail_cache.py -q
+          python -m pytest --durations=10 checks/test_caption_thumbnail_cache.py -q
       - name: Caption Studio removal confirmation regression
         run: node checks/test_caption_remove_confirmation.cjs
       - name: Krea 2 direct auto discovery and manual concept probe regressions
         run: |
-          python -m pytest checks/test_krea2_direction_edit_v2.py -k "scan_adds_auto_targets_to_manual or manual_target_is_kept_even_if_scan_does_not_show_suppression or manual_probe_keeps_weak_concept_not_strong_or_inconsistent or manual_target_without_any_caption_is_measured_against_controls or manual_target_survives_when_automatic_scan_cannot_fit or auto_selection_prefers_frequent_confirmed_targets or frequent_auto_pool_excludes_uncommon_tags_but_keeps_manual_tags or direct_auto_candidate_pool_uses_frequency_only or direct_auto_final_order_ignores_caption_frequency or direct_auto_only_preliminary_caption_sampling" -q
-          python -m pytest checks/test_krea2_calibration_lifecycle.py -k "auto_target_budget_is_four_percent or fresh_calibration_reads_family_options" -q
-      - name: Parked preview adapter regression (#405)
-        run: python -m pytest checks/test_parked_adapters_advanced.py -q
+          python -m pytest --durations=10 checks/test_krea2_direction_edit_v2.py -k "scan_adds_auto_targets_to_manual or manual_target_is_kept_even_if_scan_does_not_show_suppression or manual_probe_keeps_weak_concept_not_strong_or_inconsistent or manual_target_without_any_caption_is_measured_against_controls or manual_target_survives_when_automatic_scan_cannot_fit or auto_selection_prefers_frequent_confirmed_targets or frequent_auto_pool_excludes_uncommon_tags_but_keeps_manual_tags or direct_auto_candidate_pool_uses_frequency_only or direct_auto_final_order_ignores_caption_frequency or direct_auto_only_preliminary_caption_sampling" -q
+          python -m pytest --durations=10 checks/test_krea2_calibration_lifecycle.py -k "auto_target_budget_is_four_percent or fresh_calibration_reads_family_options" -q
+
+  stream_regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+          pip install bitsandbytes==0.50.2
+      - name: Stream synchronization, checkpoint and VRAM reclaim regressions
+        run: python -m pytest checks/test_send_only_swap.py checks/test_vram_reclaim.py checks/test_parked_adapters_advanced.py checks/test_pin_swap_advanced.py -vv --durations=15 -o faulthandler_timeout=120
+
+  remaining_regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+          pip install bitsandbytes==0.50.2
+      - name: Desktop recovery bridge, DOM, and caches
+        shell: bash
+        run: |
+          npm install --no-save --package-lock=false jsdom@24.1.3
+          export FIZGIG_JSDOM="$(npm root)"
+          node -e "require('jsdom')"
+          mapfile -t dom < <(git grep -il jsdom -- 'checks/test_*.py')
+          test "${#dom[@]}" -gt 0
+          python -m pytest -q checks/test_image_loss_cache_bounds.py checks/test_step_log_read_cache.py "${dom[@]}"
+          node checks/test_runtime_bridge_singleflight.cjs
+      - name: Sample-only NSFW display regression
+        run: |
+          python -m pytest --durations=10 checks/test_sample_safety.py -q
+          node --check src/fizgig/web/static/sample_blur.js
       - name: Mask weights in Global Replay and H3 reference distillation
         run: |
-          python -m pytest checks/test_krea2_global_replay.py -k "masked_global_replay" -q
-          python -m pytest checks/test_minimax_masks.py -k "reference_distillation_respects_still_mask" -q
+          python -m pytest --durations=10 checks/test_krea2_global_replay.py -k "masked_global_replay" -q
+          python -m pytest --durations=10 checks/test_minimax_masks.py -k "reference_distillation_respects_still_mask" -q
       - name: Upstream captioner header and video-only mask integration regressions
-        run: python -m pytest checks/test_captioner_header_guard.py checks/test_clips_only_masks.py -q
+        run: python -m pytest --durations=10 checks/test_captioner_header_guard.py checks/test_clips_only_masks.py -q
       - name: Shared safetensors header safeguards (upstream 9ac00cd)
-        run: python -m pytest checks/test_safetensors_header_guard.py -q
+        run: python -m pytest --durations=10 checks/test_safetensors_header_guard.py -q
       - name: Offline tokenizer and partial-cache recovery (upstream #397)
-        run: python -m pytest checks/test_offline_tokenizers.py -q
+        run: python -m pytest --durations=10 checks/test_offline_tokenizers.py -q
       - name: Krea 2 text encoder release avoids CPU weight copy (upstream #380)
-        run: python -m pytest checks/test_krea2_te_release.py -q
+        run: python -m pytest --durations=10 checks/test_krea2_te_release.py -q
       - name: Studio and Royale edit-reference native shape (upstream 43c88d8)
-        run: python -m pytest checks/test_edit_reference_size.py -q
+        run: python -m pytest --durations=10 checks/test_edit_reference_size.py -q
       - name: MiniMax H3 Image optional half-size speed boost (upstream 5b81d3f)
-        run: python -m pytest checks/test_h3_image_speed_boost.py -q
+        run: python -m pytest --durations=10 checks/test_h3_image_speed_boost.py -q
       - name: Frankenstein base-model blending and export (upstream v9.8.3)
-        run: python -m pytest checks/test_frankenstein_blend.py -q
+        run: python -m pytest --durations=10 checks/test_frankenstein_blend.py -q
       - name: H3 Frankenstein Studio bridge and simulated low-memory planner
-        run: python -m pytest checks/test_frankenstein_studio_bridge.py -q
+        run: python -m pytest --durations=10 checks/test_frankenstein_studio_bridge.py -q
       - name: CPU streamed multi-family checkpoint mixing (MOSS, Anima, Krea 2, SDXL)
-        run: python -m pytest checks/test_checkpoint_mix.py -q
+        run: python -m pytest --durations=10 checks/test_checkpoint_mix.py -q
       - name: Global Replay step-count and epoch-progress regression checks
         run: |
-          python -m pytest checks/test_replay_step_progress.py -q
+          python -m pytest --durations=10 checks/test_replay_step_progress.py -q
           node checks/test_replay_step_progress.cjs
       - name: Save cadence rolling-best toggle UI wiring
         run: node checks/test_save_best_cadence.cjs
       - name: Rolling best checkpoint scores and CLI
-        run: python -m pytest checks/test_best_checkpoint.py -q
+        run: python -m pytest --durations=10 checks/test_best_checkpoint.py checks/test_update_cadence.py checks/test_early_stop.py checks/test_validation_groups.py checks/test_validation_holdout.py checks/test_loss_views.py -q
       - name: Cache preflight and resume cache integrity
-        run: python -m pytest checks/test_cache_preflight.py checks/test_resume_cache_skip.py -q
+        run: python -m pytest --durations=10 checks/test_cache_stages.py -q
       - name: Compile Caption Studio changed Python modules
         run: |
           python -m py_compile src/fizgig/families/loss_watch.py src/fizgig/families/train.py src/fizgig/dataset/image_dataset.py
@@ -76,18 +197,33 @@ jobs:
         run: for f in src/fizgig/web/static/*.js; do node --check "$f"; done
       - name: Studio cross-tab ownership and preview isolation regressions (#395)
         run: |
-          python -m pytest checks/test_studio_tab_ownership.py -q
+          python -m pytest --durations=10 checks/test_studio_tab_ownership.py -q
           node checks/test_studio_tab_ownership.cjs
+          node checks/test_studio_mix_rank_ui.cjs
+          node checks/test_studio_bulk_nudge.cjs
+      - name: Paired preview reference and score lifecycle regression
+        run: python -m pytest --durations=10 checks/test_sample_pairs.py -q
       - name: Studio primary hot-swap and render metadata regression (#394)
-        run: python -m pytest checks/test_studio_primary_swap_advanced.py -q
+        run: python -m pytest --durations=10 checks/test_studio_primary_swap_advanced.py -q
       - name: Stop/pause lifecycle boundary regression
-        run: python -m pytest checks/test_stop_stage_boundary.py checks/test_stop_paused.py -q
+        run: python -m pytest --durations=10 checks/test_stop_stage_boundary.py checks/test_stop_paused.py -q
       - name: AMD MIOpen opt-in and Windows DB fallback (#389)
-        run: python -m pytest checks/test_rocm_miopen_switch.py -q
+        run: python -m pytest --durations=10 checks/test_rocm_miopen_switch.py checks/test_rocm_device_helpers.py checks/test_rocm_sdpa_masks.py checks/test_rocm_device_pin.py -q
       - name: All browser scripts are served by HTTP routes
         run: node checks/test_web_static_routes.cjs
       - name: Caption Studio tag-query unit checks
-        run: node checks/test_caption_studio_tags.cjs
+        run: |
+          node checks/test_caption_studio_tags.cjs
+          node checks/test_caption_studio_autosave.cjs
+          node checks/test_caption_workbench_focus.cjs
+          node checks/test_sample_lightbox_navigation.cjs
+      - name: Caption AI presets and append routing
+        run: node checks/test_caption_ai_presets.cjs
+      - name: Progressive Caption Workbench loading
+        run: |
+          node checks/test_caption_progressive_scan.cjs
+          node checks/test_caption_workbench_loading.cjs
+          node checks/test_caption_file_identity.cjs
       - name: Caption Studio constellation and waterfall regression checks
         run: node checks/test_caption_studio_viz.cjs
       - name: Caption Studio cross-view selection regression checks
@@ -117,11 +253,19 @@ jobs:
       - name: TagBench duplicate finder preserves native LaMa removal wiring
         run: node checks/test_caption_studio_duplicates.cjs
       - name: PNG upright dimensions without decode regression
-        run: python -m pytest checks/test_upright_orientation.py -q
+        run: python -m pytest --durations=10 checks/test_upright_orientation.py -q
       - name: Caption Studio regression checks
-        run: python -m pytest checks/test_caption_studio_sync.py checks/test_caption_live_images.py checks/test_live_dataset_admission.py checks/test_live_reference_pairs.py checks/test_h3_live_media.py checks/test_caption_live_masks.py checks/test_caption_review.py checks/test_caption_batch_edit.py checks/test_caption_removed_images.py checks/test_caption_duplicates.py checks/test_caption_formats.py checks/test_image_edit.py checks/test_batch_training.py checks/test_lora_regularisation.py -q
+        run: python -m pytest --durations=10 checks/test_caption_studio_sync.py checks/test_caption_live_images.py checks/test_live_dataset_admission.py checks/test_live_reference_pairs.py checks/test_h3_live_media.py checks/test_caption_live_masks.py checks/test_caption_review.py checks/test_caption_batch_edit.py checks/test_caption_removed_images.py checks/test_caption_duplicates.py checks/test_caption_formats.py checks/test_image_edit.py checks/test_batch_training.py checks/test_lora_regularisation.py -q
       # The full upstream suite is run separately; this workflow keeps UI
       # checks and the Krea 2 mixed-target regression fast and focused.
+
+      - name: Release audit regressions for preview, resume and public metadata
+        run: >-
+          python -m pytest -q checks/test_closeup_masks.py checks/test_continue.py checks/test_crop_or_separate.py
+          checks/test_hf_token_retry.py checks/test_krea2_calibration_lifecycle.py checks/test_lora_training_metadata.py
+          checks/test_reg_with_folder_table.py checks/test_save_stop.py
+          checks/test_style_score.py checks/test_style_default_on.py checks/test_tab_scroll.py
+          checks/test_timestep_spread.py checks/test_val_snapshot.py checks/test_val_block_swap.py
 
   windows_webview2_diag:
     name: Windows WebView2 diagnostic smoke
@@ -142,3 +286,12 @@ jobs:
             exit 1
           }
           & .\scripts\diagnose_webview2.ps1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Windows Refined INT4 archive identity
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m pip install pytest
+          python -m pytest -q checks/test_refined_int4_archive.py -k "accept_exact_archive or reject_wrong_size or reject_same_size_corruption or reject_missing or reject_directory or reject_mutation_during_hash or accept_archive_with_different_handle_metadata or reject_archive_path_identity_change"

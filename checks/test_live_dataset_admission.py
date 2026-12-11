@@ -191,3 +191,67 @@ def test_live_admission_does_not_train_mask_as_image(tmp_path):
     watch._admit_new_images(1, None, torch.device("cpu"), False)
     assert "old-masklabel" not in {item.item_key for pool in ds.batch_manager.live_pools.values()
                                     for item in pool}
+
+
+def test_recovered_caption_queue_cannot_override_newer_disk_text(tmp_path):
+    import json
+    from safetensors import safe_open
+    root, ds, watch = live_setup(tmp_path)
+    path = tmp_path / "run" / "loss_log" / "caption_updates.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"old": "obsolete queued text"}))
+    (root / "old.txt").write_text("newer disk text")
+    # Simulate a scan which already consumed the file's new timestamp.
+    watch._source_snapshot = watch._source_state()
+    assert watch._scan_sources() == ({}, {})
+    watch._captions(2, None, torch.device("cpu"), False)
+    item = ds.batch_manager.buckets[(256, 256)][0]
+    assert item.caption == "newer disk text"
+    assert "old" not in watch.stale_caption_keys
+    assert not path.exists()
+    with safe_open(item.text_encoder_output_cache_path, framework="pt") as f:
+        assert f.metadata()["caption1"] == "newer disk text"
+
+
+def test_recovered_image_removal_does_not_hide_restored_source(tmp_path):
+    import json
+    root, ds, watch = live_setup(tmp_path)
+    path = tmp_path / "run" / "loss_log" / "image_updates.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"old": "removed"}))
+    watch.removed_keys.add("old")
+    watch._images(2, None, torch.device("cpu"), False)
+    assert "old" not in watch.removed_keys
+    assert "old" not in watch.stale_image_keys
+    assert not path.exists()
+
+
+def test_new_paired_image_reference_changed_during_encoding_is_not_admitted(tmp_path):
+    root, ds, watch = live_setup(tmp_path)
+    before = tmp_path / "before"
+    before.mkdir()
+    ds.control_directory = str(before)
+    ds.has_control = True
+    watch.driver.supports_references = True
+    Image.new("RGB", (256,256), "red").save(before / "old.png")
+    Image.new("RGB", (256,256), "red").save(before / "new.png")
+    Image.new("RGB", (256,256), "orange").save(root / "new.png")
+    watch.driver.text_hook = lambda: Image.new("RGB", (256,256), "green").save(before / "new.png")
+    watch._admit_new_images(1, None, torch.device("cpu"), False)
+    assert not ds.batch_manager.live_pools
+    assert watch._unscheduled_inputs() == ["new"]
+    watch.driver.text_hook = None
+    watch._admit_new_images(2, None, torch.device("cpu"), False)
+    assert "new" in {item.item_key for item in ds.batch_manager.live_pools[(256,256)]}
+
+
+def test_atomic_replacement_with_same_size_and_mtime_is_detected(tmp_path):
+    root, ds, watch = live_setup(tmp_path)
+    old = root / "old.txt"
+    stat = old.stat()
+    replacement = root / "replacement.txt"
+    replacement.write_text("new concept")
+    assert replacement.stat().st_size == stat.st_size
+    os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    os.replace(replacement, old)
+    assert watch._scan_sources() == ({}, {"old":"new concept"})

@@ -21,8 +21,8 @@ def synchronize_device(device: Optional[Union[str, torch.device]]):
     if isinstance(device, str):
         device = torch.device(device)
     if device.type == "cuda":
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
     elif device.type == "xpu":
-        torch.xpu.synchronize()
+        torch.xpu.synchronize(device)
     elif device.type == "mps":
         torch.mps.synchronize()

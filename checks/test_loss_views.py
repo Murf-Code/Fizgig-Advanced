@@ -110,6 +110,15 @@ def test_picked_paths_resolve_to_cache_keys():
     assert missing == ["gone.png"]
 
 
+def test_qualified_validation_pick_never_matches_a_different_folder():
+    picks = ["poses/portrait.png", r"animals\same.jpg", "set/legacy.png", "ambiguous.png"]
+    keys = ["otherposes/portrait", "reference/portrait.png", "animals/same",
+            "C:/dataset/set/legacy", "a/ambiguous", "b/ambiguous"]
+    assert resolve_picked(picks, keys) == (
+        ["animals/same", "C:/dataset/set/legacy"], ["poses/portrait.png", "ambiguous.png"])
+    assert resolve_picked(["portrait.png"], ["portrait", *keys]) == (["portrait"], [])
+
+
 def test_picked_list_forms():
     assert picked_list(None) == picked_list([]) == picked_list("") == []
     assert picked_list("a.png\nb.png; a.png") == ["a.png", "b.png"]
@@ -132,7 +141,8 @@ def test_picked_setting_round_trip(tmp_path):
     krea = registry.get("krea2")
     assert form.DEFAULTS["VALIDATION_PICKED"] == []
     names = ["b.png", "a b.jpg"]
-    saved = json.loads(json.dumps({**form.DEFAULTS, "VALIDATION_LOSS": True, "VALIDATION_PICKED": names}))
+    saved = json.loads(json.dumps({**form.DEFAULTS, "VALIDATION_HOLDOUT": False,
+                                  "VALIDATION_LOSS": True, "VALIDATION_PICKED": names}))
     assert saved["VALIDATION_PICKED"] == names
     st = form.state(krea, saved)
     assert "VALIDATION_IMAGES" in st["disabled"]
@@ -157,7 +167,7 @@ def test_picked_setting_round_trip(tmp_path):
     assert "--validation_loss" in c
     assert [c[i + 1] for i, t in enumerate(c) if t == "--validation_pick"] == names
     c = cmd({**saved, "VALIDATION_PICKED": []})
-    assert "--validation_pick" not in c and c[c.index("--validation_images") + 1] == "4"
+    assert "--validation_pick" not in c and c[c.index("--validation_images") + 1] == "2"
     assert "--validation_loss" not in cmd({**saved, "VALIDATION_LOSS": False})
 
 
@@ -169,10 +179,12 @@ def test_validation_rows_live_in_samples_and_stay_in_presets():
     assert sec["title"] == "Image Validation" and sec["tab"] == "samples" and sec["collapsed"] is True
     samples = [s["id"] for s in secs if s["tab"] == "samples"]
     assert samples.index("validation") > samples.index("samples")  # after the preview cards
-    assert [r["key"] for r in sec["rows"]] == ["VALIDATION_LOSS", "VALIDATION_PICKED", "VALIDATION_IMAGES", "VALIDATION_GROUPS",
-                                               "VALIDATION_HOLDOUT", "VALIDATION_TIMESTEPS", "VALIDATION_SEED", "VALIDATION_EVERY_STEPS",
-                                               "VALIDATION_EARLY_STOP", "VALIDATION_PATIENCE",
-                                               "ADAPTIVE_LR_ON_VAL"]
+    assert [r["key"] for r in sec["rows"]] == [
+        "VALIDATION_HOLDOUT", "VALIDATION_PICKED", "VALIDATION_IMAGES", "VALIDATION_GROUPS",
+        "VALIDATION_TIMESTEPS", "VALIDATION_SEED", "VALIDATION_EVERY_STEPS",
+        "BEST_CHECKPOINT_MODE", "BEST_CHECKPOINT_WINDOW", "BEST_CHECKPOINT_COOLDOWN", "BEST_CHECKPOINT_MIN_DELTA",
+        "VALIDATION_EARLY_STOP", "VALIDATION_PATIENCE", "ADAPTIVE_LR_ON_VAL",
+    ]
     assert sec["rows"][0]["full"] is True                          # the switch spans the card: wide and short
     keys = [r["key"] for s in secs if s["id"] != "validation" for r in s["rows"]]
     assert not any(k.startswith("VALIDATION_") or k == "_validation_heading" for k in keys)

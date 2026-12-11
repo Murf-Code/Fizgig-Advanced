@@ -446,23 +446,14 @@ _RESERVE_GB = 1.5            # display / allocator / fragmentation headroom
 _NOCKPT_MARGIN_GB = 3.0      # extra headroom demanded before skipping recompute
 
 
-def adapter_param_count(dit_path: str, include_patterns, network_type: str = "lora",
-                        network_dim: int = 16, lokr_factor: int = 8,
-                        train_blocks: str = None) -> int:
-    """Trainable parameter count, read from the checkpoint HEADER — no model, no GPU.
-
-    The VRAM plan runs before the DiT is built, so the shapes come from the safetensors header
-    (which is just JSON at the front of the file). That keeps this exact rather than an
-    architecture guess: it sees the real targeted Linears for whichever checkpoint is loaded,
-    respects include_patterns and the Blocks to Train restriction, and works the same on the
-    pruned and full builds.
-    """
+def adapter_target_inventory(dit_path: str, include_patterns, train_blocks: str = None):
+    """Header-only named Linear inventory using the existing H3 include-pattern rules."""
     import re as _re
     from fizgig.utils.st_meta import read_header
     try:
         hdr = read_header(dit_path)
     except Exception:
-        return 0
+        return []
 
     pats = list(include_patterns or [])
     if train_blocks:
@@ -470,28 +461,54 @@ def adapter_param_count(dit_path: str, include_patterns, network_type: str = "lo
                         for m in [_re.match(r"blocks\.(\d+)\.", k)] if m} or {0})
         pats = restrict_patterns_to_blocks(pats, train_blocks, n_blocks)
     if not pats:
-        return 0
+        return []
     rx = [_re.compile(p) for p in pats]
-
-    total = 0
+    inventory = []
     for key, ent in hdr.items():
         if key == "__metadata__" or not key.endswith(".weight"):
             continue
         shape = ent.get("shape") or []
-        if len(shape) != 2:                     # Linears only, as create_modules wraps
+        if len(shape) != 2:
             continue
         name = key[:-len(".weight")]
-        if not any(r.fullmatch(name) for r in rx):   # fullmatch, as create_modules matches
-            continue
-        out_dim, in_dim = int(shape[0]), int(shape[1])
+        if any(r.fullmatch(name) for r in rx):
+            inventory.append((name, (int(shape[0]), int(shape[1]))))
+    return inventory
+
+
+def adapter_param_count(dit_path: str, include_patterns, network_type: str = "lora",
+                        network_dim: int = 16, lokr_factor: int = 8,
+                        train_blocks: str = None) -> int:
+    """Trainable count from the same header targets as the optimizer memory estimate."""
+    total = 0
+    for _, (out_dim, in_dim) in adapter_target_inventory(dit_path, include_patterns, train_blocks):
         if str(network_type).lower() == "lokr":
-            from fizgig.networks.lora import factorization   # local: avoids a circular import
+            from fizgig.networks.lora import factorization
             a, _c = factorization(out_dim, int(lokr_factor))
             b, _d = factorization(in_dim, int(lokr_factor))
-            total += a * b + _c * _d            # w1 (a,b) + w2 (c,d)
+            total += a * b + _c * _d
         else:
             total += int(network_dim) * (in_dim + out_dim)
     return total
+
+
+def lora_optimizer_budget_gb(desc, shapes, rank, optimizer, optimizer_args=""):
+    """Decimal GB for the legacy H3 budget from the shared tensor model.
+
+    The H3 measured activation allowance already covers gradient storage.
+    Charge weights, persistent state and step/compile workspace, retaining
+    the old resident budget as a floor until whole-run CUDA calibration.
+    """
+    from fizgig.families import vram_plan
+    shapes = list(shapes)
+    count = int(rank) * sum(o + i for o, i in shapes)
+    legacy = adapter_vram_gb(count, optimizer)
+    inventory = vram_plan.optimizer_components(desc, shapes, rank, optimizer,
+                                               optimizer_args=optimizer_args, exact=True)
+    if inventory is None:
+        return legacy
+    modeled = sum(inventory[k] for k in ("weights_gib", "state_gib", "workspace_gib", "compile_gib"))
+    return max(legacy, modeled * 2**30 / 1e9)
 
 
 def adapter_vram_gb(params: int, optimizer_type: str = "adamw8bit") -> float:

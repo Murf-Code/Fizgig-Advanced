@@ -58,8 +58,9 @@ def _cmd(desc, st):
 def test_the_fold_is_the_subjects_cards_last_part():
     for key in (STILL, "klein", "minimax_image"):
         rows = next(s for s in form.form(get_family(key))["sections"] if s["id"] == "subjects")["rows"]
-        assert [r["key"] for r in rows[-4:]] == list(form.REG_KEYS)
-        assert all(r.get("fold") == "lorareg" for r in rows[-4:]) and rows[-4]["fold_on"] == "FAMILY_REG_ON"
+        n = len(form.REG_KEYS)
+        assert [r["key"] for r in rows[-n:]] == list(form.REG_KEYS)
+        assert all(r.get("fold") == "lorareg" for r in rows[-n:]) and rows[-n]["fold_on"] == "FAMILY_REG_ON"
     for key in ("minimax", "acestep15xl", "vimoo"):
         desc = get_family(key)
         rows = [r["key"] for s in form.form(desc)["sections"] for r in s["rows"]]
@@ -244,3 +245,109 @@ def test_a_folder_inside_the_training_folder_is_never_a_subfolder(tmp_path):
     toml = launch.dataset_toml(desc, st)
     assert 'item_prefix = "reg/"' not in toml and 'item_prefix = "more/"' in toml and 'item_prefix = "reg:"' in toml
     assert form.subfolders_note(desc, v, str(train))[0].startswith("Training on 2 folders")
+
+
+def test_a_small_bucket_still_trains_its_share():
+    """A bucket whose share of the per-epoch limit is under one picture was given a fixed 0 and never trained: three
+    pictures in three buckets with a limit of 1 trained the same picture all 50 epochs (@mabseyuk). Each epoch's
+    leftover places are now drawn afresh, in proportion; the steps an epoch stay the count made at the start."""
+    import random
+    from collections import Counter
+    from fizgig.dataset.image_dataset import BucketBatchManager
+
+    class It:
+        def __init__(self, k):
+            self.item_key = k
+
+    def run(buckets, per_epoch, bs, epochs):
+        bm = BucketBatchManager({r: [It(f"{r[0]}_{i}") for i in range(n)] for r, n in buckets.items()}, bs)
+        bm.limit(per_epoch)
+        start_len, seen, per = len(bm), Counter(), []
+        for e in range(epochs):
+            rng = random.Random(42 + e)            # Advanced's background prefetch uses an isolated RNG
+            before = random.getstate()
+            bm.shuffle(rng)
+            assert random.getstate() == before
+            assert len(bm) == start_len
+            keys = []
+            for reso, i in bm.bucket_batch_indices:
+                s = i * bm.bucket_batch(reso)
+                keys += [it.item_key for it in bm.buckets[reso][s:min(s + bm.bucket_batch(reso), bm.quota[reso])]]
+            per.append(keys)
+            seen.update(keys)
+        return seen, per
+
+    seen, per = run({(512, 512): 1, (448, 576): 1, (576, 448): 1}, 1, 1, 60)
+    assert all(len(k) == 1 for k in per)
+    assert len(seen) == 3 and min(seen.values()) >= 10            # each about 20 of 60
+    seen, per = run({(512, 512): 98, (448, 576): 1, (576, 448): 1}, 10, 1, 200)
+    assert all(len(k) == 10 for k in per)
+    small = sum(n for k, n in seen.items() if not k.startswith("512"))
+    assert 15 <= small <= 70                                       # 0.2 an epoch: about 40 of 200
+    seen, per = run({(512, 512): 9, (448, 576): 2, (576, 448): 2}, 5, 4, 40)
+    assert {k[:3] for k in seen} == {"512", "448", "576"}          # bigger batches: every bucket, steps unchanged
+    a, _ = run({(512, 512): 1, (448, 576): 1, (576, 448): 1}, 1, 1, 10)
+    b, _ = run({(512, 512): 1, (448, 576): 1, (576, 448): 1}, 1, 1, 10)
+    assert a == b                                                  # seeded per epoch: a resume picks the same
+
+
+def test_exact_regularisation_count_upstream_nov30_cases():
+    """Upstream f8b8012 regression cases, adapted to Advanced's versioned fractional-v2.
+    Keep old step counts and checkpoint ordering; v2 falls back to its fixed quota when
+    a draw would change the number of steps. Do not claim the upstream split algorithm.
+    """
+    import random
+    from types import SimpleNamespace
+    from fizgig.dataset.image_dataset import BucketBatchManager
+    for sizes, cap, bs in (((5, 3), 4, 2), ((7, 5, 3), 6, 2),
+                           ((9, 6, 4, 2), 7, 3), ((40, 3, 3), 9, 4)):
+        def manager():
+            buckets = {(512 + 64 * j, 512): [SimpleNamespace(item_key=f"{j}_{i}") for i in range(n)]
+                       for j, n in enumerate(sizes)}
+            bm = BucketBatchManager(buckets, bs)
+            bm.limit(cap, quota_mode="fractional-v2")
+            return bm
+        first, restarted = manager(), manager()
+        steps = len(first)
+        for epoch in range(60):
+            for bm in (first, restarted):
+                bm.shuffle(random.Random(42 + epoch))
+                assert len(bm) == steps
+            def keys(bm):
+                return [tuple(it.item_key for it in bm.buckets[reso][i * bm.bucket_batch(reso):
+                           min((i+1) * bm.bucket_batch(reso), bm.quota[reso])])
+                        for reso, i in bm.bucket_batch_indices]
+            a, b = keys(first), keys(restarted)
+            flat = [key for batch in a for key in batch]
+            assert a == b and len(flat) == len(set(flat)) == cap
+            assert all(0 < len(batch) <= bs for batch in a)
+
+
+def test_default_regularisation_caption_roundtrip(tmp_path):
+    import tomllib
+    from fizgig.dataset.image_dataset import ImageDirectoryDatasource
+
+    train, reg = tmp_path / "train", tmp_path / "reg"
+    _pic(str(train / "subject.png"), "zwxem, a woman")
+    _pic(str(reg / "own.png"), "a woman on a bench")
+    _pic(str(reg / "empty.png"), "")
+    _pic(str(reg / "bare.png"), None)
+    desc = get_family(STILL)
+    st = _inputs(desc, _values(train, reg), train, tmp_path)
+    assert any("have no caption" in p for p in launch.lora_reg_problems(desc, st))
+    assert "default_caption" not in launch.dataset_toml(desc, st)
+    caption = 'a woman, "real" photo'
+    vals = _values(train, reg, FAMILY_REG_CAPTION=caption)
+    st = _inputs(desc, vals, train, tmp_path)
+    assert launch.lora_reg_problems(desc, st) == []
+    cfg = tomllib.loads(launch.dataset_toml(desc, st))
+    assert "default_caption" not in cfg["datasets"][0]
+    assert cfg["datasets"][-1]["default_caption"] == caption
+    ds = ImageDirectoryDatasource(str(reg), ".txt", default_caption=caption)
+    caps = {os.path.basename(p): ds.get_caption(i)[1] for i, p in enumerate(ds.image_paths)}
+    assert caps == {"own.png": "a woman on a bench", "empty.png": caption, "bare.png": caption}
+    assert not (reg / "bare.txt").exists()
+    st = _inputs(desc, _values(train, reg, FAMILY_REG_CAPTION="zwxem, a woman"), train, tmp_path)
+    assert any("trigger word" in w for w in launch.lora_reg_warnings(desc, st))
+    off = form.state(desc, {**vals, "FAMILY_REG_ON": False}, str(train))
+    assert "FAMILY_REG_CAPTION" in off["disabled"]

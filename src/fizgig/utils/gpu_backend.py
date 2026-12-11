@@ -10,23 +10,25 @@ from __future__ import annotations
 import functools
 
 
+def is_rocm_build(torch_module=None) -> bool:
+    """Identify the compiled backend even before a device is available."""
+    if torch_module is None:
+        try:
+            import torch as torch_module
+        except Exception:
+            return False
+    version = getattr(torch_module, "version", None)
+    return bool(getattr(version, "rocm", None) or getattr(version, "hip", None)
+                or "+rocm" in str(getattr(torch_module, "__version__", "")).lower())
+
+
 @functools.lru_cache(maxsize=1)
 def is_rocm() -> bool:
     try:
         import torch
+        return is_rocm_build(torch) and torch.cuda.is_available()
     except Exception:
         return False
-    if not torch.cuda.is_available():
-        return False
-    # torch 2.10+: torch.version.rocm; older builds only had .hip
-    rocm = getattr(torch.version, "rocm", None)
-    if rocm:
-        return True
-    hip = getattr(torch.version, "hip", None)
-    if hip:
-        return True
-    ver = getattr(torch, "__version__", "") or ""
-    return "+rocm" in ver.lower()
 
 
 def pin_rocm_device() -> None:
@@ -117,6 +119,8 @@ def miopen_switch() -> None:
         import torch
     except ImportError:
         return
+    if not is_rocm_build(torch):
+        return  # Even a mistaken AMD launcher must not disable NVIDIA cuDNN.
     torch.backends.cudnn.enabled = False
     print("[AMD-ROCm] FIZGIG_MIOPEN=0 - MIOpen disabled for convolutions",
           file=sys.stderr, flush=True)
@@ -134,7 +138,7 @@ def fix_rocm_sdpa_masks() -> None:
         import torch.nn.functional as F
     except Exception:
         return
-    if not getattr(torch.version, "hip", None) or getattr(F.scaled_dot_product_attention, "_fizgig_rocm", False):
+    if not is_rocm_build(torch) or getattr(F.scaled_dot_product_attention, "_fizgig_rocm", False):
         return
     orig = F.scaled_dot_product_attention
 

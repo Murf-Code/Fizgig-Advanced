@@ -14,12 +14,12 @@ function between(start,end){
 const autosave=between(
   "  const autoTasks=S.cap.studioAutosaves",
   "  const ta=el(\"textarea\",{class:\"studio-caption\"");
-const build=new Function("S","current","ext","capItemFolder","drafts","histories",
+const build=new Function("S","current","ext","capItemFolder","capItemName","drafts","histories",
   "note","studioRecord","api","localStorage","setTimeout","clearTimeout","locked",
   autosave+"\nreturn {autoTask,queueAutosave,cacheKey};");
 const historyBody=between(
   "  const hist=histories.get(current.path)",
-  "  const word=el(\"div\",{class:\"field-hint\"}");
+  "  const word=el(\"div\",{class:\"field-hint studio-caption-token-count\"");
 const buildHistory=new Function("histories","current","ta","autoTask","drafts",
   "cacheKey","queueAutosave","localStorage","locked","say","redraw",
   "clearTimeout","setTimeout",
@@ -42,7 +42,7 @@ function setup(api,caption=null,extra={}){
   const S={cap:{items:[current],studioAutosaves:new Map(),studioReviewed:new Set(),
     studioPath:current.path,studioRevision:0}};
   const drafts=new Map(),histories=new Map(),saved=[];
-  const env=build(S,current,".txt",()=>"/dataset",drafts,histories,
+  const env=build(S,current,".txt",()=>"/dataset",it=>String(it.name).split("/").at(-1),drafts,histories,
     {isConnected:true,textContent:""},(...args)=>saved.push(args),
     api,localStorage,schedule,()=>{},false);
   return {...env,current,S,drafts,histories,saved};
@@ -127,7 +127,19 @@ async function test(){
   // debounced to avoid network writes on every character.
   assert.match(app,/imageTagPicked\.clear\(\);remember\(true\);redraw\(\)/);
   assert.match(app,/ta\.value=studioCompose\(ta\.value,arr,"tags"\);remember\(true\);redraw\(\)/);
-  assert.match(app,/newTag\.value="";\s*remember\(true\);redraw\(\)/);
+  // Run the actual Add Tag action, including its new display-only input updates.
+  const addTag=between("  const addTag=value=>{","  const tagSuggestionList=");
+  const field={value:" blue "}, note=[];
+  const apply=new Function("locked","captionMode","ta","editorCompose","studioUnique","studioTokens",
+    "newTag","tintTagField","decoratedAdd","remember","redraw",addTag+"return addTag;")(
+    false,"tags",ta,values=>values.join(", "),values=>[...new Set(values)],text=>text.split(", "),
+    field,()=>note.push("tint"),{sync:()=>note.push("sync")},
+    immediate=>note.push(["save",immediate,ta.value]),()=>note.push("redraw"));
+  ta.value="animal";
+  apply(field.value);
+  assert.equal(field.value,"");
+  assert.equal(ta.value,"animal, blue");
+  assert.deepEqual(note,["tint","sync",["save",true,"animal, blue"],"redraw"]);
   assert.match(app,/captionText\.addEventListener\("input",[\s\S]*?remember\(\);/);
   console.log("Caption editor immediate saves, recovery cache, and undo/redo passed");
 }

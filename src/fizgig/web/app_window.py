@@ -26,7 +26,7 @@ from fizgig.web.port import free_from, is_fizgig, listening, saved_port
 
 from fizgig.user_data import user_file  # noqa: E402  (Fizgig's own files: user_data/)
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-from fizgig import user_data  # noqa: E402
+from fizgig import user_data, startup_profile  # noqa: E402
 PREFS_FILE = user_data.PREFS_FILE
 
 
@@ -459,6 +459,8 @@ def _start_server(port, key):
     the window's key in its environment."""
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", FIZGIG_APP_KEY=key,
                FIZGIG_APP_PARENT=str(os.getpid()))            # the server stops if this window's process goes
+    # The desktop owns the independent splash handoff, not the HTTP child.
+    env.pop("FIZGIG_SPLASH_READY", None)
     kw = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
           if os.name == "nt" else {"start_new_session": True})
     exe = sys.executable
@@ -508,7 +510,7 @@ def _stop(proc):
             pass
 
 
-def _unhook_requests():
+def _unhook_requests(recovery=None):
     """pywebview's WebView2 window passes every request the page makes through Python on the window's UI thread
     (for its request_sent / response_received events, which Fizgig doesn't use). A clip streams as many byte-range
     requests, so playing one froze the window - the pointer included - while it loaded. The hook is taken off as
@@ -525,6 +527,7 @@ def _unhook_requests():
         return
 
     def on_ready(self, sender, args):
+        startup_profile.mark("desktop.webview2-initialization-callback")
         ready(self, sender, args)
         try:
             if not args.IsSuccess:
@@ -572,6 +575,8 @@ def _unhook_requests():
                     reason = str(getattr(event, "Reason", "unknown"))
                     code = getattr(event, "ExitCode", None)
                     _log(f"[app] WebView2 ProcessFailed: kind={kind} reason={reason} exit={code}")
+                    if recovery is not None:
+                        recovery.request(kind)
                 except Exception:
                     pass
             try:
@@ -582,6 +587,35 @@ def _unhook_requests():
                 _log("[app] WebView2 ProcessFailed diagnostics installed")
             except Exception as exc:
                 _log(f"[app] WebView2 ProcessFailed diagnostics unavailable: {type(exc).__name__}: {exc}")
+            if recovery is not None:
+                try:
+                    from System.Windows.Forms import Keys
+                    def key_down(_control, e):
+                        if e.Control and e.Shift and e.KeyCode == Keys.R:
+                            e.Handled = True
+                            e.SuppressKeyPress = True
+                            recovery.request("manual", manual=True)
+                    self.form.KeyPreview = True
+                    self.form.KeyDown += key_down
+                    sender.KeyDown += key_down
+                    self._fizgig_recovery_key = key_down
+                    _log("[app] WebView2 host recovery shortcut installed")
+                    # Some control versions expose the native accelerator;
+                    # it receives keys even when page JavaScript is stalled.
+                    controller = getattr(sender, "CoreWebView2Controller", None)
+                    if controller is not None:
+                        import ctypes
+                        def accelerator(_source, e):
+                            if (int(e.VirtualKey) == 82 and str(e.KeyEventKind).split(".")[-1]
+                                    in ("KeyDown", "SystemKeyDown")
+                                    and ctypes.windll.user32.GetKeyState(0x11) < 0
+                                    and ctypes.windll.user32.GetKeyState(0x10) < 0):
+                                e.Handled = True
+                                recovery.request("manual", manual=True)
+                        controller.AcceleratorKeyPressed += accelerator
+                        self._fizgig_accelerator = accelerator
+                except Exception as exc:
+                    _log(f"[app] WebView2 native shortcut unavailable: {type(exc).__name__}")
         except Exception as exc:
             _log(f"[app] WebView2 request hook setup failed: {type(exc).__name__}: {exc}")
         _text_menu(sender)
@@ -691,9 +725,8 @@ _MUTEX = []
 
 def _one_window() -> bool:
     """Windows: one Fizgig window per Fizgig folder. Launched again while it's open, that window comes forward and
-    this launch ends (False). One still closing gets 15 s to go; one that never appeared (its WebView2 stuck, say,
-    on a profile the window before it hadn't let go of yet) is ended, so it can't keep a server - and an old
-    password - running unseen. True: carry on and open."""
+    this launch ends (False). One still closing gets 15 s to go. Never terminate
+    another desktop process tree: it may own active training. True: carry on and open."""
     if os.name != "nt":
         return True
     try:
@@ -741,11 +774,11 @@ def _one_window() -> bool:
             return False
         if k.WaitForSingleObject(h, 15000) in (0, 0x80):        # it was closing
             return mine()
-        if other:                                              # no window after all that: stuck, so ended
-            subprocess.run(["taskkill", "/PID", str(other), "/T", "/F"], capture_output=True,
-                           creationflags=0x08000000)
-            k.WaitForSingleObject(h, 5000)
-        return mine()
+        _log("[app] Another desktop host still owns the session; refusing to kill its process tree.")
+        port = saved_port(_prefs())
+        if is_fizgig(port):
+            webbrowser.open(f"http://127.0.0.1:{port}/")
+        return False
     except Exception:
         return True
 
@@ -753,29 +786,112 @@ def _one_window() -> bool:
 WEBVIEW2_URL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 
 
+_APP_LOG_HANDLER = None
+_APP_LOG_LOCK = threading.Lock()
+
+
+def _app_log_handler():
+    """One bounded handler shared by native and pywebview diagnostics."""
+    import logging
+    from logging.handlers import RotatingFileHandler
+    global _APP_LOG_HANDLER
+    with _APP_LOG_LOCK:
+        if _APP_LOG_HANDLER is None:
+            try:
+                handler = RotatingFileHandler(user_file("app_window.log"), maxBytes=2 * 1024 * 1024,
+                                              backupCount=3, encoding="utf-8")
+                handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s: %(message)s"))
+                _APP_LOG_HANDLER = handler
+            except OSError:
+                return None
+        return _APP_LOG_HANDLER
+
+
 def _log(msg):
-    """The app window's problems, to user_data/app_window.log: the Windows launcher runs without a console, so a
-    window that fails would otherwise say nothing anywhere."""
+    """Desktop diagnostics remain available even when there is no console."""
+    import logging
     try:
-        with open(user_file("app_window.log"), "a", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg).rstrip() + "\n")
-    except OSError:
+        handler = _app_log_handler()
+        if handler is not None:
+            handler.handle(logging.LogRecord("Fizgig", logging.INFO, "", 0, str(msg).rstrip(), (), None))
+    except Exception:
         pass
     try:
         print(msg, flush=True)
-    except (OSError, ValueError):     # the terminal that started it has closed (launch_fizgig.sh runs it in the background)
+    except (OSError, ValueError):
         pass
 
 
 def _log_pywebview():
-    """pywebview's own errors (a WebView2 that fails to start says why there) into the same log."""
     import logging
+    handler = _app_log_handler()
+    logger = logging.getLogger("pywebview")
+    if handler is not None and handler not in logger.handlers:
+        logger.addHandler(handler)
+
+
+class EngineFailed:
+    """pywebview saying WebView2 failed to start (its runtime missing or broken: #406). pywebview only logs it and
+    leaves a blank window, so this listens on its log and the window gives way to the browser at once, saying why."""
+    def __init__(self):
+        import logging
+        self.event = threading.Event()
+        self.why = ""
+        outer = self
+
+        class _H(logging.Handler):
+            def emit(self, record):
+                try:
+                    outer.saw(record.getMessage())
+                except Exception:
+                    pass
+        self.handler = _H(logging.ERROR)
+
+    def saw(self, msg):
+        if "WebView2 initialization failed" not in msg:
+            return
+        lines = [ln.strip() for ln in msg.splitlines()[1:] if ln.strip()]
+        self.why = lines[0].split(" ---> ")[0].strip() if lines else ""
+        self.event.set()
+
+
+def browser_done(busy, waited, idle=180, never=300):
+    """After the window gave way to the browser: whether Fizgig can stop. There's no window to close then and, from
+    Launch Fizgig.bat (pythonw), no console either, so closing the browser has to be what closes it (#406: it ran on
+    until Task Manager). `busy` is /api/app/busy's answer (None: no answer), `waited` the seconds since the browser
+    opened. Stops once no page has been heard from for `idle` seconds (3 minutes: a hidden tab's timers can slow to
+    once a minute) or none ever came in `never`, unless a run is training: it finishes first, as quitting the window
+    never cuts a run off unasked."""
+    if not isinstance(busy, dict) or "training" not in busy or "page_age" not in busy:
+        return False
+    if busy.get("training") or busy.get("queued") or busy.get("background_busy"):
+        return False
+    age = busy.get("page_age")
+    if age is None:
+        return waited >= never
+    return age >= idle and waited >= idle
+
+
+def _ask_busy(port, key, timeout=10):
     try:
-        h = logging.FileHandler(user_file("app_window.log"), encoding="utf-8")
-        h.setFormatter(logging.Formatter("%(asctime)s pywebview %(levelname)s: %(message)s"))
-        logging.getLogger("pywebview").addHandler(h)
-    except OSError:
-        pass
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/busy", data=b"{}", method="POST",
+                                     headers={"X-Fizgig-App-Key": key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read() or b"{}")
+    except Exception:
+        return None
+
+
+def _serve_for_browser(own, port, key, step=5.0, settle=3):
+    """Keep the server up for the browser until browser_done says so `settle` checks in a row (a queued run starts
+    a few seconds after the last one ends), or the server ends by itself."""
+    began, done = time.time(), 0
+    while own.poll() is None:
+        time.sleep(step)
+        done = done + 1 if browser_done(_ask_busy(port, key), time.time() - began) else 0
+        if done >= settle:
+            _log("[app] the browser page is idle and no work is pending: Fizgig stops")
+            return
 
 
 def _windows_engine_problem():
@@ -799,27 +915,48 @@ def main():
     if not _one_window():
         return
     user_data.migrate()                       # Fizgig 7's loose files into user_data, before the prefs are read
-    port = saved_port(_prefs())
+    initial_prefs = _prefs()
+    port = saved_port(initial_prefs)
     own, key = None, ""
     if not is_fizgig(port):
         if listening(port):                      # another program has it: the next free one
             port = free_from(port + 1) or port
         key = secrets.token_urlsafe(24)
         own = _start_server(port, key)
-        for _ in range(240):                     # the server's first start imports a lot: up to a minute
-            if is_fizgig(port) or own.poll() is not None:
-                break
-            time.sleep(0.25)
-        if not is_fizgig(port):
-            _stop(own)
-            sys.exit("Fizgig's web UI did not start. Run `python fizgig.py --web` to see why.")
+    startup_profile.mark("desktop.server-selected")
     url = f"http://127.0.0.1:{port}/" + (f"?app_key={key}" if key else "")
     home = f"http://127.0.0.1:{port}/"
     fallback = [""]                       # why the window gave way to the browser, when it did
+    startup_cancel = threading.Event()
+    shutdown_authorized = [False]
+    detached = [False]
+    from fizgig.web.desktop_recovery import DesktopRecovery, install_linux_hooks, session_diagnostics, recovery_url
+    recovery = DesktopRecovery(lambda target: window.load_url(target), webbrowser.open,
+                               lambda target: not _is_local(target, port) or is_fizgig(port), _log)
+    recovery.set_target(url)
+
+    def wait_server(cancel=None):
+        # Start the server as before, but wait off the GUI thread so the real window can paint.
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                return False
+            if is_fizgig(port):
+                startup_profile.mark("desktop.http-identity-confirmed")
+                return True
+            if own is None or own.poll() is not None:
+                break
+            # Keep the identity probe and elapsed timeout, not an open-port shortcut.
+            if cancel is not None:
+                cancel.wait(0.05)
+            else:
+                time.sleep(0.05)
+        return False
+
     try:
         # Qt WebEngine only reads QTWEBENGINE_CHROMIUM_FLAGS at init (Preferences → App window)
         from fizgig.web.webview2_performance import gpu_disabled
-        if sys.platform.startswith("linux") and gpu_disabled(_prefs()):
+        if sys.platform.startswith("linux") and gpu_disabled(initial_prefs):
             flag = "--disable-gpu"
             cur = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").strip()
             if flag not in cur.split():
@@ -831,16 +968,19 @@ def main():
         except Exception:
             pass
         _log_pywebview()
+        import logging
+        engine = EngineFailed()
+        logging.getLogger("pywebview").addHandler(engine.handler)
         if os.name == "nt":            # the taskbar shows Fizgig's own button and icon, not pythonw's (as the old app)
             try:
-                import ctypes
-                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("fizgig.lora.studio")
-            except Exception:
-                pass
+                from fizgig.web.windows_taskbar import set_process_identity
+                set_process_identity()
+            except Exception as exc:
+                _log(f"[app] taskbar process identity: {exc}")
         why = _windows_engine_problem()
         if why:
             raise RuntimeError(why)
-        _unhook_requests()
+        _unhook_requests(recovery)
         _downloads_remember_folder()
         # Unlike the normal Edge browser, the former app wrapper forcibly
         # disabled hardware video decoding. Keep Chromium's normal renderer
@@ -849,7 +989,7 @@ def main():
         from fizgig.web.webview2_performance import browser_arguments, acceleration_warning
         inherited = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
         video_fallback = os.environ.get("FIZGIG_WEBVIEW2_SOFTWARE_VIDEO", "") == "1"
-        webview_args = browser_arguments(_prefs(), inherited, software_video=video_fallback)
+        webview_args = browser_arguments(initial_prefs, inherited, software_video=video_fallback)
         if webview_args:
             os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = webview_args
         else:
@@ -857,11 +997,10 @@ def main():
         _log("[app] WebView2 rendering: " + acceleration_warning(webview_args))
         if os.environ.get("FIZGIG_WEBVIEW2_NO_BLUR") == "1":
             _log("[app] DIAGNOSTIC: backdrop blur disabled in desktop WebView2 only")
-        if gpu_disabled(_prefs()):
-            _log("[app] App window GPU rendering DISABLED by explicit preference. "
-                 "This software path may significantly slow image scrolling.")
-        else:
-            _log("[app] App window GPU rendering enabled (default or explicit preference).")
+        disable_gpu = gpu_disabled(initial_prefs)
+        _log(f"[app] App window GPU disable requested={disable_gpu}; actual support depends on renderer.")
+        if own is not None:
+            _log(f"[app] owned server pid={own.pid}; port={port}")
 
         class Api:
             """What a page in the window - a pod's page included - can ask of it: to come back to this computer, and
@@ -872,6 +1011,47 @@ def main():
                 if not page_ready.is_set():
                     _log("[app] desktop page acknowledged the WebView2 bridge")
                 page_ready.set()
+                startup_profile.mark("desktop.bridge-ready")
+
+            def startup_visible(self):
+                """The real UI, login or startup error can now replace the native splash."""
+                from fizgig.web.startup_ready import ready
+                ok = ready()
+                recovery.ready()
+                if ok:
+                    startup_profile.mark("desktop.splash-acknowledged")
+                    if startup_profile.enabled():
+                        startup_profile.flush_async()
+                return ok
+
+            def startup_profile_enabled(self):
+                return startup_profile.enabled()
+
+            def startup_timings(self, timings, event="menu-ready"):
+                if not startup_profile.enabled() or not isinstance(timings, dict):
+                    return
+                if event not in ("menu-ready", "login-visible", "login-complete", "error-visible", "handoff-ack", "render-samples", "render-training"):
+                    return
+                startup_profile.mark("frontend." + event)
+                for phase in ("boot", "schema", "settings", "family", "wiring", "handoff",
+                              "state-request", "prefs-request", "upload-root", "trigger-request",
+                              "render-start", "render-samples", "render-training", "render-preferences", "form-request"):
+                    value = timings.get(phase)
+                    if isinstance(value, (int, float)):
+                        startup_profile.mark("frontend." + phase, duration_ms=value)
+                startup_profile.flush_async()
+
+            def runtime_ready(self, token=None, usable=False):
+                recovery.ready(token, usable)
+
+            def runtime_heartbeat(self, visible, tab="", metrics=None):
+                recovery.heartbeat(visible, tab, metrics)
+
+            def runtime_error(self, kind, line=0):
+                recovery.frontend_error(kind, line)
+
+            def runtime_recover(self):
+                return recovery.request("manual", manual=True)
 
             def home(self):
                 # after this call has returned to the page: pywebview hands the page a reply, and the page must
@@ -932,15 +1112,53 @@ def main():
                 from fizgig.web import local_bridge
                 return local_bridge.read_local(folder, name, offset, n)
 
-        geom = _sane_geom(_prefs().get("app_window"))
-        first = _last_pod(port) or url
+        geom = _sane_geom(initial_prefs.get("app_window"))
+        first = url
+        navigated = threading.Event()
+        from fizgig.web.startup_ready import desktop_splash_html
+        # Windows WebView2 can briefly expose the blank surface when replacing
+        # the embedded splash document with the real app. Start the server in
+        # parallel with native setup above, then open the actual page directly.
+        # Keep the old immediate splash on other desktop engines.
+        # Overlap renderer startup only under an already mapped independent
+        # cover. Keep direct navigation for missing Tk, --no-splash and reuse.
+        marker = os.environ.get("FIZGIG_SPLASH_READY", "")
+        parallel = (os.name == "nt" and own is not None and marker
+                    and os.environ.get("FIZGIG_PARALLEL_WEBVIEW") == "1"
+                    and os.path.isfile(marker + ".mapped"))
+        direct_start = os.name == "nt" and not parallel
+        if parallel:
+            startup_profile.mark("desktop.parallel-webview")
+        server_ready = wait_server(startup_cancel) if direct_start else False
+        if direct_start and server_ready:
+            first = _last_pod(port) or url
+            if first != url:
+                home = url  # preserve app-key login when returning from the remembered pod
+            navigated.set()
+            recovery.set_target(first)
+            initial_page = {"url": first}
+        elif direct_start:
+            _log("[app] local server did not start; see the console with python fizgig.py --web")
+            initial_page = {"html": desktop_splash_html(error=True)}
+        elif parallel:
+            initial_page = {"html": '<!doctype html><body style="background:#0d0c10">Starting Fizgig…</body>'}
+        else:
+            initial_page = {"html": desktop_splash_html()}
+        startup_profile.mark("desktop.window-requested")
         window = webview.create_window(
-            "Fizgig", first, width=int(geom.get("width") or 1440), height=int(geom.get("height") or 920),
+            "Fizgig", **initial_page, background_color="#0d0c10",
+            width=int(geom.get("width") or 1440), height=int(geom.get("height") or 920),
             x=geom.get("x"), y=geom.get("y"), min_size=(380, 600), text_select=True, confirm_close=False,
             js_api=Api())
-        if first != url:
-            # its own server's one-time login, for when it comes back here: the key's cookie first, then the pod
-            home = url
+
+        if os.name == "nt":
+            def taskbar_identity():
+                try:
+                    from fizgig.web.windows_taskbar import apply_window
+                    apply_window()
+                except Exception as exc:
+                    _log(f"[app] taskbar icon setup: {exc}")
+            window.events.shown += taskbar_identity
 
         left = [""]                       # the pod this window was last on, for Switch to the pod
         shown = [None]                    # the last page's build verdict (build_show tells it after a switch fails)
@@ -989,7 +1207,17 @@ def main():
             GLib.idle_add(_install)
             zoom_keys_done[0] = True
 
+        startup_error = threading.Event()
+
         def loaded():
+            startup_profile.mark("desktop.document-loaded")
+            if os.name == "nt":
+                taskbar_identity()
+            if not navigated.is_set():
+                if (direct_start and not server_ready) or startup_error.is_set():
+                    from fizgig.web.startup_ready import ready
+                    ready()                       # reveal the startup error instead of covering it
+                return                            # local startup HTML is not a pod or the real app
             try:
                 if not zoom_keys_done[0]:
                     _install_zoom_keys()
@@ -1003,6 +1231,10 @@ def main():
                         "e.textContent='*,*::before,*::after{backdrop-filter:none!important;"
                         "-webkit-backdrop-filter:none!important}';document.head.append(e)})()")
                 cur = window.get_current_url() or ""
+                target = url if _is_local(cur, port) else recovery_url(cur)
+                recovery.navigation_loaded(cur, target)
+                cur = recovery_url(cur)
+                recovery.set_target(target)
                 if _is_local(cur, port):
                     window.set_title("Fizgig")
                     if left[0]:
@@ -1013,6 +1245,10 @@ def main():
                             bar = (f"🖥 {name} is still open", f"Switch to {name}", f"Back to Fizgig on {name}")
                         window.evaluate_js(_bar(*bar, "to_pod", dismiss=True))
                     return
+                # Remote pages may be older and lack the startup-visible bridge.
+                from fizgig.web.startup_ready import ready
+                ready()
+                recovery.ready()  # remote/older builds may not provide startup_visible
                 left[0] = cur.split("#")[0]
                 name = _pod_name(cur)
                 window.set_title(f"Fizgig — {name}")
@@ -1056,6 +1292,8 @@ def main():
                     _remember({"width": window.width, "height": window.height, "x": window.x, "y": window.y})
             except Exception:
                 pass
+            if not navigated.is_set():
+                return                            # do not forget the last pod when closing the startup screen
             try:
                 cur = inst.get_current_url() if inst is not None else window.get_current_url()
                 cur = cur or ""
@@ -1066,14 +1304,22 @@ def main():
 
         def closing():
             """Quitting while a run trains: it would train on with no server to stop it - so say so, and stop it."""
-            try:
-                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/busy", data=b"{}", method="POST",
-                                             headers={"X-Fizgig-App-Key": key, "Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=3) as r:
-                    busy = json.loads(r.read() or b"{}")
-            except Exception:
-                return True                               # no answer: nothing of ours to stop
-            if not busy.get("training"):
+            if fallback[0]:
+                return True  # interface fallback is not a user-requested stop
+            if own is None or own.poll() is not None:
+                shutdown_authorized[0] = True
+                return True  # an attached window does not own the server
+            busy = _ask_busy(port, key, timeout=3)
+            if not isinstance(busy, dict) or not isinstance(busy.get("training"), bool):
+                _log("[app] Owned server's training state is unknown; offering interface-only detach.")
+                if window.create_confirmation_dialog("Close the interface only?",
+                        "Fizgig cannot confirm whether training is active. OK closes only this interface "
+                        "and leaves the existing server and work running. Cancel keeps the interface open."):
+                    detached[0] = True
+                    return True
+                return False
+            if not busy["training"]:
+                shutdown_authorized[0] = True
                 return True
             name = busy.get("lora") or "A run"
             if not window.create_confirmation_dialog(f"Quit while {name} is training?", quit_text(busy)):
@@ -1081,9 +1327,15 @@ def main():
             try:
                 req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/stop_run", data=b"{}", method="POST",
                                              headers={"X-Fizgig-App-Key": key, "Content-Type": "application/json"})
-                urllib.request.urlopen(req, timeout=30).read()
+                with urllib.request.urlopen(req, timeout=30) as response:
+                    stopped = json.loads(response.read() or b"{}").get("stopped")
             except Exception:
-                pass
+                stopped = False
+            status = _ask_busy(port, key, timeout=3) if stopped else None
+            if not isinstance(status, dict) or status.get("training") is not False:
+                _log("[app] Quit deferred: training has not confirmed idle.")
+                return False
+            shutdown_authorized[0] = True
             return True
         window.events.closing += closing
         try:
@@ -1094,50 +1346,134 @@ def main():
         page_ready = threading.Event()
         started = threading.Event()       # webview.start came back (or failed: no engine) - the watchdog stands down
 
+        def give_way(why):
+            fallback[0] = why
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+        def failed():                      # WebView2 said it didn't start: the browser now, not a blank window
+            return engine.event.is_set() and not page_ready.is_set()
+        engine_why = lambda: ("WebView2 didn't start" + (f" ({engine.why})" if engine.why else "") +
+                              "; reinstalling the WebView2 Runtime usually fixes it")
+
         def watchdog():                    # a window that never appears ends, its server with it, not left unseen
             for _ in range(120):
                 if window.events.shown.wait(1):
                     break
+                if failed():
+                    return give_way(engine_why())
                 if started.is_set():       # no window at all: the browser took over and the server must stay up
                     return
             else:
-                _stop(own)
-                os._exit(1)
+                return give_way("the native window did not appear")
+            nonlocal first, home
+            if direct_start:
+                if not server_ready:
+                    return  # the error document is already the initial page
+            else:
+                # Let the real window paint its embedded splash before navigating.
+                for _ in range(120):
+                    if started.is_set():
+                        return
+                    if failed():
+                        return give_way(engine_why())
+                    if window.events.loaded.wait(0.25):
+                        break
+                else:
+                    return give_way("the startup screen did not load")
+                if not wait_server(startup_cancel):
+                    if startup_cancel.is_set():
+                        return
+                    _log("[app] local server did not start; see the console with python fizgig.py --web")
+                    try:
+                        startup_error.set()
+                        window.load_html(desktop_splash_html(error=True))
+                    except Exception:
+                        pass
+                    return
+                if started.is_set():
+                    return
+
+                first = _last_pod(port) or url
+                if first != url:
+                    home = url
+                if startup_cancel.is_set():
+                    return
+                navigated.set()
+                recovery.set_target(first)
+                try:
+                    window.load_url(first)
+                except Exception as exc:
+                    if not startup_cancel.is_set():
+                        give_way(f"the app page could not open: {exc}")
+                    return
             # a window that appears but never runs the page (a white window: a broken WebView2, its sandbox on a
             # junctioned profile folder, a blocked GPU process) gives way to the browser rather than staying white.
-            # Only for this computer's own page: a pod's may be an older Fizgig that doesn't report in
-            if first == url and not page_ready.wait(30):
-                fallback[0] = ("the window opened, but the app page did not acknowledge its WebView2 bridge "
-                               "within 30 seconds (check for JavaScript or WebView2 startup errors)")
-                try:
-                    window.destroy()
-                except Exception:
-                    pass
+            # WebView2 failing to start gives way at once, for any page; the 30 s wait only for this computer's own
+            # page: a pod's may be an older Fizgig that doesn't report in
+            for _ in range(120):
+                if started.is_set() or page_ready.wait(0.25):
+                    return
+                if failed():
+                    return give_way(engine_why())
+            if first == url:
+                give_way("the window opened, but the app page did not acknowledge its WebView2 bridge "
+                         "within 30 seconds (check for JavaScript or WebView2 startup errors)")
         threading.Thread(target=watchdog, daemon=True).start()
         profile = user_file("app_profile")
+        restore_hooks = (install_linux_hooks(webview, recovery, disable_gpu, _log)
+                         if sys.platform.startswith("linux") else lambda: None)
         try:
+            # Optional diagnostics run independently of initial UI paint.
+            threading.Thread(target=session_diagnostics, args=(_log,), daemon=True).start()
+            startup_profile.mark("desktop.webview-start")
             webview.start(private_mode=False, storage_path=profile, icon=_icon(profile))
         finally:
+            restore_hooks()
+            recovery.close()
+            startup_cancel.set()
             started.set()
         if fallback[0]:
             raise RuntimeError(fallback[0])
+        if detached[0]:
+            return
+        if not shutdown_authorized[0]:
+            raise RuntimeError("the native interface exited without an acknowledged Quit")
     except Exception as e:
+        startup_profile.mark("desktop.browser-fallback")
+        startup_profile.flush_async()
         # no engine here (a Linux machine without GTK/WebKit or Qt, Windows without WebView2) or a window that never
         # showed the page: the browser, and how to get the window
-        how = (f"For the window, install Microsoft Edge WebView2 Runtime: {WEBVIEW2_URL}" if os.name == "nt" else
+        how = (f"For the window, install (or reinstall) Microsoft Edge WebView2 Runtime: {WEBVIEW2_URL}"
+               if os.name == "nt" else
                "For the window on Linux, in Fizgig's venv: `venv/bin/pip install \"pywebview[qt]\"`, or WebKitGTK: "
                "your distro's gir1.2-webkit2-4.1 and libgirepository dev packages, then `venv/bin/pip install "
                "PyGObject` (the distro's python3-gi isn't seen inside the venv). If the window opens then crashes or "
                "stays blank, try Preferences → App window → Disable GPU for the app window, then open Fizgig again.")
-        _log(f"[app] no app window ({e}) - opening the web UI in your browser instead. {how}")
+        _log(f"[app] no app window ({e}) - opening the web UI in your browser instead. Closing an idle fallback browser closes "
+             f"Fizgig (pending work finishes first). {how}")
+        if not wait_server():
+            _log("[app] local server did not start; run python fizgig.py --web to see why.")
+            return
         webbrowser.open(url)
+        from fizgig.web.startup_ready import ready as splash_ready
+        splash_ready()
         if own is not None:
             try:
-                own.wait()                               # keep the server up until it is stopped (Ctrl+C)
+                _serve_for_browser(own, port, key)
+                shutdown_authorized[0] = True
             except KeyboardInterrupt:
                 pass
     finally:
-        _stop(own)
+        startup_profile.mark("desktop.exit")
+        startup_profile.flush_async()
+        recovery.close()
+        if shutdown_authorized[0]:
+            _stop(own)
+        elif own is not None and own.poll() is None:
+            _log("[app] UI ended without confirmed shutdown; preserving the server for reconnection.")
 
 
 if __name__ == "__main__":

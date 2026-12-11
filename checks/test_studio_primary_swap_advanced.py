@@ -83,7 +83,7 @@ def test_render_metadata_follows_pending_generation(monkeypatch):
                  nolora_busy=False, gen=0, shown=0, render_setups={})
     monkeypatch.setattr(studio, "_S", state)
     sent = []
-    monkeypatch.setattr(studio, "_send", lambda command: sent.append(command))
+    monkeypatch.setattr(studio, "_send", lambda command, **_: sent.append(command))
     first = {"fizgig_repair_setup": 1, "values": {"seed": 1}}
     second = {"fizgig_repair_setup": 1, "values": {"seed": 2}}
     studio.render({"seed": 1}, {"_setup": first})

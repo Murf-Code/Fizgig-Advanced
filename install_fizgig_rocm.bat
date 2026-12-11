@@ -247,6 +247,8 @@ python -c "import os; os.environ['TF_CPP_MIN_LOG_LEVEL']='3'; from insightface.a
 
 echo.
 echo ============================================================
+python register_launcher.py
+echo   Native launcher: Fizgig.exe
 echo   Installation complete!
 echo.
 echo   Start Fizgig with: Launch Fizgig AMD.bat

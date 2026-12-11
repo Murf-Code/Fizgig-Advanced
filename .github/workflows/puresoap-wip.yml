@@ -1,0 +1,41 @@
+name: PureSOAP WIP CPU checks
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [fizgig-wip]
+  push:
+    branches: [fizgig-wip]
+    paths:
+      - 'src/fizgig/training/soap.py'
+      - 'src/fizgig/training/optimizers.py'
+      - 'src/fizgig/families/**'
+      - 'src/fizgig/web/static/app.js'
+      - 'src/fizgig/web/server.py'
+      - 'checks/test_puresoap_release.py'
+      - 'checks/test_vram_planner.py'
+      - 'checks/test_calibration_dec9.py'
+      - 'checks/test_came.py'
+      - 'src/fizgig/training/came.py'
+      - 'checks/test_vram_inventory_native.py'
+      - 'src/fizgig/web/batch_plan.py'
+      - '.github/workflows/puresoap-wip.yml'
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CUDA_VISIBLE_DEVICES: '-1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+      - run: python -m pytest -q checks/test_puresoap_release.py checks/test_vram_planner.py checks/test_calibration_dec9.py checks/test_came.py
+      - run: node --check src/fizgig/web/static/app.js
+      - run: pip install bitsandbytes==0.50.2
+      - run: python -m pytest -q checks/test_vram_inventory_native.py

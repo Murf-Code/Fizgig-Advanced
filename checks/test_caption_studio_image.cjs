@@ -18,14 +18,36 @@ assert.match(js,/home\.parent\.insertBefore\(stage/);
 assert.match(js,/if\(S\.cap\.imageEditing\?\.inline\)captionInlineStageDetach\(\)/,
   "the live canvas must survive Tags thumbnail/filter updates");
 assert.match(js,/captionInlineSyncStage\(preview\)/);
-assert.match(js,/S\.cap\.imageEditing=\{folder,name:it\.name,path:it\.path,inline:true\}/);
+assert.match(js,/S\.cap\.imageEditing=\{folder,name:capItemName\(it\),path:it\.path,inline:true\}/);
+assert.match(js,/const folder=capItemFolder\(it\)/);
+assert.match(js,/await meOpen\(capItemName\(it\)\)/);
+assert.match(js,/m\.list\.some\(p=>p\.name===capItemName\(it\)\)/);
+// Execute the production filename helpers against nested and root paths.
+const identityStart=js.indexOf("const capItemName =");
+const identityEnd=js.indexOf("function capSettings()",identityStart);
+assert(identityStart>=0&&identityEnd>identityStart);
+const {capItemName,capItemFolder}=new Function(js.slice(identityStart,identityEnd)+"\nreturn {capItemName,capItemFolder};")();
+for(const [it,folder,name] of [
+  [{path:"/data/img.png",name:"img.png"},"/data","img.png"],
+  [{path:"/data/resized/img.png",name:"resized/img.png"},"/data/resized","img.png"],
+  [{path:"C:\\data\\resized\\img.png",name:"resized/img.png"},"C:\\data\\resized","img.png"],
+  [{path:"C:\\img.png",name:"img.png"},"C:\\","img.png"],
+  [{path:"/img.png",name:"img.png"},"/","img.png"],
+]){
+  assert.equal(capItemFolder(it),folder);
+  assert.equal(capItemName(it),name);
+}
+assert.match(js,/reviewLookup\.get\(capItemFolder\(it\)\)\?\.has\(capItemName\(it\)\)/);
+assert.match(js,/folder:capItemFolder\(current\),name:capItemName\(current\)/);
+assert.doesNotMatch(js,/folder:\s*capItemFolder\(it\),\s*name:\s*it\.name/);
 assert.match(js,/m\.studioFolder=folder/);
 assert.match(js,/folder=m\.studioFolder \|\| S\.imageFolder/);
 assert.match(js,/folder=\$\{encodeURIComponent\(m\.folder \|\| S\.imageFolder\)\}/);
 assert.match(js,/captionImageChanged\(\);\s*return r;/);
 assert.match(js,/m\.dirty&&\(\!\(await meSave\(\)\)\|\|m\.dirty\)/);
 assert.match(js,/if\(!\(await meRmSave\(false\)\)\)return false;/);
-assert.match(js,/captionImageClose\(\)\.then\(ok=>\{if\(ok\)showTab\(name\);\}\)/);
+assert.match(js,/if\(S\.cap\.imageClosing\)return;\s*captionImageClose\(\)\.then\(ok=>\{if\(ok\)showTab\(name,\{forcePreview\}\);\}\)\.catch/,
+  "navigation must wait for a successful editor close, preserve preview intent, and handle failure");
 
 const start=js.indexOf('const pictureActions=el("div",{class:"studio-image-toolbar"');
 const end=js.indexOf('const orderKey=',start);

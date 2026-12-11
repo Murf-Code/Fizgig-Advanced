@@ -3,12 +3,14 @@ to train the same: the same model files and Preferences keys, ComfyUI-compatible
 its own cache files (arch_id krea2drv - the cache layout differs from the original's, so its caches are rebuilt).
 Facts are the original trainer's (src/fizgig/krea2/trainer.py - removed with the original family on 30 Sep 2026, in git history - utils.py, sampling.py), cited per value.
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
 from fizgig.families.description import (
     GENERAL_NEGATIVE,
     FamilyDescription, FamilyOption, LoRAFormat, ModelFile, SamplingSettings, SpeedLoRA, TextEncoderBuild,
 )
 from fizgig.training import timestep_spread
+
+from fizgig.krea2.refined_int4_archive import ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES
 
 _COMFY = "Comfy-Org/Krea-2"
 
@@ -48,7 +50,7 @@ KREA2 = FamilyDescription(
                       ("Global replay", "First runs the whole model once to get the real loss, then replays it one "
                        "block at a time to work out each block's update. Only one block's working memory is held at "
                        "once, so it's faster and lighter on VRAM when blocks are swapped, and nothing is "
-                       "approximated. Needs batch 1 and a standard LoRA.")),
+                       "approximated. Needs a standard LoRA.")),
         summary="{}",
     ), FamilyOption(
         key="KREA2_SELECTIVE_BLOCK_CHECK",
@@ -61,6 +63,18 @@ KREA2 = FamilyDescription(
         requires="KREA2_TRAINING_METHOD=Global replay",
         hint="Every 8 steps, pauses blocks that are making the loss worse.",
         summary="Selective block check",
+    ), FamilyOption(
+        key="KREA2_SELECTIVE_COMPENSATION",
+        label="Selective LR compensation",
+        kind="check",
+        tokens="selective_compensation=1",
+        default="",
+        section="other",
+        mode="lora",
+        requires="KREA2_SELECTIVE_BLOCK_CHECK",
+        hint="Krea 2 Global replay + Selective + Muon only. Boosts active adapter updates by sqrt(total/active), "
+             "capped at 1.5×. Full probes and weight decay stay unchanged. Off by default.",
+        summary="Selective LR compensation",
     ), FamilyOption(
         key="KREA2_DIRECTION_EDIT",
         label="Text-fusion calibration",
@@ -84,6 +98,19 @@ KREA2 = FamilyDescription(
         requires="KREA2_DIRECTION_EDIT",
         hint="Leave blank for automatic discovery. Or enter comma-separated tags to test; each still must show "
              "consistent measured suppression or it is skipped.",
+    ), FamilyOption(
+        key="KREA2_NATIVE_GQA", label="Attention without padding (experimental)",
+        kind="check", tokens="krea2_native_gqa=1", default="", section="memory", mode="lora",
+        hint="Use real token lengths with native FlashAttention when supported. Upstream reported up to 0.9 GB "
+             "more VRAM; start with Compile Blocks Off to avoid recompiles for new caption lengths.",
+        summary="Attention without padding",
+    ), FamilyOption(
+        key="KREA2_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+        choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+        default="All", section="masks", mode="lora",
+        hint="Keep the subject and its border every step, and sample the outside background. "
+             "With masks and fixed-batch Standard or Global/Selective Replay LoRA. Batches retain enough tokens for every picture; may change how the subject blends into its surroundings.",
+        summary="Background: {}",
     )),
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 3e-4), ("slider", 7e-5, 6e-4)),
@@ -113,6 +140,12 @@ KREA2 = FamilyDescription(
                   "diffusion_models/krea2_turbo_fp8_scaled.safetensors", 13.1,
                   "Optional: Repair Studio and LoRA Royale preview on it by default (8-step, "
                   "CFG-free); without it they use the Turbo LoRA on the RAW model.", role="preview_dit"),
+        ModelFile("krea2_refined_int4", "Refined INT4 DiT", False,
+                  ARCHIVE_REPO, ARCHIVE_FILENAME, ARCHIVE_BYTES / 2**30,
+                  role="refined_int4_archive", bulk_fetch=False,
+                  download_note=f"~6.46 GB - {ARCHIVE_REPO} → {ARCHIVE_FILENAME}",
+                  note="Purpose-built for LoRA training in Fizgig. Requires the matching RAW BF16 DiT; "
+                       "not a standalone inference checkpoint."),
     ),
     prefs_note=("💡 Already have these files for ComfyUI? Filling the paths in by hand works perfectly — the download "
                 "button is a convenience, not a requirement. The first time you caption or train while online, Fizgig "
@@ -165,7 +198,7 @@ KREA2 = FamilyDescription(
     modelspec_arch="Krea-2",
     implementation="https://github.com/krea-ai/krea-2",
     ema_default="0.98",               # the original's default (Peter's A/B, 9 Sep 2026)
-    precisions=("int8", "nf4", "bf16"),
+    precisions=("int8", "refined_int4", "nf4", "bf16"),
     auto_precisions=("int8", "nf4"),
     compiles=True,
     compile_hint=(
@@ -177,8 +210,10 @@ KREA2 = FamilyDescription(
     "card (verified under a 13.5 GB cap). INT8 + compile fits from ~22 GB free: at high resolution "
     "the checkpoint automatically moves outside the compiled region, which keeps memory at eager "
     "levels (~18 GB at 1024px, measured ~27% faster than uncompiled). Requires Triton and, on "
-    "Windows, a C++ compiler (VS Build Tools) — both located automatically. Never used with "
-    "Blocks Swap, since swapping moves weights and compiled graphs assume they stay put."),
+    "Windows, a C++ compiler (VS Build Tools). Auto still leaves compilation off when swapping. "
+    "On can compile Standard LoRA with Faster block swap when all blocks are checkpointed. "
+    "On can also compile Native INT8/BF16 Global Replay blocks. Refined INT4 compiles only modulation "
+    "and residual math; packed operators stay eager. Classic swap stays uncompiled."),
     preview_image=True,
     preview_checkpoint_sampling=SamplingSettings(
         "Turbo checkpoint", steps=8, cfg=1.0, sampler="euler", scheduler="simple", options=(("mu", 1.15),),

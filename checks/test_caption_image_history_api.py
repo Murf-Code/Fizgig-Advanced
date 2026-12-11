@@ -13,7 +13,7 @@ def _post(path, body):
     # Call the actual authenticated request dispatcher with an in-memory
     # request, so branch-local imports and review locks are exercised too.
     request = SimpleNamespace(
-        path=path, _host_ok=lambda: True, _api_ok=lambda: True,
+        path=path, _host_ok=lambda: True, _api_ok=lambda: True, _await_startup=lambda: True,
         _body=lambda: body, json=lambda data, status=200: (data, status),
     )
     return server.Handler._post(request)

@@ -58,13 +58,13 @@ def _metadata(path):
         return None, ()
 
 
-def _latent_ok(path, source, stamp, bucket, arch, vae_stamp):
+def _latent_ok(path, source, stamp, bucket, arch, vae_stamp, *, strict_still=False):
     md, keys = _metadata(path)
     if md is None or not any(k.startswith("latent_") and not k.startswith("latent_control_") for k in keys):
         return False
     if md.get("architecture") != arch:
         return False
-    if md.get("vae_encoder") and md["vae_encoder"] != vae_stamp:
+    if (arch == "krea2drv" or md.get("vae_encoder")) and md.get("vae_encoder") != vae_stamp:
         return False
     if md.get("source_mtime_ns"):
         try:
@@ -83,6 +83,8 @@ def _latent_ok(path, source, stamp, bucket, arch, vae_stamp):
         except OSError:
             return False
     # Same validation as the encoder's --skip_existing, including patch/latent factor.
+    if strict_still:
+        return ImageDataset.latent_cache_matches_reso(path, bucket, arch, strict_still=True) is True
     return ImageDataset.latent_cache_matches_reso(path, bucket, arch) is True
 
 
@@ -91,7 +93,8 @@ def _text_ok(path, caption, arch, encoder_stamp):
     return (md is not None and md.get("architecture") == arch
             and any(k.startswith("cond__") for k in keys)
             and md.get("caption1") == caption and not md.get("reference_sizes")
-            and (not md.get("text_encoder") or md["text_encoder"] == encoder_stamp))
+            and (md.get("text_encoder") == encoder_stamp
+                 or (arch != "krea2drv" and not md.get("text_encoder"))))
 
 
 def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
@@ -122,8 +125,8 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
         no_upscale = bool(general.get("bucket_no_upscale", False))
         selector = BucketSelector(resolution, enabled, no_upscale, desc.bucket_step)
         from fizgig.families.cache import encoder_stamp, vae_stamp
-        txt_stamp = encoder_stamp(text_model)
-        latent_stamp = vae_stamp(vae_model)
+        txt_stamp = encoder_stamp(text_model, strict=desc.arch_id == "krea2drv")
+        latent_stamp = vae_stamp(vae_model, strict=desc.arch_id == "krea2drv")
         count = stale_lat = stale_text = 0
         accepted = {e.lower() for e in IMAGE_EXTENSIONS}
         for ds in sets:
@@ -138,19 +141,29 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
             # the superseded-image exclusion used by Image Prep.
             paths = glob_images(folder, caption_extension=ext)
             held = held_stems(general.get("holdout_file"), folder, held_paths)
+            validation = held_stems(general.get("holdout_file"), folder, held_paths, holdout_only=True) if held else set()
+            from fizgig.dataset import smart_bucketing as _sb
+            smart = _sb.decode(ds.get("smart_bucket_plan"), batch=int(ds.get("batch_size", general.get("batch_size", 1))),
+                               repeats=int(ds.get("num_repeats", general.get("num_repeats", 1))), selector=selector)
+            if smart is not None:
+                _sb.validate_inventory(smart, [p for p in paths if _sb.stem(p) not in held])
             expected_lat, expected_text = set(), set()
             for source in paths:
                 stem = os.path.splitext(os.path.basename(source))[0]
-                actual_dir = os.path.join(cache_dir, HOLDOUT_CACHE) if stem in held else cache_dir
+                if stem in held and stem not in validation:
+                    continue                         # exclude derivative from both workloads
+                actual_dir = os.path.join(cache_dir, HOLDOUT_CACHE) if stem in validation else cache_dir
                 w, h, stamp = _header(source)
-                bucket = selector.get_bucket_resolution((w, h))
+                bucket = (_sb.resolution(smart, stem, (w, h)) if smart is not None and stem not in held
+                          else selector.get_bucket_resolution((w, h)))
                 lat = os.path.join(actual_dir, f"{stem}_{w:04d}x{h:04d}_{desc.arch_id}.safetensors")
                 txt = os.path.join(actual_dir, f"{stem}_{desc.arch_id}_te.safetensors")
                 expected_lat.add(os.path.normcase(os.path.normpath(lat)))
                 expected_text.add(os.path.normcase(os.path.normpath(txt)))
                 caption = read_caption(os.path.splitext(source)[0] + ext).strip()
                 count += 1
-                if not _latent_ok(lat, source, stamp, bucket, desc.arch_id, latent_stamp):
+                if not _latent_ok(lat, source, stamp, bucket, desc.arch_id, latent_stamp,
+                                  strict_still=smart is not None and stem not in held):
                     stale_lat += 1
                 if not _text_ok(txt, caption, desc.arch_id, txt_stamp):
                     stale_text += 1
@@ -158,7 +171,7 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
             # An orphan is a stale entry as well: an image removed from the dataset must
             # not leave extra caches behind. The encoder's cleanup handles these.
             directories = [cache_dir]
-            if held:
+            if validation:
                 directories.append(os.path.join(cache_dir, HOLDOUT_CACHE))
             for directory in directories:
                 if not os.path.isdir(directory):

@@ -909,8 +909,52 @@ def encode(vae, pixels):
 
 
 @torch.no_grad()
-def decode(vae, latents):
-    """Model-space latents -> [B, 3, F, H, W] in -1..1, float32."""
+def decode(vae, latents, *, output_device=None):
+    """Model-space latents -> [B, 3, F, H, W] in -1..1, float32.
+
+    Prefer the original full pass. If its working set does not fit, retry
+    in spatial tiles (the Hell-Bent-Fox fallback from Fizgig PR #425).
+    Preview clients request CPU output to avoid a full float32 GPU copy.
+    """
     p = next(vae.parameters())
     z = latents.to(device=p.device, dtype=p.dtype)
-    return vae.decode(z, _scale(p.device, p.dtype)).float().clamp_(-1, 1)
+    scale = _scale(p.device, p.dtype)
+    # Keep decode and output conversion within the retry boundary. A helper
+    # keeps the decoded tensor out of the retry function's frame on failure.
+    def full():
+        out = vae.decode(z, scale)
+        if output_device is not None:
+            out = out.to(device=output_device)
+        return out.float().clamp_(-1, 1)
+
+    try:
+        return full()
+    except torch.OutOfMemoryError:
+        from . import vae_tiles
+        # A failed Wan decode can also leave tensors referenced by its causal cache.
+        _clear_failed_decode(vae)
+        h, w = (n * vae_tiles.RATIO for n in z.shape[-2:])
+        if max(h, w) <= vae_tiles._TILE_PX:
+            raise  # this would be the same allocation, not a smaller pass
+    # Retry outside the exception handler: the failed traceback holds its
+    # local tensors until the exception is released.
+    import gc
+    gc.collect()
+    if z.is_cuda:
+        with torch.cuda.device(z.device):
+            torch.cuda.empty_cache()
+    print(f"[vimoo-vae] the full decode did not fit ({z.shape[2]} latent frames at "
+          f"{h}x{w} px); retrying in overlapping {vae_tiles._TILE_PX}-px tiles", flush=True)
+    try:
+        out = vae_tiles._tiled_decode(vae, z, scale, output_device=output_device,
+                                      output_dtype=torch.float32 if output_device is not None else None)
+        return out.float().clamp_(-1, 1)
+    except torch.OutOfMemoryError:
+        _clear_failed_decode(vae)
+        raise
+
+
+def _clear_failed_decode(vae):
+    clear = getattr(vae, "clear_cache", None)
+    if callable(clear):
+        clear()

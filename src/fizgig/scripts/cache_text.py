@@ -62,22 +62,39 @@ def process_batches(args, datasets, all_files, all_paths, encode_fn, index_offse
         from fizgig.training.progress import CacheProgress, dataset_items
         shown = CacheProgress("captions", dataset_items(dataset))
         for batch in tqdm(_regroup(batches, bs_want)):
-            shown.add(len(batch))
+            scanned = len(batch)
             all_paths[i].update(os.path.normpath(item.text_encoder_output_cache_path) for item in batch)
 
             if args.skip_existing:
-                # an optional check of a cache that exists (args.text_matches(path, caption) -> bool): the shared
-                # family stage keeps it only when it was encoded from this caption, so an edited one is encoded again
-                _match = getattr(args, "text_matches", None)
+                # Shared family stages supply a stricter encoder-aware matcher.
+                # Standalone Klein cache jobs must check the caption as well (#423).
+                _match = getattr(args, "text_matches", None) or _caption_matches
                 batch = [item for item in batch
                          if os.path.normpath(item.text_encoder_output_cache_path) not in all_files[i]
-                         or (_match is not None and not _match(item.text_encoder_output_cache_path, item.caption))]
+                         or not _match(item.text_encoder_output_cache_path, item.caption)]
                 if not batch:
+                    shown.add(scanned)
                     continue
 
             bs = args.batch_size if args.batch_size is not None else len(batch)
             for j in range(0, len(batch), bs):
                 encode_fn(batch[j : j + bs])
+            # Count only verified or successfully saved captions.
+            shown.add(scanned)
+
+
+def _caption_matches(path, caption):
+    """A standalone text cache is reusable only for the caption that created it.
+
+    Adapted from upstream Fizgig #423 (0ee1af6b); the family stage keeps its
+    stronger encoder and reference checks.
+    """
+    from safetensors import safe_open
+    try:
+        with safe_open(path, framework="pt") as f:
+            return (f.metadata() or {}).get("caption1") == caption
+    except Exception:
+        return False
 
 
 def _regroup(batches, size):
@@ -116,7 +133,7 @@ def setup_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", type=str, default=None, help="Device (default: cuda if available)")
     parser.add_argument("--batch_size", type=int, default=16, help="Batch size for encoding")
     parser.add_argument("--num_workers", type=int, default=None, help="Number of workers")
-    parser.add_argument("--skip_existing", action="store_true", help="Skip existing cache files")
+    parser.add_argument("--skip_existing", action="store_true", help="Skip existing cache files only when the caption is unchanged")
     parser.add_argument("--keep_cache", action="store_true", help="Keep stale cache files")
     add_model_version_args(parser)
     return parser
@@ -146,11 +163,11 @@ def main():
 
     logger.info("Encoding text prompts")
 
-    def encode(batch: List[ItemInfo]):
+    def encode(batch: List[ItemInfo], *, text_embedder=text_embedder):
         encode_and_save_batch(text_embedder, batch, device)
 
     process_batches(args, datasets, all_files, all_paths, encode)
-    del text_embedder
+    del encode, text_embedder
 
     post_process(datasets, all_files, all_paths, args.keep_cache)
 

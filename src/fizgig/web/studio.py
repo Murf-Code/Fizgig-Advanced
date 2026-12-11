@@ -28,15 +28,21 @@ _S = {"proc": None, "sock": None, "port": 0, "state": "idle", "family": "", "pri
 
 
 _send_lock = threading.Lock()
+_worker_flights = set()  # transition events; never hold _lock while starting/stopping a process
 
 
-def _send(cmd):
-    """A command to the worker, over its local socket (not stdin: see the worker's note on the C runtime's lock)."""
-    p, sock = _S["proc"], _S["sock"]
-    if p is None or p.poll() is not None or sock is None:
-        raise RuntimeError("The Studio worker isn't running.")
+def _send_socket(sock, cmd):
     with _send_lock:
         sock.sendall((json.dumps(cmd) + "\n").encode("utf-8"))
+
+
+def _send(cmd, *, proc=None):
+    """Send only to the selected worker, never a replacement installed during the request."""
+    with _lock:
+        current, sock = _S["proc"], _S["sock"]
+        if current is None or (proc is not None and current is not proc) or current.poll() is not None or sock is None:
+            raise RuntimeError("The Studio worker isn't running.")
+    _send_socket(sock, cmd)
 
 
 # LoRA Royale's travel modes and comparison sheet: each mode's last render (frames, or the sheet)
@@ -59,33 +65,30 @@ def _reader(proc):
     for line in proc.stdout:
         if not line.startswith(EV):
             with _lock:
-                _S["log"] = (_S["log"] + [line.rstrip()])[-200:]
+                if _S["proc"] is proc:
+                    _S["log"] = (_S["log"] + [line.rstrip()])[-200:]
             continue
         try:
             ev = json.loads(line[len(EV):])
         except ValueError:
             continue
-        with _lock:
-            current = _S["proc"] is proc
-        if current:                              # a worker being stopped (a model switch) has its say no more
-            _event(ev)
+        # Check identity inside the same critical section as the state
+        # mutation, not before a model switch can replace the worker.
+        _event(ev, proc=proc)
     with _lock:
-        if _S["proc"] is proc:
-            _S.update(proc=None, state="idle", rendering=False, primary_busy=False, status="The Studio worker stopped.", progress=None)
-            if _R["state"] == "rendering":
-                _R.update(state="failed", error="The GPU worker stopped.", status="The GPU worker stopped.")
-            for t in _T.values():
-                if t["state"] == "rendering":
-                    t.update(state="failed", error="The GPU worker stopped.", status="The GPU worker stopped.")
-            if _M["state"] == "rendering":
-                _M.update(state="failed", error="The GPU worker stopped.", status="The GPU worker stopped.",
-                          progress=None)
+        if _S["proc"] is not proc:
+            return
+        _, sock = _detach_worker_locked("The GPU worker stopped.")
+    if sock is not None:
+        sock.close()
 
 
-def _event(ev):
+def _event(ev, proc=None):
     kind = ev.get("ev")
     nxt = None
     with _lock:
+        if proc is not None and _S["proc"] is not proc:
+            return
         if kind == "ready":
             _S["port"] = int(ev.get("port") or 0)
         elif kind == "status":
@@ -193,7 +196,8 @@ def _event(ev):
         elif kind == "error":
             where = ev.get("where")
             _S.update(error=ev.get("msg", ""), progress=None,
-                      status=("Preview error: " if where == "render" else "Couldn't load: " if where == "load" else "")
+                      status=("Preview error: " if where == "render" else "Couldn't load: " if where == "load"
+                              else "Couldn't save: " if where == "save" else "")
                       + ev.get("msg", ""))
             if where == "primary":
                 _S.update(primary_busy=False, primary_seq=int(_S.get("primary_seq") or 0) + 1,
@@ -201,6 +205,8 @@ def _event(ev):
                           + ev.get("msg", ""))
             if where == "frank_export":
                 _S.update(frank_saving=None, frank_error=ev.get("msg", ""))
+            elif where == "save":
+                _S["save_error"] = {"msg": ev.get("msg", ""), "n": _S.get("save_n", 0)}
             if where == "render":
                 _S["rendering"] = False
                 nxt, _S["pending"] = _S["pending"], None
@@ -212,14 +218,14 @@ def _event(ev):
             _S.update(frank_exported=ev.get("out", ""), frank_saving=None, frank_error="",
                       status="Saved blended base model.")
         elif kind == "saved":
-            _S["saved"] = {"out": ev.get("out"), "summary": ev.get("summary")}
+            _S["saved"] = {"out": ev.get("out"), "summary": ev.get("summary"), "n": ev.get("n")}
             _S["status"] = "Saved."
         elif kind == "reset":
             _S.update(state="idle", primary="", donor="", primary_blocks=[], donor_blocks=[], hash="", profile=None,
                       rendering=False, pending=None, progress=None, status="Models unloaded.", primary_busy=False, render_setups={},
                       frankenstein="", frank_out="", frank_saving=None, frank_exported=None, frank_error="")
     if nxt is not None:
-        render(*nxt)
+        render(*nxt, worker=proc)
 
 
 def _profile(h):
@@ -240,37 +246,134 @@ def _profile(h):
         return None
 
 
-def _ensure_worker():
+def _detach_worker_locked(message, preserve=None):
+    """Detach once, while holding _lock; only the captured transport may be closed or signalled."""
+    proc, sock = _S["proc"], _S["sock"]
+    _S.update(proc=None, sock=None, port=0)
+    if preserve is not _S:
+        _S.update(state="idle", rendering=False, pending=None, progress=None, primary_busy=False, nolora_busy=False,
+                  frank_saving=None, status=message)
+        if (_S.get("map") or {}).get("busy"):
+            _S["map"] = {**_S["map"], "busy": False}
+    for mode in (_R, _M, *_T.values()):
+        if mode is not preserve and mode["state"] == "rendering":
+            mode.update(state="failed", error=message, status=message)
+            if "progress" in mode:
+                mode["progress"] = None
+    return proc, sock
+
+
+def _stop_transport(proc, sock):
+    try:
+        if proc is not None and proc.poll() is None:
+            try:
+                if sock is not None:
+                    _send_socket(sock, {"cmd": "cancel"})
+                    _send_socket(sock, {"cmd": "quit"})
+            except OSError:
+                pass
+            # There is nothing to ask to quit before the worker publishes a socket.
+            if sock is None:
+                proc.kill()
+            try:
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+    finally:
+        if sock is not None:
+            sock.close()
+
+
+def _finish_worker_flight(flight):
     with _lock:
-        if _S["proc"] is not None and _S["proc"].poll() is None:
-            return
-    try:                                         # a fresh worker: an earlier one's renders are nobody's now
-        for f in os.listdir(OUT_DIR):
-            if os.path.splitext(f)[1].lower() in (".png", ".mp4", ".wav", ".json"):
-                os.remove(os.path.join(OUT_DIR, f))
-    except OSError:
-        pass
-    from fizgig.web.server import gpu_env
-    env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))     # the Preferences GPU
-    kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-    proc = subprocess.Popen([sys.executable, "-m", "fizgig.scripts.studio_worker"], cwd=BASE_DIR,
-                            env={**env, "PYTHONPATH": os.path.join(BASE_DIR, "src") + os.pathsep + BASE_DIR},
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            encoding="utf-8", errors="replace", bufsize=1, **kw)
-    with _lock:
-        _S.update(proc=proc, sock=None, port=0, status="Starting the Studio worker…")
-    threading.Thread(target=_reader, args=(proc,), daemon=True).start()
+        _worker_flights.remove(flight)
+    flight.set()
+
+
+def _ensure_worker(owner, current, switch_family=False):
+    """Find/spawn a worker for an owned asynchronous request; None means the request was retired."""
+    while True:
+        with _lock:
+            if not current():
+                return None
+            if not _worker_flights:
+                p = _S["proc"]
+                if not switch_family and p is not None and p.poll() is None and _S["sock"] is not None:
+                    return p
+                flight = threading.Event()
+                _worker_flights.add(flight)
+                retired = _detach_worker_locked("The GPU worker stopped.", preserve=owner)
+                break
+            earlier = next(iter(_worker_flights))
+        earlier.wait()
+
+    try:
+        _stop_transport(*retired)
+        try:                                     # an earlier worker's renders are nobody's now
+            for f in os.listdir(OUT_DIR):
+                if os.path.splitext(f)[1].lower() in (".png", ".mp4", ".wav", ".json"):
+                    os.remove(os.path.join(OUT_DIR, f))
+        except OSError:
+            pass
+        from fizgig.web.server import gpu_env
+        env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
+        kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        with _lock:
+            if not current():
+                return None
+        proc = subprocess.Popen([sys.executable, "-m", "fizgig.scripts.studio_worker"], cwd=BASE_DIR,
+                                env={**env, "PYTHONPATH": os.path.join(BASE_DIR, "src") + os.pathsep + BASE_DIR},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace", bufsize=1, **kw)
+        with _lock:
+            owned = current()
+            if owned:
+                _S.update(proc=proc, sock=None, port=0, status="Starting the Studio worker…")
+        if not owned:
+            _stop_transport(proc, None)
+            return None
+        threading.Thread(target=_reader, args=(proc,), daemon=True).start()
+    finally:
+        _finish_worker_flight(flight)
+
     import socket
-    for _ in range(600):                         # its first start imports torch: up to a couple of minutes
-        if _S["port"] or proc.poll() is not None:
-            break
-        time.sleep(0.2)
-    if not _S["port"]:
-        raise RuntimeError("The Studio worker didn't start.")
-    sock = socket.create_connection(("127.0.0.1", _S["port"]), timeout=10)
-    sock.settimeout(None)
-    with _lock:
-        _S["sock"] = sock
+    try:
+        port = 0
+        for _ in range(600):                     # the worker's first import of torch can take two minutes
+            with _lock:
+                if _S["proc"] is not proc or not current():
+                    return None
+                port = _S["port"]
+            if port or proc.poll() is not None:
+                break
+            time.sleep(0.2)
+        if not port:
+            raise RuntimeError("The Studio worker didn't start.")
+        sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+        try:
+            sock.settimeout(None)
+            with _lock:
+                if _S["proc"] is proc and proc.poll() is None and current():
+                    _S["sock"] = sock
+                    sock = None  # ownership moved; only the current worker may use this connection
+                    return proc
+        finally:
+            if sock is not None:
+                sock.close()
+        return None
+    except Exception:
+        with _lock:
+            if _S["proc"] is not proc:
+                return None
+            flight = threading.Event()
+            _worker_flights.add(flight)
+            retired = _detach_worker_locked("The GPU worker stopped.", preserve=owner)
+        try:
+            _stop_transport(*retired)
+        finally:
+            _finish_worker_flight(flight)
+        raise
 
 
 # ---- the load plan, as the desktop builds it ---------------------------------------------------------------------
@@ -362,6 +465,11 @@ def load(desc, primary, donor, kw, settings, status, turbo, canvas=None, studio_
     if donor and not os.path.isfile(donor):
         raise ValueError("That donor LoRA isn't there.")
     with _lock:
+        if (_S["state"] == "loading" or _S.get("rendering") or _S.get("primary_busy")
+                or _S.get("nolora_busy") or _S.get("frank_saving")
+                or _R["state"] == "rendering" or _M["state"] == "rendering"
+                or any(t["state"] == "rendering" for t in _T.values())):
+            raise ValueError("Studio is busy; wait for the current load or render to finish.")
         other = _S["family"] and _S["family"] != desc.key
         load_id = int(_S.get("load_id") or 0) + 1
         _S.update(state="loading", status="Starting the Studio worker…", error="", progress=None, pending=None,
@@ -370,18 +478,22 @@ def load(desc, primary, donor, kw, settings, status, turbo, canvas=None, studio_
                   frankenstein="", frank_out="", frank_saving=None,
                   frank_exported=None, frank_error="")
 
+    def current():
+        return _S["load_id"] == load_id and _S["state"] == "loading"
+
     def go():                                    # the worker's first start imports torch: not in the request
         try:
-            if other:                            # another model's worker: a fresh process (an engine's reset can
-                stop_worker()                    # leave enough on the card to crawl the next model - ACE then H3)
-            _ensure_worker()
+            proc = _ensure_worker(_S, current, switch_family=bool(other))
             with _lock:
+                if proc is None or _S["proc"] is not proc or not current():
+                    return
                 _S["status"] = status
             _send({"cmd": "load", "family": desc.key, "plan": kw, "primary": primary, "donor": donor or "",
-                   "turbo": bool(turbo), "preview_settings": settings, "status": status, "canvas": canvas})
+                   "turbo": bool(turbo), "preview_settings": settings, "status": status, "canvas": canvas}, proc=proc)
         except Exception as e:
             with _lock:
-                _S.update(state="idle", error=str(e), status=f"Couldn't start: {e}")
+                if current():
+                    _S.update(state="idle", error=str(e), status=f"Couldn't start: {e}")
     threading.Thread(target=go, daemon=True).start()
     return load_id
 
@@ -444,13 +556,14 @@ def settings(turbo=None, preview_settings=None, render_options=None):
     _send(c)
 
 
-def render(state, extra=None):
+def render(state, extra=None, *, worker=None):
     extra = dict(extra or {})
     setup = extra.pop("_setup", None)
     """Render this slider state: now if nothing renders, else it waits (replacing any older wait) and the render
     going is cancelled - the newest state is what renders next."""
     with _lock:
-        if _S["state"] != "ready":
+        proc = _S["proc"]
+        if _S["state"] != "ready" or (worker is not None and proc is not worker):
             return {"error": "Load a LoRA first."}
         if _S.get("primary_busy"):
             raise ValueError("Wait for the primary LoRA switch to finish.")
@@ -471,10 +584,10 @@ def render(state, extra=None):
             busy = False
             cut = _S.get("nolora_busy")
     if busy or cut:                              # the newest edit takes the engine (from a No-LoRA render too)
-        _send({"cmd": "cancel"})
+        _send({"cmd": "cancel"}, proc=proc)
     if busy:
         return {"ok": True, "queued": True}
-    _send({"cmd": "render", "gen": gen, "state": state, "out_dir": OUT_DIR, **(extra or {})})
+    _send({"cmd": "render", "gen": gen, "state": state, "out_dir": OUT_DIR, **(extra or {})}, proc=proc)
     return {"ok": True, "gen": gen}
 
 
@@ -569,10 +682,12 @@ def keep_tweaked():
     return out
 
 
-def save(out, state, include_donor):
+def save(out, state, include_donor, *, compact_mix=False):
     with _lock:
-        _S["saved"] = None
-    _send({"cmd": "save", "out": out, "state": state, "include_donor": bool(include_donor)})
+        _S["saved"] = _S["save_error"] = None
+        n = _S["save_n"] = _S.get("save_n", 0) + 1
+    _send({"cmd": "save", "out": out, "state": state, "include_donor": bool(include_donor),
+           "compact_mix": compact_mix is True, "n": n})
 
 
 def frank_export(out, state):
@@ -591,52 +706,47 @@ def frank_export(out, state):
         raise
 
 
-def reset(studio_session=""):
-    """Unload: the worker quits, so the card and the RAM it held come back whole (the request waits for it - a
-    Start pressed straight after finds no half-stopped worker)."""
-    stop_worker()
+def _release_worker(*, reset_session=None):
     with _lock:
-        _S.update(load_id=int(_S.get("load_id") or 0) + 1,
-                  load_session=str(studio_session or ""),
-                  state="idle", primary="", donor="", primary_blocks=[], donor_blocks=[], hash="", profile=None,
-                  rendering=False, pending=None, progress=None, family="", status="Models unloaded.",
-                  primary_busy=False, render_setups={},
-                  frankenstein="", frank_out="", frank_saving=None, frank_exported=None, frank_error="")
+        unloading = reset_session is not None
+        retired = _detach_worker_locked("Models unloaded." if unloading else "Stopped (the GPU was wanted elsewhere).")
+        if unloading:
+            _S.update(load_id=int(_S.get("load_id") or 0) + 1, load_session=str(reset_session or ""),
+                      primary="", donor="", primary_blocks=[], donor_blocks=[], hash="", profile=None,
+                      family="", render_setups={}, frankenstein="", frank_out="", frank_exported=None, frank_error="")
+        flight = threading.Event()
+        earlier = tuple(_worker_flights)
+        _worker_flights.add(flight)
+    try:
+        _stop_transport(*retired)
+        # A preempted process spawn may already have entered Popen; that owner
+        # will retire the unpublished process before signaling its transition.
+        for pending in earlier:
+            pending.wait()
+    finally:
+        _finish_worker_flight(flight)
+
+
+def reset(studio_session=""):
+    """Unload: clear the tab's state and wait for the detached worker to release the GPU."""
+    _release_worker(reset_session=studio_session)
 
 
 def stop_worker():
-    """Quit the worker (the GPU is wanted for a training run, or the server is stopping)."""
-    with _lock:
-        p = _S["proc"]
-    if p is None or p.poll() is not None:
-        return
-    try:
-        _send({"cmd": "cancel"})
-        _send({"cmd": "quit"})
-    except Exception:
-        pass
-    with _lock:                                  # ours to stop: its reader says nothing when it ends
-        if _S["proc"] is p:
-            _S.update(proc=None, sock=None, port=0, primary_busy=False)
-            if _R["state"] == "rendering":
-                _R.update(state="failed", error="Stopped (the GPU was wanted elsewhere).", status="Stopped.")
-            for t in _T.values():
-                if t["state"] == "rendering":
-                    t.update(state="failed", error="Stopped (the GPU was wanted elsewhere).", status="Stopped.")
-            if _M["state"] == "rendering":
-                _M.update(state="failed", error="Stopped (the GPU was wanted elsewhere).", status="Stopped.",
-                          progress=None)
-    try:
-        p.wait(timeout=20)
-    except Exception:
-        p.kill()
+    """Quit the worker (training needs the GPU) and invalidate deferred start/load commands."""
+    _release_worker()
 
 
 def holding_gpu() -> bool:
     with _lock:
-        return _S["proc"] is not None and _S["proc"].poll() is None and (
-            _S["state"] in ("loading", "ready") or _R["state"] == "rendering" or _M["state"] == "rendering"
-            or any(t["state"] == "rendering" for t in _T.values()))
+        # A queued start that has not reached Popen still owns a GPU claim and
+        # must be cancelled before training starts.
+        pending = (_S["state"] == "loading" or _R["state"] == "rendering" or _M["state"] == "rendering"
+                   or any(t["state"] == "rendering" for t in _T.values()))
+        # Royale, Travel and RefMod keep their engine loaded after rendering,
+        # even while Studio itself is idle.
+        proc = _S["proc"]
+        return bool(pending or _worker_flights or (proc is not None and proc.poll() is None))
 
 
 def royale_render(desc, plan, settings, items, prompt, seed, width, height, ref="", ref_strength=1.0, meta=None):
@@ -656,21 +766,23 @@ def royale_render(desc, plan, settings, items, prompt, seed, width, height, ref=
                       status="LoRA Royale took the GPU worker - press Start to load Studio again.")
         family = _S.get("family")
 
+    def current():
+        return _R["gen"] == gen and _R["state"] == "rendering"
+
     def go():
         try:
-            if family and family != desc.key:
-                stop_worker()                     # another model's worker: a fresh one (Studio's rule)
-                with _lock:
-                    _R.update(state="rendering", error="", status="Starting the GPU worker…")   # (that stop was ours)
-            _ensure_worker()
+            proc = _ensure_worker(_R, current, switch_family=bool(family and family != desc.key))
             with _lock:
+                if proc is None or _S["proc"] is not proc or not current():
+                    return
                 _S["family"] = desc.key
             _send({"cmd": "royale", "gen": gen, "family": desc.key, "plan": plan, "settings": settings,
                    "items": items, "prompt": prompt, "seed": int(seed), "width": int(width), "height": int(height),
-                   "ref": ref or "", "ref_strength": float(ref_strength), "out_dir": OUT_DIR})
+                   "ref": ref or "", "ref_strength": float(ref_strength), "out_dir": OUT_DIR}, proc=proc)
         except Exception as e:
             with _lock:
-                _R.update(state="failed", error=str(e), status=f"Couldn't start: {e}")
+                if current():
+                    _R.update(state="failed", error=str(e), status=f"Couldn't start: {e}")
     threading.Thread(target=go, daemon=True).start()
     return gen
 
@@ -691,20 +803,22 @@ def travel_render(mode, desc, plan, settings, params):
                       status="LoRA Royale took the GPU worker - press Start to load Studio again.")
         family = _S.get("family")
 
+    def current():
+        return _T[mode]["gen"] == gen and _T[mode]["state"] == "rendering"
+
     def go():
         try:
-            if family and family != desc.key:
-                stop_worker()
-                with _lock:
-                    _T[mode].update(state="rendering", error="", status="Starting the GPU worker…")
-            _ensure_worker()
+            proc = _ensure_worker(_T[mode], current, switch_family=bool(family and family != desc.key))
             with _lock:
+                if proc is None or _S["proc"] is not proc or not current():
+                    return
                 _S["family"] = desc.key
             _send({"cmd": "royale_travel", "gen": gen, "mode": mode, "family": desc.key, "plan": plan,
-                   "settings": settings, "out_dir": OUT_DIR, **params})
+                   "settings": settings, "out_dir": OUT_DIR, **params}, proc=proc)
         except Exception as e:
             with _lock:
-                _T[mode].update(state="failed", error=str(e), status=f"Couldn't start: {e}")
+                if current():
+                    _T[mode].update(state="failed", error=str(e), status=f"Couldn't start: {e}")
     threading.Thread(target=go, daemon=True).start()
     return gen
 
@@ -742,20 +856,22 @@ def refmod_render(desc, plan, canvas, kind, jobs, lora, compare, base_key, label
     except OSError:
         pass
 
+    def current():
+        return _M["gen"] == gen and _M["state"] == "rendering"
+
     def go():
         try:
-            if family and family != desc.key:
-                stop_worker()
-                with _lock:
-                    _M.update(state="rendering", error="", status="Starting the GPU worker…")
-            _ensure_worker()
+            proc = _ensure_worker(_M, current, switch_family=bool(family and family != desc.key))
             with _lock:
+                if proc is None or _S["proc"] is not proc or not current():
+                    return
                 _S["family"] = desc.key
             _send({"cmd": "refmod", "gen": gen, "kind": kind, "family": desc.key, "plan": plan, "canvas": canvas,
-                   "jobs": jobs, "lora": lora or "", "compare": compare, "need_base": need_base, "out_dir": RM_DIR})
+                   "jobs": jobs, "lora": lora or "", "compare": compare, "need_base": need_base, "out_dir": RM_DIR}, proc=proc)
         except Exception as e:
             with _lock:
-                _M.update(state="failed", error=str(e), status=f"Couldn't start: {e}")
+                if current():
+                    _M.update(state="failed", error=str(e), status=f"Couldn't start: {e}")
     threading.Thread(target=go, daemon=True).start()
     return {"gen": gen, "need_base": need_base}
 
@@ -866,6 +982,7 @@ def status():
         d["frank_saving"] = _S.get("frank_saving")
         d["frank_exported"] = _S.get("frank_exported")
         d["frank_error"] = _S.get("frank_error") or ""
+        d["save_error"] = _S.get("save_error")
         d["notes"] = _S.get("notes")
         d["same"] = bool(_S.get("same"))           # the Tweaked render on screen is the Baseline
         d["eq"] = _S.get("eq") or {}

@@ -90,7 +90,7 @@ class FTSpec:
 
 _PREFIX = "diffusion_model."
 # GB the window planner leaves free (Preferences > Training memory's safety margin; the trainer sets it per run)
-MARGIN_GB = 1.5
+MARGIN_GB = 0.3
 
 
 def _lists(spec: FTSpec) -> tuple:
@@ -495,7 +495,7 @@ class Rotator:
                             self.loc, self.src)
 
 
-def _plan(comp_gb, n_blocks, trunk, spec: FTSpec, usable, allow_stream=True, mp=None, spans=None, max_parts=0):
+def _plan(comp_gb, n_blocks, trunk, spec: FTSpec, usable, allow_stream=True, mp=None, spans=None, max_parts=0, details=None):
     allow_stream = allow_stream and spec.streams
     if spec.window_factor != 1.0:      # a family whose windows cost more than their weights (FTSpec.window_factor)
         comp_gb = {p: g * spec.window_factor for p, g in comp_gb.items()}
@@ -507,11 +507,11 @@ def _plan(comp_gb, n_blocks, trunk, spec: FTSpec, usable, allow_stream=True, mp=
              else spec.stream_base_gb + extra - (overhead - trunk * n_blocks))
     return plan_component_windows(usable, range(n_blocks), n_blocks, comp_gb, overhead_gb=overhead,
                                   trunk_gb_per_block=trunk, slots_gb=slots, allow_stream=allow_stream, spans=spans,
-                                  max_parts=max_parts)
+                                  max_parts=max_parts, details=details)
 
 
 def plan_windows(dit, spec: FTSpec, rotator: Rotator, free_gb: float, allow_stream: bool = True, mp=None,
-                 max_parts=0):
+                 max_parts=0, details=None):
     """(windows, stream, reasons, usable GB) for this card, with the model loaded: component sizes measured from it,
     `free_gb` read after the NF4 trunk landed (so the trunk is added back into the budget)."""
     comp_gb = {p: 0.0 for p in spec.components}
@@ -544,11 +544,13 @@ def plan_windows(dit, spec: FTSpec, rotator: Rotator, free_gb: float, allow_stre
                      if getattr(lin, "_nf4_packed", None) is not None)
         trunk = packed / 1e9 / max(1, n)
     usable = free_gb + trunk * n - MARGIN_GB
-    windows, stream, why = _plan(comp_gb, n, trunk, spec, usable, allow_stream, mp, spans=spans, max_parts=max_parts)
+    windows, stream, why = _plan(comp_gb, n, trunk, spec, usable, allow_stream, mp, spans=spans, max_parts=max_parts, details=details)
+    if details is not None:
+        details["loaded_trunk_gb"] = trunk*n
     return windows, stream, why, usable
 
 
-def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0):
+def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0, details=None):
     """The same plan before anything loads (the Training tab's "on this card" line): component sizes from the model
     file's header, `free_gb` read on the idle card. The trainer budgets after its model and preview VAE are in, so
     the non-block layers (kept bf16) and ~1.05 GB (VAE + runtime; measured on Krea 2 and Qwen 2.1) come off here. Returns (windows, stream, usable) or
@@ -560,7 +562,7 @@ def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0
         keys = [k for k in f.keys() if not spec.file_prefix or k.startswith(pre)]
         hdr = {_model_name(spec, next((k[len(p):] for p in pre if k.startswith(p)), k)): f.header[k] for k in keys}
     if not isinstance(spec.blocks, str):
-        return _plan_from_header_lists(hdr, spec, free_gb, mp, max_parts)
+        return _plan_from_header_lists(hdr, spec, free_gb, mp, max_parts, details=details)
     pat = re.compile(rf"^{re.escape(spec.blocks)}\.(\d+)\.(.+)$")
     blocks, comp_gb, block0_params, nonblock = set(), {p: 0.0 for p in spec.components}, 0, 0.0
     for k, info in hdr.items():
@@ -589,11 +591,13 @@ def plan_from_file(path: str, spec: FTSpec, free_gb: float, mp=None, max_parts=0
     n = len(blocks)
     trunk = float(spec.trunk_gb_per_block) if spec.trunk_gb_per_block is not None else block0_params * 0.53 / 1e9
     usable = free_gb - nonblock - 1.05 - MARGIN_GB
-    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, max_parts=max_parts)
+    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, max_parts=max_parts, details=details)
+    if details is not None:
+        details.update(idle_overhead_gb=nonblock + 1.05 + MARGIN_GB, window_factor=spec.window_factor, margin_gb=MARGIN_GB)
     return windows, stream, usable
 
 
-def _plan_from_header_lists(hdr, spec: FTSpec, free_gb: float, mp=None, max_parts=0):
+def _plan_from_header_lists(hdr, spec: FTSpec, free_gb: float, mp=None, max_parts=0, details=None):
     """plan_from_file for several block lists: each part sized per block of the blocks that hold it, numbered as
     one cycle (the lists end to end)."""
     import re
@@ -637,7 +641,9 @@ def _plan_from_header_lists(hdr, spec: FTSpec, free_gb: float, mp=None, max_part
     comp_gb = {p: v / len(spans[p]) for p, v in comp_gb.items()}
     trunk = float(spec.trunk_gb_per_block) if spec.trunk_gb_per_block is not None else params * 0.53 / 1e9 / n
     usable = free_gb - nonblock - 1.05 - MARGIN_GB
-    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, spans=spans, max_parts=max_parts)
+    windows, stream, _why = _plan(comp_gb, n, trunk, spec, usable, mp=mp, spans=spans, max_parts=max_parts, details=details)
+    if details is not None:
+        details.update(idle_overhead_gb=nonblock + 1.05 + MARGIN_GB, window_factor=spec.window_factor, margin_gb=MARGIN_GB)
     return windows, stream, usable
 
 
@@ -648,37 +654,26 @@ STATE_FACTOR = {"adafactor": 0.0, "cmuon": 1.0}
 
 
 def make_optimizer(params, lr, name="adafactor", chunks=None, kind=None):
-    """The fine-tune's optimizer (training/optimizers.FT_OPTIMIZERS, plus CMuon). Adafactor is the
-    default (factored state ~10x smaller than Adam's - what keeps a full fine-tune on the card), falling back to
-    AdamW8bit, then AdamW. name="cmuon": CMuon (fizgig/training/cmuon.py), each fused weight in `chunks`
-    {param: parts} orthogonalised part by part. Returns (optimizer, label)."""
-    if kind is not None:
-        name = kind
-    if str(name or "").strip().lower() == "cmuon":
-        from fizgig.training.cmuon import CMuon
-        return CMuon(params, lr=lr, chunks=chunks), "cmuon"
-    from fizgig.training.optimizers import _bnb, ft_optimizer
-    name = ft_optimizer(name)
-    if name == "cmuon":
-        from fizgig.training.cmuon import CMuon
-        return CMuon(params, lr=lr, chunks=chunks), "cmuon"
-    if name != "adafactor":
+    """Build exactly the selected optimizer; never change the rule or its VRAM budget."""
+    from fizgig.training.optimizers import _bnb
+    from fizgig.training.optimizer_metadata import ft_optimizer
+    name = ft_optimizer(kind if kind is not None else name)
+    try:
+        if name == "cmuon":
+            from fizgig.training.cmuon import CMuon
+            return CMuon(params, lr=lr, chunks=chunks), name
+        if name == "adafactor":
+            from transformers.optimization import Adafactor
+            return Adafactor(params, lr=lr, scale_parameter=False, relative_step=False, warmup_init=False), name
         params = list(params)
         if name == "adamw":
             return torch.optim.AdamW(params, lr=lr, fused=all(p.is_cuda for p in params) or None), name
         cls = {"adamw8bit": "AdamW8bit", "pagedadamw8bit": "PagedAdamW8bit", "ademamix8bit": "AdEMAMix8bit",
                "pagedademamix8bit": "PagedAdEMAMix8bit", "lion8bit": "Lion8bit"}[name]
         return _bnb(cls)(params, lr=lr), name
-    try:
-        from transformers.optimization import Adafactor
-        return Adafactor(params, lr=lr, scale_parameter=False, relative_step=False, warmup_init=False), "adafactor"
-    except Exception:
-        pass
-    try:
-        import bitsandbytes as bnb
-        return bnb.optim.AdamW8bit(params, lr=lr), "adamw8bit"
-    except Exception:
-        return torch.optim.AdamW(params, lr=lr), "adamw"
+    except Exception as exc:
+        raise ValueError(f"Could not create fine-tune optimizer {name}: {exc}. "
+                         "Install or repair its dependency, or explicitly select another fine-tune optimizer.") from exc
 
 
 class FusedSteps:
@@ -799,8 +794,14 @@ class SharedBackend:
         factor = state_factor or opt_state
         if factor:
             spec = dataclasses.replace(spec, window_factor=spec.window_factor + float(factor))
+        details = {}
         windows, stream, why, usable = plan_windows(self.dit, spec, self.rot, free_gb, allow_stream, mp,
-                                                    max_parts)
+                                                    max_parts, details=details)
+        self.memory_reference_gib = None
+        if windows and torch.cuda.is_available():
+            allocated = torch.cuda.memory_allocated() / 1e9
+            self.memory_reference_gib = (max(0., allocated-details["loaded_trunk_gb"])
+                                         + details["window_peak_gb"])*1e9/2**30
         if windows is not None and stream and any(isinstance(w, tuple) for w in windows):
             from fizgig.krea2.rotation import RotationOffloader
             n = len(self.rot.blocks)

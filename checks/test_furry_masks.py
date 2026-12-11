@@ -346,7 +346,8 @@ def test_page_wiring():
     html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
     js = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
     server = open(os.path.join(ROOT, "src", "fizgig", "web", "server.py"), encoding="utf-8").read()
-    assert 'data-sam="0">Quick finder</button>' in html and "Who's in your pictures:" in html
+    assert 'data-sam="0" aria-pressed="false"><strong>Quick finder</strong><span>Automatic · CPU</span></button>' in html
+    assert "Who's in your pictures:" in html
     assert 'id="maskWho"' in html and 'id="maskCharState"' in html and 'id="maskSamDrawn"' in html
     assert "My pictures are drawn or furry characters" in html
     assert html.index('id="maskKinds"') < html.index('id="maskSamPreview"')     # one preview for both finders
@@ -359,8 +360,7 @@ def test_page_wiring():
 JS = r"""
 const {JSDOM} = require("jsdom"); const fs = require("fs");
 const html = fs.readFileSync(process.env.STATIC + "/index.html", "utf8");
-const card = html.match(/<div class="section-card" id="maskCard">[\s\S]*?<details class="mask-edit"/)[0];
-const dom = new JSDOM("<body>" + card + " id=\"maskEdit\"></details></div></div></body>");
+const dom = new JSDOM(html, {url:"http://localhost/"});
 global.window = dom.window; global.document = dom.window.document;
 const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
@@ -369,7 +369,8 @@ const consts = (name) => src.match(new RegExp("const " + name + " = \\{[\\s\\S]*
 const code = src.match(/const \$ = \(id\)[^\n]*\n/)[0] + src.match(/const el = \(tag[\s\S]*?\n};\n/)[0] +
   consts("MASK_HINTS") + consts("MASK_HINTS_DRAWN") + consts("MASK_WHO_HINTS") +
   ["maskInfo", "maskWho", "maskSamDrawnWords", "maskSamShow", "maskCharShow", "maskBlocked", "maskSamSave",
-   "maskKindsShow", "maskShow"].map(fn).join("");
+   "maskKindsShow", "maskShow", "maskRmbgInit", "maskRmbgEdge", "maskRmbgOpts",
+   "maskRmbgSave", "maskRmbgBlocked", "maskRmbgShow", "maskWatermarkInstallShow", "maskWatermarkInstall", "detectorLog"].map(fn).join("");
 const R = {kinds: {person: "The person (hair to clothes)", head: "Just the face and hair", clothes: "Just the clothes"},
   available: true, pictures: 3, with_mask: 0, baselines: false, faces: true,
   sam: {path: "", fetch: {}, gb: 1.75, drawn_words: ["anthro character", "furry character", "animal character"]},

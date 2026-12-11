@@ -64,10 +64,9 @@ def test_samples_api_gives_each_picture_its_prompt(tmp_path):
         open(os.path.join(d, _pic(run, 41, 0, ts)), "wb").write(b"x")
     got = {}
 
-    class H:
-        def json(self, data, code=200):
-            got.update(data)
-    server.Handler._samples(H(), d, run)
+    handler = server.Handler.__new__(server.Handler)
+    handler.json = lambda data, code=200: got.update(data)
+    handler._samples(d, run)
     by = {it["name"]: it.get("prompt") for it in got["items"]}
     assert by[_pic(run, 41, 0, "20261025115734")] == "old a" and by[_pic(run, 41, 0, "20261025120120")] == "new a"
 
@@ -76,12 +75,17 @@ def test_gallery_uses_the_pictures_prompt_and_redraws_when_records_land():
     src = open(APP, encoding="utf-8").read()
     fig = src[src.index("function previewFigure("):src.index("function withMode(")]
     assert "it.prompt != null ? it.prompt :" in fig and "own && own[it.idx]" in fig
-    assert 'it.name + "@" + it.time + "@" + (it.prompt || "")' in src
-    assert "JSON.stringify(g.epoch_prompts || {})" in src
+    gallery = src[src.index("async function loadGallery("):]
+    signature = re.search(r"const sig = (JSON.stringify\([\s\S]*?\));", gallery)[1]
     if not shutil.which("node"):
         pytest.skip("node not installed")
     js = ("const el=(t,a,...k)=>({t,a,k});const withMode=(f)=>f;const mediaFor=()=>null;const previewLabel=()=>'';const starButton=()=>null;\n"
           + fig + "\nconst cap=(f)=>f.k[1].k[1];"
+          "const dir='/sample',run='run',cur=run,vj=null,view='list',training=()=>false,S={fam:{key:'krea2'}};"
+          "const sig=g=>" + signature + ";"
+          "const base={runs:[run],items:[{name:'x.png'}]};"
+          "if(sig(base)===sig({...base,items:[{name:'x.png',prompt:'new'}]}))throw Error('image prompt did not redraw');"
+          "if(sig(base)===sig({...base,epoch_prompts:{41:['new']}}))throw Error('epoch prompts did not redraw');"
           "console.log(JSON.stringify([cap(previewFigure({idx:0,epoch:41,prompt:'mine'},['run'],null,{'41':['ep']})).a.text,"
           "cap(previewFigure({idx:0,epoch:41},['run'],null,{'41':['ep']})).a.text,"
           "cap(previewFigure({idx:0,epoch:9},['run'],null,{'41':['ep']})).a.text]))")

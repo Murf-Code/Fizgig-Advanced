@@ -79,7 +79,8 @@ def test_lora_tsd_args_keep_magnitude_and_the_ui_prefills_3():
     desc = FAMILIES["krea2"]
     v = {**form.DEFAULTS, "OPTIMIZER_TYPE": "lora_tsd", "LEARNING_RATE": "5e-3", "OPTIMIZER_ARGS": "magnitude_scale=3"}
     st = form.state(desc, v)
-    assert set(form.POLORA_BOXES) <= set(st["hidden"])            # PoLoRA's boxes stay PoLoRA's
+    assert {"POLORA_CURVATURE", "POLORA_COMPILE"} <= set(st["hidden"])
+    assert "POLORA_MAGNITUDE" not in st["hidden"]                 # both use a magnitude dial
     assert "OPTIMIZER_ARGS" not in st["force"]                     # the word stays in the args
     out = form.apply_preset(desc, {**v, "OPTIMIZER_ARGS": "magnitude_scale=3 compile=True"}, {"OPTIMIZER_TYPE": "lora_tsd"})
     assert out["OPTIMIZER_ARGS"] == "magnitude_scale=3"

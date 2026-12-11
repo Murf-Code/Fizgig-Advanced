@@ -12,8 +12,8 @@ function harness(apiImpl,optionsImpl=async()=>{},initialOpts=true){
   const S={imageFolder:"A",family:"anima",cap:{opts:initialOpts?{}:null,optsFamily:"anima"}};
   const states=[],renders=[];
   class Controller{constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}}
-  const deps={S,$,TOKEN:"token",capExt:()=>".txt",captionInitialState:(state,detail)=>{tab.dataset.captionLoad=state;states.push([state,detail]);},
-    capItemFolder:it=>it.path.split("/").slice(0,-1).join("/"),subfoldersHint:()=>"",pollCaptions:()=>{},
+  const deps={S,$,TOKEN:"token",capWorkspaceExt:()=>".txt",capFamily:()=>S.family,capFolder:()=>S.imageFolder,captionInitialState:(state,detail)=>{tab.dataset.captionLoad=state;states.push([state,detail]);},
+    capItemFolder:it=>it.path.split("/").slice(0,-1).join("/"),capItemName:it=>it.name.split("/").at(-1),subfoldersHint:()=>"",pollCaptions:()=>{},
     loadCaptionOptions:optionsImpl,api:apiImpl,captionAiControlsRestore:()=>{},
     cancelCaptionScan:()=>{S.cap.studioScan?.controller.abort();S.cap.studioScan=null;},
     captionScanBrowser:()=>({refresh(){},picked(){return null;}}),
@@ -50,6 +50,9 @@ async function run(){
   check(x.S.cap.studioReviewed.has("A/img.png"),"review lock lost");
   check(liveStarted,"live diagnostics not requested");
   let signal;
+  const nested=harness(async path=>path.includes("reviews")?{reviewed:["img.png"]}:path.includes("live_status")?{}:{items:[{path:"A/resized/img.png",name:"resized/img.png",sub:"resized"}]});
+  await nested.load();
+  check(nested.S.cap.studioReviewed.has("A/resized/img.png"),"nested review lock lost");
   const y=harness((path,body,s)=>{signal=s;return never();});
   await y.load();
   check(y.states.at(-1)[0]==="error"&&y.states.at(-1)[1].includes("Dataset scan timed out"),"scan timeout missing");
@@ -73,7 +76,7 @@ async function run(){
   stale.S.imageFolder="B";release({items:[item("A")]});await first;
   await new Promise(resolve=>setTimeout(resolve,15));
   check(stale.states.at(-1)[0]==="ready"&&stale.renders.length===1&&stale.renders[0][0]==="B/img.png","stale scan did not restart correctly");
-  return "5 loader scenarios passed";
+  return "6 loader scenarios passed";
 }
 
 run().then(console.log).catch(error=>{console.error(error);process.exitCode=1;});

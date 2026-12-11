@@ -92,11 +92,14 @@ class H3WorkbenchEngine(H3RepairEngine):
         self._prompt_cache_key = None
         self._prompt_cache = None
 
-    def save_repaired(self, out_path, state, include_donor=True):
+    def save_repaired(self, out_path, state, include_donor=True, *, compact_mix=False):
         """The file-based bake H3 has always used (repair_studio/bake.py), so a saved LoRA is today's byte for byte."""
         from fizgig.repair_studio.bake import save_repaired_lora
-        return save_repaired_lora(self.primary_path, state, out_path,
-                                  donor_path=self.donor_path if (include_donor and self.donor_path) else None)
+        summary = save_repaired_lora(self.primary_path, state, out_path,
+                                     donor_path=self.donor_path if (include_donor and self.donor_path) else None)
+        if compact_mix:
+            summary["mix_rank"] = {}
+        return summary
 
 
 class _PrimarySwitches:

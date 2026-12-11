@@ -267,6 +267,44 @@ class LoRAConv(nn.Module):
         return out
 
 
+def _compact_mix(As, Bs, keep=0.999):
+    """Approximate the weighted delta through two reduced CPU QRs and a small SVD.
+
+    Shapes are [rank, input, ...] and [output, rank, ...]. Convolutional
+    up-factors must be pointwise for a flattened factor product to be valid.
+    Return None to preserve the exact export for ineligible/no-smaller groups.
+    """
+    if len(As) < 2 or any(d != 1 for d in Bs[0].shape[2:]):
+        return None
+    rank = sum(a.shape[0] for a in As)
+    a_tail, b_tail = As[0].shape[1:], Bs[0].shape[2:]
+    output = Bs[0].shape[0]
+    # A saturated QR core would itself be the size of the dense base delta.
+    if rank >= max(output, math.prod(a_tail)):
+        return None
+    A = torch.cat([a.to("cpu", torch.float32) for a in As], 0).reshape(rank, -1)
+    B = torch.cat([b.to("cpu", torch.float32) for b in Bs], 1).reshape(output, rank)
+    if not torch.isfinite(A).all() or not torch.isfinite(B).all():
+        return None
+    Qb, Rb = torch.linalg.qr(B, mode="reduced")
+    Qa, Ra = torch.linalg.qr(A.T, mode="reduced")
+    core = Rb @ Ra.T
+    if not torch.isfinite(core).all():
+        return None
+    U, S, Vh = torch.linalg.svd(core, full_matrices=False)
+    energy = S.double().square()
+    total = float(energy.sum())
+    need = int((energy.cumsum(0) < keep * total).sum()) + 1 if total else 1
+    k = min(S.numel(), max(max(a.shape[0] for a in As), need))
+    if k >= rank:
+        return None
+    root = S[:k].sqrt()
+    a = ((root[:, None] * Vh[:k]) @ Qa.T).reshape(k, *a_tail)
+    b = (Qb @ (U[:, :k] * root)).reshape(output, k, *b_tail)
+    retained = float(energy[:k].sum()) / total if total else 1.0
+    return a, b, retained
+
+
 class FamilyLoRA:
     """A DiT's adapter set. `wrapped` maps the module name (relative to the DiT) -> LoRALinear."""
 
@@ -356,6 +394,12 @@ class FamilyLoRA:
 
     def parameters(self):
         return [p for m in self.trainable_modules() for p in m.parameters()]
+
+    def named_parameters(self):
+        for full, w in self.wrapped.items():
+            if TRAINABLE in w.adapters:
+                for name, p in w.adapters[TRAINABLE].named_parameters():
+                    yield f"{full}.{name}", p
 
     # ---- reading LoRA files in any common layout ------------------------------------------------
     def _module_for(self, stem):
@@ -611,11 +655,14 @@ class FamilyLoRA:
 
     # ---- bake: what is live now, as one standard LoRA in the family format ------------------------
     @torch.no_grad()
-    def bake(self, names, dtype=torch.bfloat16):
+    def bake(self, names, dtype=torch.bfloat16, *, compact_groups=(), compact_report=None):
         """One LoRA state dict equal to the named adapters as currently set (strengths, block settings, on/off),
         in the family's key format. Several adapters on a module are rank-concatenated with their scales folded
-        into the up weights, so alpha = total rank (scale 1). Returns (state_dict, {module: rank})."""
+        into the up weights, so alpha = total rank (scale 1). With opt-in compact groups,
+        reduce each eligible mix separately, then concatenate primary and donor as before.
+        Returns (state_dict, {module: rank})."""
         sd, ranks = {}, {}
+        group_of = {name: i for i, group in enumerate(compact_groups) for name in group}
         for full, w in self.wrapped.items():
             live = [(n, w.scales[n]) for n in names if n in w.adapters and w.scales.get(n, 0.0)]
             if not live:
@@ -630,6 +677,8 @@ class FamilyLoRA:
                 ranks[full] = 0
                 continue
             As, Bs = [], []
+            # Keep LyCORIS and mixed native/LyCORIS modules on the existing path.
+            compact = bool(group_of) and not any(isinstance(w.adapters[n], (LoKR, LoHa)) for n, _ in live)
             for n, sc in live:
                 ad = w.adapters[n]
                 if isinstance(ad, (LoKR, LoHa)):   # Kronecker / Hadamard delta: SVD to a rank <= 64 LoRA
@@ -642,6 +691,28 @@ class FamilyLoRA:
                 a, b = ad
                 As.append(a.weight.float())
                 Bs.append(b.weight.float() * sc)
+            if compact:
+                members = {}
+                for j, (name, _) in enumerate(live):
+                    if name in group_of:
+                        members.setdefault(group_of[name], []).append(j)
+                replacement, removed = {}, set()
+                for ids in members.values():
+                    result = _compact_mix([As[j] for j in ids], [Bs[j] for j in ids])
+                    if result is None:
+                        continue
+                    a, b, retained = result
+                    replacement[ids[0]] = (a, b)
+                    removed.update(ids[1:])
+                    if compact_report is not None:
+                        compact_report["groups"] = compact_report.get("groups", 0) + 1
+                        compact_report["from_max"] = max(compact_report.get("from_max", 0),
+                                                         sum(As[j].shape[0] for j in ids))
+                        compact_report["to_max"] = max(compact_report.get("to_max", 0), a.shape[0])
+                        compact_report["min_energy"] = min(compact_report.get("min_energy", 1.0), retained)
+                if replacement:
+                    pairs = [replacement.get(j, (a, b)) for j, (a, b) in enumerate(zip(As, Bs)) if j not in removed]
+                    As, Bs = [a.cpu() for a, _ in pairs], [b.cpu() for _, b in pairs]
             A, B = torch.cat(As, 0), torch.cat(Bs, 1)
             ka, kb, kal = self._keys(full)
             sd[ka] = A.to("cpu", dtype).contiguous()
@@ -669,19 +740,37 @@ class FamilyLoRA:
         return sd
 
     def save(self, path, metadata=None, dtype=torch.bfloat16):
-        from safetensors.torch import save_file
+        from fizgig.training.numerical_safety import save_finite_safetensors
         sd = self.state_dict(dtype)
         if self.desc.lora.save_fused:
             sd = self.driver.export_lora_state_dict(sd)
-        save_file(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})
+        save_finite_safetensors(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})
+
+    def save_training_state(self, path):
+        """Keep exact native factor coordinates, not the fused inference representation."""
+        from fizgig.training.numerical_safety import save_finite_safetensors
+        save_finite_safetensors(self.state_dict(torch.float32), path)
 
     @torch.no_grad()
-    def load_trainable(self, path):
+    def load_trainable(self, path, *, strict=False, native_split=False):
         """Restore the trainable adapter from a file saved by save(). Returns modules matched."""
         from safetensors.torch import load_file
         sd = load_file(path)
-        if self.desc.lora.save_fused:                # saved in the checkpoint's layout: back onto the split Linears
+        from fizgig.training.numerical_safety import require_finite_tensors
+        require_finite_tensors(sd.items(), "loaded adapter")
+        if self.desc.lora.save_fused and not native_split:  # inference checkpoint layout
             sd = self.driver.convert_lora_state_dict(sd)
+        if strict:
+            expected = self.state_dict(torch.float32)
+            if set(sd) != set(expected):
+                raise RuntimeError("[resume] adapter payload keys do not match all trainable targets")
+            for k, want in expected.items():
+                got = sd[k]
+                if got.shape != want.shape or got.dtype != want.dtype:
+                    raise RuntimeError(f"[resume] adapter payload shape/dtype mismatch: {k}")
+                if want.ndim == 0 and not torch.equal(got, want):
+                    raise RuntimeError(f"[resume] adapter alpha mismatch: {k}")
+            del expected
         n = 0
         for full, w in self.wrapped.items():
             if TRAINABLE not in w.adapters:

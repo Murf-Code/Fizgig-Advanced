@@ -215,7 +215,7 @@ class VimooDriver(FamilyDriver):
         p = next(vae.parameters())
         try:
             vae.to(p.device if p.device.type != "cpu" or not torch.cuda.is_available() else torch.device("cuda"))
-            px = V.decode(vae, z)[0].cpu()                                  # 3, F, H, W in -1..1
+            px = V.decode(vae, z, output_device="cpu")[0]                                  # 3, F, H, W in -1..1
         finally:
             if not self.keep_vae_resident:
                 vae.to("cpu")
@@ -521,45 +521,44 @@ class VimooDriver(FamilyDriver):
         return {"latent": x.float()}
 
     # ---- memory plan: a clip counts as its token load ---------------------------------------------------------
-    def _heaviest_item(self, group):
-        """(effective MP, latent frames) of the dataset's heaviest cached item: a still's area, a clip's area x its
-        latent frames (one sequence of tokens either way). Header-only: the cache keys carry the shapes."""
-        from safetensors import safe_open
-        suffix = f"_{self.description.arch_id}.safetensors"
-        best, best_t = 0.0, 1
+    def _heaviest_item(self, group, *, clips_only=False):
+        """Header-only load of the biggest selected cache, not unrelated files in the cache folder."""
+        from safetensors import SafetensorError, safe_open
+
+        best, best_t, seen = 0.0, 1, set()
         for ds in getattr(group, "datasets", []):
-            d = getattr(ds, "cache_directory", None)
-            if not d or not os.path.isdir(d):
-                continue
-            for name in os.listdir(d):
-                if not name.endswith(suffix):
-                    continue
-                try:
-                    with safe_open(os.path.join(d, name), framework="pt") as f:
-                        for k in f.keys():
-                            if k.startswith("latent_") and not k.startswith("latent_control_"):
-                                dims = [int(x) for x in k[len("latent_"):].split("x")]
-                                t = dims[0] if len(dims) == 3 else 1
-                                mp = t * dims[-2] * 16 * dims[-1] * 16 / 1e6
-                                if mp > best:
-                                    best, best_t = mp, t
-                except Exception:
-                    continue
+            manager = getattr(ds, "batch_manager", None)
+            buckets = getattr(manager, "buckets", {})
+            pools = getattr(manager, "live_pools", {})
+            for items in (*buckets.values(), *pools.values()):
+                for item in items:
+                    path = getattr(item, "latent_cache_path", None)
+                    if not path or path in seen:
+                        continue
+                    seen.add(path)
+                    try:
+                        with safe_open(path, framework="pt") as f:
+                            for key in f.keys():
+                                if not key.startswith("latent_") or key.startswith("latent_control_"):
+                                    continue
+                                shape = f.get_slice(key).get_shape()
+                                if len(shape) not in (3, 4):
+                                    continue
+                                t = shape[-3] if len(shape) == 4 else 1
+                                if not clips_only or t > 1:
+                                    mp = t * shape[-2] * shape[-1] * 16**2 / 1e6
+                                    if mp > best:
+                                        best, best_t = mp, t
+                    except (OSError, ValueError, RuntimeError, SafetensorError):
+                        logger.debug("could not read Vimoo cache geometry: %s", path, exc_info=True)
         return best, best_t
 
-    def plan_run(self, precision, blocks_to_swap, *, group, run):
-        """The shared Auto plan (description train_memory), asked at the heaviest item's token load: a 49-frame clip at
-        0.4 MP is 13 latent frames x 0.4 = 5.2 MP of tokens, which is what its activations scale with."""
-        from fizgig.families import quant
-        mp = 0.25
-        try:
-            mp = max(k[-2] * k[-1] / 1e6 for ds in group.datasets for k in ds.batch_manager.bucket_resos)
-        except Exception:
-            pass
-        eff, t = self._heaviest_item(group)
-        if t > 1:
-            logger.info(f"[vram] the heaviest item is a {t}-latent-frame clip: planning at its {eff:.2f} MP of tokens")
-        return quant.plan(self.description, self, precision, blocks_to_swap, megapixels=max(mp, eff), pictures=1)
+    def shared_plan_megapixels(self, group, spatial_mp):
+        """One clip is one sequence: use the largest cached spatial area × latent-frame count."""
+        effective, frames = self._heaviest_item(group)
+        if frames > 1 and effective >= spatial_mp:
+            logger.info(f"[vram] heaviest item: {frames} latent frames, {effective:.2f} MP of tokens")
+        return max(spatial_mp, effective)
 
     # ---- full fine-tune ---------------------------------------------------------------------------------------------
     def ft_spec(self, dit):
@@ -577,7 +576,7 @@ class VimooDriver(FamilyDriver):
                       overhead_gb=6.0, calib_mp=0.25)
 
     def ft_load_mp(self, group):
-        """A clip plans at its token load (latent frames x megapixels), as plan_run does."""
+        """A clip plans at its token load (latent frames x megapixels), as the shared training plan does."""
         mp = super().ft_load_mp(group) or 0.25
         eff, _t = self._heaviest_item(group)
         return max(mp, eff)

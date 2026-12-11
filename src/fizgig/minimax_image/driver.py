@@ -324,8 +324,8 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         h = cond["hidden_states"]
         return (h[None] if h.dim() == 2 else h).to(device, DTYPE)
 
-    def _forward(self, dit, x, s, cond, refs=None, seed=0):
-        kw = {}
+    def _forward(self, dit, x, s, cond, refs=None, seed=0, keep=None):
+        kw = {"token_keep": keep} if keep is not None else {}
         if refs:
             kw["ref_latents"] = [_lat5(r).to(x.device, torch.float32) for r in refs]
             kw["seed"] = int(seed)
@@ -336,7 +336,12 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         return dit(x.to(DTYPE), t, self._txt(cond, x.device), **kw).float()
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept, select_tokens
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or refs or diff_ref is not None or diff_weight):
+            raise ValueError("MiniMax H3 Image background thinning requires one unpaired training image.")
         import torch.nn.functional as F
         if loss_mask is not None and prior is not None and float(loss_mask.min()) >= 1.0:
             prior = None                  # an all-white mask leaves nothing outside it to preserve
@@ -345,6 +350,28 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         xt = (1.0 - s) * x0 + s * noise
         target = x0 - noise
         mw = None if loss_mask is None else loss_mask.float().to(x0.device)[..., :x0.shape[-2], :x0.shape[-1]]   # (1, 1, h, w)
+        if thin and mw is not None:
+            if x0.shape[2] != 1:
+                raise ValueError("MiniMax H3 Image background thinning requires a still.")
+            from fizgig.minimax.model import patchify_video
+            selection = mw if thinning_mask is None else thinning_mask[..., :x0.shape[-2], :x0.shape[-1]]
+            keep, total = select_tokens(selection.to(x0.device), 2, int(cond["hidden_states"].shape[-2]), generator, frac)
+            steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+            if steps in (1, 10) or steps % 100 == 0:
+                logger.info("[masks] H3 Image background kept %.0f%%: %d/%d image tokens",
+                    frac * 100, total if keep is None else keep.numel(), total)
+            if keep is not None:
+                c = target.shape[1]
+                rows = patchify_video(target, (1, 2, 2)).index_select(0, keep)
+                weights = patchify_video(mw[:, :, None], (1, 2, 2)).index_select(0, keep).reshape(1, -1)
+                def run():
+                    return self._forward(dit, xt, s, cond, keep=keep)
+                base = prior_base(prior, loss_mask, run)
+                pred = run()
+                loss = weighted_loss((pred - rows).square().reshape(-1, c, 4).mean(1).reshape(1, -1), weights)
+                if base is not None:
+                    loss = with_prior(loss, prior, base, (pred - base).square().reshape(-1, c, 4).mean(1).reshape(1, -1), weights)
+                return loss, {"t": s}
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, xt, s, cond, refs, seed))
         pred = self._forward(dit, xt, s, cond, refs, seed)
         wt = None
@@ -370,9 +397,14 @@ class MiniMaxH3ImageDriver(FamilyDriver):
             return None
         return {"items": conds}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Each picture's level and noise drawn as training_loss draws them, picture by picture, then one
         forward_packed (each picture through its own head); the loss is the pictures' mean."""
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         items, parts = [], []
         for i, c in enumerate(cond["items"]):
             x0, noise, s = self._noised(latents[i:i + 1], generator, min_t, max_t)

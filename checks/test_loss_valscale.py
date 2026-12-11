@@ -65,7 +65,10 @@ HARNESS = r"""
 const {JSDOM} = require("jsdom"); const fs = require("fs");
 const dom = new JSDOM("<body><div id='host'></div></body>", {url: "http://localhost/"});
 global.window = dom.window; global.document = dom.window.document; global.localStorage = dom.window.localStorage;
-global.requestAnimationFrame = (f) => f(); global.ResizeObserver = class { observe() {} };
+// Frame callbacks run after the graph has been mounted, as in a browser.
+let frames = [];
+global.requestAnimationFrame = (f) => { frames.push(f); return frames.length; };
+global.ResizeObserver = class { observe() {} disconnect() {} };
 const src = fs.readFileSync(process.env.APP, "utf8");
 const head = src.slice(src.indexOf("const $ = "), src.indexOf("const S = {"));
 const lg = src.slice(src.indexOf("// ---- the loss graph: a run"), src.indexOf("// the run card's graph"));
@@ -74,6 +77,7 @@ const data = JSON.parse(process.env.DATA), out = {};
 for (const [name, st] of Object.entries(JSON.parse(process.env.VIEWS))) {
   localStorage.setItem("fizgig_lossgraph", JSON.stringify(st));
   const host = document.getElementById("host"); host.replaceChildren(lossGraph(data));
+  const pending = frames; frames = []; pending.forEach(f => f(0));
   const svg = host.querySelector("svg");
   const cy = (cls) => [...svg.querySelectorAll("circle." + cls)].map((c) => Number(c.getAttribute("cy")));
   const txt = (sel) => [...svg.querySelectorAll(sel)].map((t) => t.textContent);

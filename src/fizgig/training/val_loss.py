@@ -138,18 +138,20 @@ class FixedValidation:
         self.seg = 0                 # the validation line's section: +1 when a resume changes what's checked
         self.snapshot_path = None    # where the kept batches are saved once all are kept (the trainer sets it)
         self._saved = False
+        self.snapshot_owner = None
+        self.snapshot_identity = None
 
     def offer(self, batch):
         """Keep a copy of this training batch when it is one of the picked images and not kept yet."""
+        original = None
         for i, k in enumerate(str(x) for x in (batch.get("item_keys") or [])):
             if k in self.wanted and k not in self.batches:
-                # always the image's own caption, as written: never a shuffled, tag-dropped or empty variant; at
-                # Batch size above 1, that picture alone (its batch's captions may differ in length)
-                from fizgig.dataset.image_dataset import original_text_batch
-                self.batches[k] = {n: _cpu(v) for n, v in one_picture(original_text_batch(batch), i).items()}
-                if self.ready:
-                    self.save()
-                return
+                if original is None:
+                    from fizgig.dataset.image_dataset import original_text_batch
+                    original = original_text_batch(batch)
+                self.batches[k] = {n: _cpu(v) for n, v in one_picture(original, i).items()}
+        if self.ready:
+            self.save()
 
     def prefill(self, datasets, held=None):
         """Keep the picked images' batches straight from the cache, before training (the step-0 baseline): each its
@@ -177,13 +179,19 @@ class FixedValidation:
         """The snapshot to snapshot_path, once (never fatal)."""
         if self._saved or not self.snapshot_path or not self.ready:
             return
-        self._saved = True
+        tmp = self.snapshot_path + ".tmp"
         try:
-            tmp = self.snapshot_path + ".tmp"
-            torch.save({"version": 1, **self._setup(), "seg": self.seg, "batches": self.batches}, tmp)
+            torch.save({"version": 1, **self._setup(), "seg": self.seg, "batches": self.batches,
+                        "owner": self.snapshot_owner, "identity": self.snapshot_identity}, tmp)
             os.replace(tmp, self.snapshot_path)
+            self._saved = True
         except Exception:
             logger.debug("[validation] could not save the validation snapshot", exc_info=True)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
     def restore(self, path):
         """A resumed run: its snapshot back -> "kept" (same settings: the same images, captions and noise as before),
@@ -196,11 +204,13 @@ class FixedValidation:
                 return "none"
         except Exception:
             return "none"
+        if self.snapshot_owner is not None and snap.get("owner") != self.snapshot_owner:
+            return "none"
         prev_seg = int(snap.get("seg") or 0)
         cur = self._setup()
         # a snapshot from before the groups had none: the one group of every picture
         was_groups = snap.get("groups") or [snap.get("wanted")]
-        if any(snap.get(k) != cur[k] for k in ("wanted", "ts", "seed")) or was_groups != cur["groups"] or \
+        if (self.snapshot_owner is not None and snap.get("identity") != self.snapshot_identity) or any(snap.get(k) != cur[k] for k in ("wanted", "ts", "seed")) or was_groups != cur["groups"] or \
                 not isinstance(snap.get("batches"), dict) or set(snap["batches"]) != set(self.wanted):
             self.seg = prev_seg + 1
             return "changed"
@@ -249,13 +259,14 @@ class FixedValidation:
                         per_img.setdefault(k, []).append(float(loss))
                     del latents, cond, refs
         finally:
-            for m, was in modes:
-                m.train(was)
-            if streaming:                     # back to the training layout (every block where training expects it)
-                driver.block_swap_mode(dit, inference=False)
-            torch.set_rng_state(cpu_rng)
+            from fizgig.training.epoch_safety import restore_all
+            actions = [("validation model mode", lambda m=m, was=was: m.train(was)) for m, was in modes]
+            if streaming:
+                actions.append(("validation block swap mode", lambda: driver.block_swap_mode(dit, inference=False)))
+            actions.append(("validation CPU RNG", lambda: torch.set_rng_state(cpu_rng)))
             if cuda_rng is not None:
-                torch.cuda.set_rng_state_all(cuda_rng)
+                actions.append(("validation CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            restore_all(actions)
         means = [sum(v) / len(v) for v in per_t if v]
         if not means:
             return None
@@ -275,8 +286,12 @@ def run_or_skip(validator, driver, dit, device, net=None, swapped=False):
     """validator.run, never fatal to the run: -> (result, failed). On an error, one short line on the console, the
     details in the log at debug level, and failed=True (the trainer then turns the check off for the run); run's
     own clean-up has put the model back in its training layout by then."""
+    from fizgig.training.numerical_safety import NumericalError
+    logger.info("[validation] check started")
     try:
         return validator.run(driver, dit, device, net, swapped=swapped), False
+    except NumericalError:
+        raise
     except Exception:
         from fizgig.training.console_notes import say
         say(logger, FAILED_NOTE, logging.WARNING)
@@ -284,3 +299,5 @@ def run_or_skip(validator, driver, dit, device, net=None, swapped=False):
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         return None, True
+    finally:
+        logger.info("[validation] check finished")

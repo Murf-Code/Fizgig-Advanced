@@ -22,6 +22,14 @@ logger = logging.getLogger(__name__)
 PRECISIONS = ("bf16", "int8", "nf4", "hqq")       # hqq: a family whose driver loads it (H3)
 
 
+class BasePrecisionCompatibilityError(ValueError):
+    """The selected base and precision/placement cannot be used together."""
+
+    def __init__(self, detail, public_reason):
+        super().__init__(detail)
+        self.public_reason = public_reason
+
+
 def _targets(dit, driver):
     names = set(driver.quant_target_names(dit))
     return [(n, m) for n, m in dit.named_modules() if n in names and isinstance(m, torch.nn.Linear)]
@@ -154,7 +162,7 @@ def move(dit, device):
         move_nf4_to_device(dit, device)
 
 
-def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False):
+def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports_backward=True, send_only=False, *, native_load_mode=None):
     """The family's DiT at `precision`, optionally block-swapped. NF4 cannot swap (its weights are not .weight), so
     swap is dropped for it; a family whose driver has no block swap ignores the request. Returns (dit, swapped).
     send_only: a LoRA run on a frozen, fully checkpointed base - a driver with send_only_block_swap streams its
@@ -178,7 +186,15 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
         dit = driver.load_dit(path, device)
         return dit, 0
     dit = None
-    if precision != "bf16" and hasattr(driver, "stream_dit") and _ram_short(driver, path):
+    if native_load_mode not in (None, "stream", "full"):
+        raise ValueError("Unknown planned native load mode")
+    if native_load_mode == "stream":
+        if precision != "int8" or not hasattr(driver, "stream_dit"):
+            raise RuntimeError("Memory preflight: planned streaming loader is unavailable")
+        dit = _stream_load(driver, path, device, precision, swap)
+        if dit is None:
+            raise RuntimeError("Memory preflight: planned streaming loader cannot read this file; refusing unbudgeted full RAW load")
+    elif native_load_mode is None and precision != "bf16" and hasattr(driver, "stream_dit") and _ram_short(driver, path):
         dit = _stream_load(driver, path, device, precision, swap)
     if dit is None:
         dit = driver.load_dit(path, "cpu" if (swap or precision != "bf16") else device)
@@ -194,7 +210,8 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
                 logger.info(f"[block swap] {swap} blocks stream between CPU and GPU (classic: send-only declined)")
         else:
             driver.enable_block_swap(dit, swap, device, supports_backward)
-            logger.info(f"[block swap] {swap} blocks stream between CPU and GPU")
+            if not getattr(driver, "synchronous_frozen_swap", False):
+                logger.info(f"[block swap] {swap} blocks stream between CPU and GPU")
     elif precision != "bf16":
         move(dit, device)
     return dit, swap
@@ -283,7 +300,16 @@ def adapter_extra_gb(driver, run: dict) -> float:
     n = sum(params(o, i) for o, i in shapes)
     base = sum(_FIGURE_RANK * (i + o) for o, i in shapes)
     ema = adapter_ema(run)
-    state = _STATE_BYTES.get(str(run.get("optimizer_type") or "adamw8bit").lower(), 8)
+    opt = str(run.get("optimizer_type") or "adamw8bit").lower()
+    if not lokr and opt in ("adamw_me", "lion_me", "ademamix_me"):
+        from fizgig.families.vram_plan import adapter_gb, step_gb
+        rank = int(run.get("network_dim") or 16)
+        args = run.get("optimizer_args") or ""
+        resident = adapter_gb(shapes, rank, opt, optimizer_args=args)
+        workspace = step_gb(shapes, rank, opt, optimizer_args=args)
+        return max(0., ((resident + workspace) * 2**30 + (4*n if ema else 0)
+                        - base * _adapter_bytes(_FIGURE_STATE, _FIGURE_EMA)) / 1e9)
+    state = _STATE_BYTES.get("adamw8bit" if opt == "adamw8bit_me" else opt, 8)
     return max(0.0, (n * _adapter_bytes(state, ema) - base * _adapter_bytes(_FIGURE_STATE, _FIGURE_EMA)) / 1e9)
 
 
@@ -297,7 +323,7 @@ def small_card_figures(desc) -> bool:
 
 
 def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin_gb=1.5, megapixels=1.0, pictures=1,
-         extra_gb=0.0, adapter_gb=0.0, dit_path=None):
+         extra_gb=0.0, adapter_gb=0.0, dit_path=None, retire_krea_nf4=False):
     """Resolve 'auto' precision and/or block swap (-1) from free VRAM and the description's measured training
     memory (desc.train_memory: {precision: (peak GB at no swap, GB saved per swapped block)}).
 
@@ -326,9 +352,23 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
     order = (getattr(desc, "auto_precisions_small", ()) if small else ()) or getattr(desc, "auto_precisions", ())
     if precision == "auto" and order:
         offered = [p for p in order if p in desc.precisions]
+    if precision == "auto" and retire_krea_nf4 and getattr(desc, "key", "") == "krea2":
+        offered = [p for p in offered if p != "nf4"]
     if precision == "auto" and dit_path:
-        offered = [p for p in offered if not driver.precision_problem(p, dit_path)] or offered
+        # Do not resurrect an incompatible precision just to draw a VRAM plan.
+        # The same resolver is used by the trainer and preview estimator.
+        rejected = {p: driver.precision_problem(p, dit_path) for p in offered}
+        offered = [p for p in offered if not rejected[p]]
+        if not offered:
+            raise BasePrecisionCompatibilityError(
+                "No compatible base precision for Auto: " + "; ".join(f"{p}: {why}" for p, why in rejected.items()),
+                "No compatible base precision for Auto with this model file. Choose a supported Base precision "
+                "or select a compatible training model in Preferences.")
     cap = driver.max_blocks_to_swap()
+    # Preserve the existing Auto placement until the new swap path has
+    # measured GPU peak/throughput qualification. Manual counts are available.
+    if blocks_to_swap < 0 and not getattr(desc, "swap_auto_qualified", True):
+        cap = 0
     budget = free_gb - margin_gb
 
     streams = getattr(desc, "streams_blocks", None) or (lambda p: p != "nf4")
@@ -340,6 +380,30 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         if need <= budget or per_block <= 0 or cap <= 0:
             return 0
         return min(cap, math.ceil((need - budget) / per_block))
+
+    # A manually pinned swap count must be the count used to compare candidates.
+    # The legacy automatic-swap policy below is unchanged. In particular, do
+    # not choose BF16 because it would fit with *more* swaps, then return INT8's
+    # or BF16's estimate with the user's smaller count.
+    if precision == "auto" and blocks_to_swap >= 0:
+        n = blocks_to_swap
+        if n > cap:
+            raise ValueError(f"Blocks Swap {n} exceeds the supported maximum {cap}")
+        legal = [p for p in offered if (not n or streams(p))
+                 and (not dit_path or not driver.precision_problem(p, dit_path))]
+        if not legal:
+            raise BasePrecisionCompatibilityError(
+                f"No compatible base precision with Blocks Swap {n}",
+                f"No compatible base precision with Blocks Swap {n}. Change Blocks Swap or choose a compatible Base precision.")
+        measured = [(p, mem[p][0] - n * mem[p][1]) for p in legal if p in mem]
+        for p, need in measured:
+            if need <= budget:
+                return p, n, f"{p} with your Blocks Swap {n} fits {free_gb:.1f} GB free"
+        if measured:
+            p, need = min(measured, key=lambda item: item[1])
+            return p, n, (f"nothing fits {free_gb:.1f} GB comfortably with your Blocks Swap {n}: "
+                          f"{p} needs ~{need + margin_gb:.1f} GB including margin")
+        return legal[0], n, "no memory figures for compatible precision at your Blocks Swap; fit unknown"
 
     if precision == "auto":
         if not mem:
@@ -361,7 +425,7 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
                 n = swapped_fit(p)
                 if n is not None and n <= max(1, round(cap * MODEST_SWAP_SHARE)):
                     return p, keep(n), f"{p} + {n} swapped blocks fit {free_gb:.1f} GB (a few, so not nf4)"
-        if "nf4" in offered and "nf4" in mem and mem["nf4"][0] <= free_gb - TIGHT_MARGIN_GB:
+        if getattr(desc, "key", "") != "krea2" and "nf4" in offered and "nf4" in mem and mem["nf4"][0] <= free_gb - TIGHT_MARGIN_GB:
             return "nf4", keep(0), (f"nf4 fits {free_gb:.1f} GB free, closely "
                                     "(block swap would be far slower)")
         if swappable:
@@ -394,6 +458,12 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         raise ValueError(f"{desc.display_name} offers {offered}, not {precision!r}")
     if blocks_to_swap < 0:
         n = swap_for(precision)
+        if precision not in mem:
+            return precision, n, "No calibrated memory figure; fit unknown"
+        need = mem[precision][0] - n * mem[precision][1]
+        if need > budget:
+            return precision, n, (f"No swap count fits {free_gb:.1f} GB free: "
+                                  f"{n} blocks needs ~{need + margin_gb:.1f} GB including margin")
         return precision, n, (f"{n} swapped blocks to fit {free_gb:.1f} GB" if n else f"fits {free_gb:.1f} GB")
     return precision, blocks_to_swap, "as set"
 
@@ -552,3 +622,30 @@ def free_vram_gb():
     if sim:
         return max(0.0, float(sim) - _SIM_OTHERS_GB - torch.cuda.memory_reserved() / 1024 ** 3)
     return torch.cuda.mem_get_info()[0] / 1024 ** 3
+
+
+# Upstream Fizgig 2a76577 / bcd6333: full pinning is opt-in, not just a free-RAM heuristic.
+def pin_swap_requested():
+    env = os.environ.get("FIZGIG_PIN_SWAP")
+    if env in ("0", "1"):
+        return env == "1"
+    try:
+        import json
+        from fizgig.user_data import PREFS_FILE
+        with open(PREFS_FILE, encoding="utf-8") as f:
+            return str(json.load(f).get("pin_block_swap", "0")).lower() in ("1", "true")
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def pin_swap_ok(pinned_gb, available_gb=None):
+    """Classic block swap's opt-in guard: leave at least 4 GB of spare RAM."""
+    if not pin_swap_requested():
+        return False
+    if available_gb is None:
+        try:
+            import psutil
+            available_gb = psutil.virtual_memory().available / 1e9
+        except (ImportError, OSError, RuntimeError):
+            return False
+    return pinned_gb > 0 and available_gb >= pinned_gb + 4

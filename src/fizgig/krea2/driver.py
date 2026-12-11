@@ -11,6 +11,7 @@ trains Krea 2 the way src/fizgig/krea2/trainer.py does:
 * LoRA: every Linear in the DiT (264: the 28 blocks, the text-fusion stack, the input / timestep / output layers);
   quantisation (INT8 / NF4) covers the blocks' Linears only, as the original's fp8 / int8 / NF4 paths
 """
+import logging
 import re
 
 import numpy as np
@@ -39,6 +40,13 @@ class Krea2Driver(FamilyDriver):
     # driver run starts from the same INT8 weights as a Krea 2 run.
     int8_fp32_scales = False
 
+    def set_options(self, options):
+        from fizgig.families.thinning import parse_background_kept
+
+        super().set_options(options)
+        self._background_kept = parse_background_kept(options.get("background_kept"))
+        self._background_steps = 0
+
     def ft_spec(self, dit):
         # the original's component windows (balanced: attention ~30% of a block, the MLP split in its three
         # matrices), text fusion trained throughout, and its measured NF4-trunk planner calibration
@@ -51,16 +59,37 @@ class Krea2Driver(FamilyDriver):
     def compile_targets(self, dit):
         return dit.blocks
 
-    def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0):
-        """The shared compile, then the attention stops trimming to each sequence's own length (it would recompile
-        every block for every new length; krea2/attention.py COMPILED_BLOCKS)."""
-        super().compile_blocks(dit, boundary=boundary, blocks_to_swap=blocks_to_swap)
-        import torch
+    compile_send_only_swap = True
+
+    def compile_blocks(self, dit, boundary="inside", blocks_to_swap=0, *, stream_swap=False, replay_precision=None):
+        """Compile the requested block path; the scheduler and transfers remain eager."""
+        if self.global_replay:
+            if replay_precision not in ("int8", "bf16") or getattr(dit, "_refined_int4", False):
+                return False
+            from fizgig.krea2.offloading import LoRAStreamOffloader
+            swapped = max(int(getattr(dit, "blocks_to_swap", 0) or 0), blocks_to_swap)
+            if swapped:
+                offloader = getattr(dit, "offloader", None)
+                if not (isinstance(offloader, LoRAStreamOffloader) and offloader.supports_backward
+                        and not offloader.forward_only):
+                    logging.getLogger(__name__).warning(
+                        "[compile] Global Replay compilation requires actual H2D-only swap; running eager.")
+                    return False
+            from fizgig.families.compile import compile_replay_blocks
+            return compile_replay_blocks(dit, self.compile_targets(dit), swapped, self.description.compile_fullgraph)
+        if replay_precision is not None:
+            return False
+        if stream_swap and blocks_to_swap > 0:
+            from fizgig.krea2.offloading import LoRAStreamOffloader
+            offloader = getattr(dit, "offloader", None)
+            stream_swap = (isinstance(offloader, LoRAStreamOffloader) and offloader.supports_backward
+                           and not offloader.forward_only and not self.global_replay
+                           and not getattr(dit, "_refined_int4", False))
+        compiled = super().compile_blocks(dit, boundary=boundary, blocks_to_swap=blocks_to_swap,
+                                          stream_swap=stream_swap)
         from fizgig.krea2 import attention as _attn
-        if any(isinstance(b, torch._dynamo.eval_frame.OptimizedModule)
-               or isinstance(getattr(b, "block", None), torch._dynamo.eval_frame.OptimizedModule)
-               for b in self.compile_targets(dit)):
-            _attn.COMPILED_BLOCKS = True
+        _attn.COMPILED_BLOCKS = compiled
+        return compiled
 
     def compile_plan(self, mode, total_steps, precision, blocks_to_swap, mp=0.25):
         """Krea 2's own measured rule (utils/capabilities: should_compile / compile_boundary) - its compiled-memory
@@ -200,12 +229,18 @@ class Krea2Driver(FamilyDriver):
             h, m = h[None], m[None]
         return gather_valid_text(h.to(device=device, dtype=DTYPE), m.to(device).bool())
 
-    def _forward(self, dit, noised, t, cond):
+    def _forward(self, dit, noised, t, cond, *, keep=None, gathered=None):
         """The DiT's velocity for a noised latent (B, 16, h, w) at t (B,), image tokens only."""
         from fizgig.krea2.sampling import prepare
+        from fizgig.families.thinning import gather_tokens
         device = noised.device
-        txt, txtmask = self._text(cond, device)
+        txt, txtmask = self._text(cond, device) if gathered is None else gathered
         img, pos, mask = prepare(noised, txt.shape[1], dit.config.patch, txtmask)
+        if keep is not None:
+            n = img.shape[1]
+            img = gather_tokens(img, keep)
+            pos = torch.cat((gather_tokens(pos[:, :n], keep), pos[:, n:]), dim=1)
+            mask = torch.cat((gather_tokens(mask[:, :n], keep), mask[:, n:]), dim=1)
         with torch.autocast(device_type=device.type, dtype=DTYPE):
             return dit(img=img, context=txt, t=t.to(DTYPE), pos=pos, mask=mask)
 
@@ -232,7 +267,8 @@ class Krea2Driver(FamilyDriver):
         """The generic trainer must call backward_training_loss after applying its per-image scale."""
         return self.global_replay
 
-    def configure_selective_global_replay(self, dit, net, *, warmup_updates=8, reactivate_every=8, score_decay=0.5):
+    def configure_selective_global_replay(self, dit, net, *, warmup_updates=8, reactivate_every=8, score_decay=0.5,
+                                         effective_score=False):
         """Track the direction of each block's actual optimizer update and selectively compute adapter gradients.
 
         All blocks participate in the initial probe window. At each later probe update, all blocks are briefly
@@ -249,6 +285,8 @@ class Krea2Driver(FamilyDriver):
             raise RuntimeError("Selective replay can only be configured for Selective global replay training.")
         n = len(dit.blocks)
         by_block = {i: [] for i in range(n)}
+        pair_specs = {i: [] for i in range(n)}
+        identities = {i: [] for i in range(n)}
         for full, wrapped in net.wrapped.items():
             if TRAINABLE not in wrapped.adapters:
                 continue
@@ -260,13 +298,23 @@ class Krea2Driver(FamilyDriver):
                 continue
             index = int(parts[1])
             if index in by_block:
-                by_block[index].extend(list(wrapped.adapters[TRAINABLE].parameters()))
+                ad = wrapped.adapters[TRAINABLE]
+                ps = list(ad.parameters())
+                if effective_score:
+                    if len(ps) != 2 or not isinstance(ad, torch.nn.Sequential) or len(ad) != 2 or ps[0] is not ad[0].weight or ps[1] is not ad[1].weight:
+                        raise RuntimeError("Effective Selective research requires ordered linear A/B pairs")
+                    pair_specs[index].append((len(by_block[index]), float(wrapped.scales[TRAINABLE])))
+                by_block[index].extend(ps)
+                identities[index].extend([[name, j, list(p.shape), str(p.dtype)] for j, p in enumerate(ps)])
         missing = [i for i, values in by_block.items() if not values]
         if missing:
             raise RuntimeError("Selective global replay could not find trainable LoRA parameters in transformer "
                                f"blocks: {missing}.")
 
         self._selective_params_by_block = by_block
+        self._selective_identity = [identities[i] for i in range(n)]
+        self._selective_effective_score = bool(effective_score)
+        self._selective_pair_specs = pair_specs
         self._selective_block_count = n
         self._selective_warmup_updates = max(1, int(warmup_updates))
         self._selective_reactivate_every = max(1, int(reactivate_every))
@@ -306,6 +354,8 @@ class Krea2Driver(FamilyDriver):
         (before the step), on CPU so the check does not increase VRAM use. Then re-anchor at the current weights."""
         if not self.selective_probe_due:
             return None
+        if getattr(self, "_selective_effective_score", False):
+            return self._effective_snapshot_before_step()
         cosines = {}
         for index in range(self._selective_block_count):
             block_params = self._selective_params_by_block[index]
@@ -326,6 +376,93 @@ class Krea2Driver(FamilyDriver):
                 cosines[index] = cosine
         return {"cosines": cosines}
 
+    def _effective_snapshot_before_step(self):
+        from fizgig.training.selective_effective_score import pair_terms, block_score
+        import time
+
+        start = time.perf_counter()
+        cosines, diagnostics = {}, {}
+        limit = getattr(self, "_vesper_shadow_limit", 24)
+        shadow = (getattr(self, "_effective_speed_shadow", False) or
+                  (getattr(self, "_vesper_shadow", False) and (limit is None or self._selective_optimizer_steps + 1 <= limit)))
+        fast = getattr(self, "_vesper_fast", False)
+        fast_metrics = {}
+        capture_path = None
+        if shadow and getattr(self, "_vesper_shadow", False) and not fast:
+            from fizgig.training.vesper_timing import capture_requested
+            capture_path = capture_requested(self._selective_optimizer_steps+1,shadow)
+        captured_pairs = {} if capture_path else None
+        if fast:
+            from fizgig.training.selective_effective_fast import pair_terms as fast_pair_terms
+        if shadow:
+            from fizgig.training.selective_effective_shadow import ProbeAudit
+            audit = ProbeAudit(self._selective_optimizer_steps + 1)
+        for index, params in self._selective_params_by_block.items():
+            now = self._selective_flat(params)
+            anchor = self._selective_anchor.get(index)
+            self._selective_anchor[index] = now
+            if anchor is None or anchor.shape != now.shape or not all(p.requires_grad and p.grad is not None for p in params):
+                diagnostics[index] = {"score": None, "observability": None, "reason": "missing_anchor_or_gradient"}
+                if shadow:
+                    audit.missing(index)
+                continue
+            grad = torch.cat([p.grad.detach().float().reshape(-1) for p in params]).cpu()
+            delta = now-anchor
+            denom = grad.norm()*delta.norm()
+            factor = float((-torch.dot(grad,delta)/denom).clamp(-1.,1.)) if torch.isfinite(denom) and float(denom)>1e-20 else None
+            offsets = [0]
+            for p in params:
+                offsets.append(offsets[-1]+p.numel())
+            def part(flat,j):
+                return flat[offsets[j]:offsets[j+1]].view(params[j].shape)
+            terms = []
+            fast_terms = []
+            for j, scale in self._selective_pair_specs[index]:
+                args = (part(now,j),part(now,j+1),part(anchor,j),part(anchor,j+1),
+                        part(grad,j),part(grad,j+1),scale)
+                if captured_pairs is not None:
+                    captured_pairs.setdefault(index,[]).append(args)
+                if shadow:
+                    original, candidate = audit.pair(args)
+                    terms.append(original)
+                    fast_terms.append(candidate)
+                else:
+                    try:
+                        terms.append(fast_pair_terms(*args, metrics=fast_metrics) if fast else pair_terms(*args))
+                    except torch.linalg.LinAlgError:
+                        terms.append(None)
+            result = block_score(terms)
+            if result["observability"] is not None and result["observability"] <= 1e-12:
+                result.update(score=None, reason="unobservable_displacement")
+            result["factor_cosine"] = factor if factor is not None and np.isfinite(factor) else None
+            diagnostics[index] = result
+            if result["score"] is not None:
+                cosines[index] = result["score"]
+            if shadow:
+                audit.block(index, result, fast_terms)
+        snapshot = {"cosines": cosines, "effective_diagnostics": diagnostics,
+                    "effective_probe_seconds": time.perf_counter()-start}
+        if fast:
+            snapshot["effective_fast_fallbacks"] = fast_metrics.get("fallbacks", 0)
+        if shadow:
+            same_state = fast and getattr(self, "_vesper_same_state_gate", False)
+            result, self._effective_shadow_ema = audit.finish(
+                self._selective_scores, self._selective_scores if same_state else getattr(self, "_effective_shadow_ema", None),
+                self._selective_score_decay, snapshot["effective_probe_seconds"])
+            snapshot["speed_shadow"] = result
+            if same_state:
+                snapshot["same_state_fast_gate"] = True
+                snapshot["same_state_prior_ema"] = list(self._selective_scores)
+                snapshot["same_state_decay"] = self._selective_score_decay
+                snapshot["cosines"] = {i:b["candidate"]["score"] for i,b in result["blocks"].items()
+                                       if b["candidate"] is not None and b["candidate"]["score"] is not None}
+                snapshot["effective_fast_fallbacks"] = result["fallbacks"]
+            if capture_path:
+                from fizgig.training.vesper_timing import write_capture
+                write_capture(capture_path,self._selective_optimizer_steps+1,captured_pairs,
+                              self._selective_scores,self._selective_score_decay,result)
+        return snapshot
+
     def finish_selective_optimizer_step(self, snapshot):
         """Score a probe and choose active blocks for the next optimizer window. Returns a status for logging."""
         if not self.selective_global_replay:
@@ -333,6 +470,11 @@ class Krea2Driver(FamilyDriver):
         self._selective_optimizer_steps += 1
         step = self._selective_optimizer_steps
         if snapshot is not None:
+            if getattr(self, "_selective_effective_score", False):
+                # Unknown current evidence must not keep a stale negative EMA frozen.
+                for i in range(self._selective_block_count):
+                    if i not in snapshot.get("cosines", {}):
+                        self._selective_scores[i] = None
             for index, cosine in snapshot.get("cosines", {}).items():
                 old = self._selective_scores[index]
                 decay = self._selective_score_decay
@@ -359,37 +501,87 @@ class Krea2Driver(FamilyDriver):
                     "total": self._selective_block_count, "scores": list(self._selective_scores)}
         return None
 
-    def selective_state_dict(self):
+    def selective_state_dict(self, *, include_anchors=False):
         if not self.selective_global_replay or not hasattr(self, "_selective_optimizer_steps"):
             return None
-        return {"version": 1, "optimizer_steps": self._selective_optimizer_steps,
-                "warmup_updates": self._selective_warmup_updates,
-                "reactivate_every": self._selective_reactivate_every,
-                "score_decay": self._selective_score_decay,
-                "scores": list(self._selective_scores), "active_blocks": sorted(self._selective_active)}
+        state = {"version": 2, "effective_score": getattr(self, "_selective_effective_score", False),
+                 "optimizer_steps": self._selective_optimizer_steps,
+                 "warmup_updates": self._selective_warmup_updates,
+                 "reactivate_every": self._selective_reactivate_every,
+                 "score_decay": self._selective_score_decay,
+                 "scores": list(self._selective_scores), "active_blocks": sorted(self._selective_active),
+                 "identity": self._selective_identity, "probe_due": self.selective_probe_due}
+        if not include_anchors:
+            # Preserve metadata-only v1 consumers, including Vesper sidecars.
+            state["version"] = 1
+            state.pop("identity")
+            state.pop("probe_due")
+        if include_anchors:
+            state["anchors"] = {str(i): a.clone() for i, a in self._selective_anchor.items() if a is not None}
+        return state
 
     def load_selective_state_dict(self, state):
-        if not self.selective_global_replay or not isinstance(state, dict) or state.get("version") != 1:
+        import warnings
+        if not self.selective_global_replay or not isinstance(state, dict) or state.get("version") not in (1, 2):
             raise RuntimeError("The saved Selective global replay state is missing or unsupported.")
-        if (int(state.get("warmup_updates", -1)) != self._selective_warmup_updates
-                or int(state.get("reactivate_every", -1)) != self._selective_reactivate_every
-                or float(state.get("score_decay", -1)) != self._selective_score_decay):
+        if bool(state.get("effective_score", False)) != getattr(self, "_selective_effective_score", False):
+            raise RuntimeError("Selective score mode differs from saved run state.")
+        if (state.get("warmup_updates") != self._selective_warmup_updates
+                or state.get("reactivate_every") != self._selective_reactivate_every
+                or state.get("score_decay") != self._selective_score_decay):
             raise RuntimeError("Selective global replay settings differ from the saved run state.")
-        scores = state.get("scores")
-        if not isinstance(scores, list) or len(scores) != self._selective_block_count:
-            raise RuntimeError("The saved Selective global replay scores do not match the Krea 2 block count.")
-        active = {int(i) for i in state.get("active_blocks", []) if 0 <= int(i) < self._selective_block_count}
-        if not active:
-            raise RuntimeError("The saved Selective global replay state has no active blocks.")
+        n = self._selective_block_count
+        scores, active, step = state.get("scores"), state.get("active_blocks"), state.get("optimizer_steps")
+        if (not isinstance(scores, list) or len(scores) != n or
+                any(v is not None and (type(v) not in (float, int) or not np.isfinite(v) or abs(v) > 1.) for v in scores)):
+            raise RuntimeError("Invalid saved Selective scores")
+        if (not isinstance(active, list) or not active or any(type(i) is not int or not 0 <= i < n for i in active)
+                or len(set(active)) != len(active) or type(step) is not int or step < 0):
+            raise RuntimeError("Invalid saved Selective active mask or update count")
+        warmup, period = self._selective_warmup_updates, self._selective_reactivate_every
+        probe = step + 1 >= warmup and (step + 1 - warmup) % period == 0
+        if (step < warmup or probe) and set(active) != set(range(n)):
+            raise RuntimeError("Saved Selective mask is partial at a required full probe/warmup")
+        if state["version"] == 2:
+            if state.get("identity") != self._selective_identity or state.get("probe_due") is not probe:
+                raise RuntimeError("Saved Selective anchor identity or probe phase differs")
+            payload = state.get("anchors")
+            if not isinstance(payload, dict) or set(payload) != {str(i) for i in range(n)}:
+                raise RuntimeError("Saved Selective anchors are missing")
+            anchors = {}
+            for i, ps in self._selective_params_by_block.items():
+                a = payload[str(i)]
+                if (not torch.is_tensor(a) or a.dtype != torch.float32 or a.ndim != 1
+                        or a.numel() != sum(p.numel() for p in ps) or not bool(torch.isfinite(a).all())):
+                    raise RuntimeError(f"Invalid saved Selective anchor for block {i}")
+                anchors[i] = a.detach().cpu().clone()
+        else:
+            warnings.warn("Legacy Selective state lacks anchors; re-anchoring at loaded weights is best effort, not exact continuation.",
+                          RuntimeWarning, stacklevel=2)
+            anchors = {i: self._selective_flat(ps) for i, ps in self._selective_params_by_block.items()}
         self._selective_scores = [None if v is None else float(v) for v in scores]
-        self._selective_active = active
-        self._selective_optimizer_steps = max(0, int(state.get("optimizer_steps", 0)))
-        # the anchors were taken before the resumed weights loaded: the first probe after a resume re-anchors only
-        self._selective_anchor = {i: None for i in range(self._selective_block_count)}
+        self._selective_active = set(active)
+        self._selective_optimizer_steps = step
+        self._selective_anchor = anchors
         self._set_selective_active_parameters()
 
     def selective_active_blocks(self):
         return sorted(getattr(self, "_selective_active", set()))
+
+    def validate_selective_compensation_optimizer(self, optimizer):
+        # The experiment covered only the main transformer adapters.
+        expected = {id(p) for ps in self._selective_params_by_block.values() for p in ps}
+        actual = [id(p) for group in optimizer.param_groups for p in group["params"]]
+        if len(actual) != len(expected) or set(actual) != expected or self._selective_block_count != 28:
+            raise RuntimeError("Selective compensation requires exactly the adapters of all 28 Krea 2 blocks.")
+
+    def selective_learning_multiplier(self):
+        from fizgig.training.selective_compensation import active_count_multiplier
+        active = self._selective_active
+        for block, ps in self._selective_params_by_block.items():
+            if any((p.grad is not None) != (block in active) for p in ps):
+                raise RuntimeError("Selective compensation: adapter-gradient mask differs from active block mask")
+        return active_count_multiplier(len(active), self._selective_block_count)
 
     @staticmethod
     def _block_local_objective(pred, target, mask_weight=None, base=None, prior=None):
@@ -407,7 +599,8 @@ class Krea2Driver(FamilyDriver):
             loss = with_prior(loss, prior, base, (pred.float() - base).pow(2).mean(dim=-1), mask_weight)
         return loss
 
-    def _block_local_training_loss(self, dit, latents, noise, t, cond, *, loss_mask=None, prior=None):
+    def _block_local_training_loss(self, dit, latents, noise, t, cond, *, loss_mask=None, prior=None, per=False,
+                                   keep=None, gathered=None):
         """Run a no-grad Krea 2 forward and save CPU activations for one-block-at-a-time backward replay.
 
         The returned loss is the ordinary full-model Krea 2 flow-matching loss from ``dit.last``;
@@ -416,6 +609,7 @@ class Krea2Driver(FamilyDriver):
         from fizgig.krea2.attention import AttentionParams
         from fizgig.krea2.model import temb
         from fizgig.krea2.sampling import patchify_block, prepare
+        from fizgig.families.thinning import gather_tokens
 
         if getattr(self, "_pending_block_local", None) is not None:
             raise RuntimeError("A previous block-local loss has not been backpropagated.")
@@ -430,9 +624,19 @@ class Krea2Driver(FamilyDriver):
         target, _, _ = patchify_block(noise - latent, patch)
         mask_weight = (None if loss_mask is None else
                        patchify_block(loss_mask.to(device=device).float(), patch)[0].mean(dim=-1))
-        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond))
-        txt, txtmask = self._text(cond, device)
+        extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
+        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
+        txt, txtmask = self._text(cond, device) if gathered is None else gathered
         img, pos, mask = prepare(noised, txt.shape[1], patch, txtmask)
+        if keep is not None:
+            # Preserve original positions and text; backward reuses compact boundaries.
+            n = img.shape[1]
+            img = gather_tokens(img, keep)
+            pos = torch.cat((gather_tokens(pos[:, :n], keep), pos[:, n:]), dim=1)
+            mask = torch.cat((gather_tokens(mask[:, :n], keep), mask[:, n:]), dim=1)
+            target = gather_tokens(target, keep)
+            if mask_weight is not None:
+                mask_weight = gather_tokens(mask_weight, keep)
 
         block_inputs = []
         with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
@@ -450,14 +654,7 @@ class Krea2Driver(FamilyDriver):
             context = dit.txtfusion(txt, txt_attn_params_nomask, txt_attn_params)
             context = dit.txtmlp(context)
             combined = torch.cat((img, context), dim=1)
-            fulllen = combined.shape[1]
-            padlen = (-fulllen) % 256
-            if padlen:
-                combined = F.pad(combined, (0, 0, 0, padlen))
-                pos = F.pad(pos, (0, 0, 0, padlen))
-                txtmask = F.pad(txtmask, (0, padlen), value=False)
-            attn_params = AttentionParams.create_attention_params_from_mask(
-                dit.attn_mode, dit.split_attn, imglen, txtmask)
+            combined, pos, attn_params = dit._prepare_main_attention(combined, pos, imglen, txtmask)
             freqs = dit.posemb(pos)
 
             for index, block in enumerate(dit.blocks):
@@ -474,7 +671,12 @@ class Krea2Driver(FamilyDriver):
 
             # This is the exact readout used by normal training, validation, and sampling.
             pred = dit.last(combined, t_emb)[:, :imglen, :]
-            loss = self._block_local_objective(pred, target, mask_weight, base, prior).detach()
+            if per:
+                if base is not None:
+                    raise RuntimeError("Batched replay does not support masked prior preservation")
+                loss = picture_losses((pred.float() - target.float()).pow(2).mean(dim=-1), mask_weight).detach()
+            else:
+                loss = self._block_local_objective(pred, target, mask_weight, base, prior).detach()
             final_hidden = combined.detach().to("cpu").contiguous()
 
         self._pending_block_local = {
@@ -491,10 +693,14 @@ class Krea2Driver(FamilyDriver):
             "prior": prior if base is not None else None,
             "imglen": imglen,
             "device": device,
+            "per": per,
         }
         return loss
 
-    def backward_training_loss(self, scale=1.0):
+    def discard_training_loss(self):
+        self._pending_block_local = None
+
+    def backward_training_loss(self, scale=1.0, *, coefficients=None):
         """Exact global-loss gradient, replayed one transformer block at a time in reverse."""
         state = getattr(self, "_pending_block_local", None)
         if state is None:
@@ -511,8 +717,20 @@ class Krea2Driver(FamilyDriver):
             final_hidden = state["final_hidden"].to(state["device"], non_blocking=True).detach().requires_grad_(True)
             with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
                 pred = dit.last(final_hidden, state["t_emb"])[:, :state["imglen"], :]
-                global_loss = self._block_local_objective(
-                    pred, state["target"], state["mask_weight"], state["prior_base"], state["prior"])
+                if state.get("per"):
+                    per = picture_losses((pred.float() - state["target"].float()).pow(2).mean(dim=-1), state["mask_weight"])
+                    if coefficients is None:
+                        global_loss = per.mean()
+                    else:
+                        coeff = torch.as_tensor(coefficients, device=per.device, dtype=per.dtype)
+                        if coeff.shape != per.shape or not bool(torch.isfinite(coeff).all()):
+                            raise ValueError("Invalid batched replay loss coefficients")
+                        global_loss = (per * coeff).sum()
+                else:
+                    if coefficients is not None:
+                        raise ValueError("Per-image coefficients require batched replay")
+                    global_loss = self._block_local_objective(
+                        pred, state["target"], state["mask_weight"], state["prior_base"], state["prior"])
             (global_loss * float(scale)).backward()
             grad = final_hidden.grad
             if grad is None:
@@ -520,13 +738,20 @@ class Krea2Driver(FamilyDriver):
 
             # Recompute one block at a time in reverse order. Each replay receives the downstream gradient, so the
             # LoRA gradients are the same chain-rule gradients as an ordinary full-model backward pass.
+            from contextlib import nullcontext
+            scope = nullcontext
+            if getattr(dit, "_refined_int4", False):
+                from fizgig.krea2.refined_int4_runtime import replay_scope
+                scope = replay_scope
             for index in range(n - 1, -1, -1):
                 if dit.blocks_to_swap:
                     dit.offloader.wait_for_block(index)
                 x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
-                with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
-                    hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
-                torch.autograd.backward(hidden, grad)
+                # A fresh bounded cache for this block only, spanning forward and backward.
+                with scope():
+                    with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
+                        hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
+                    torch.autograd.backward(hidden, grad)
                 grad = x.grad
                 if grad is None:
                     raise RuntimeError(f"Krea 2 block {index} did not propagate a gradient to its input.")
@@ -534,11 +759,12 @@ class Krea2Driver(FamilyDriver):
             self._pending_block_local = None
 
     def loss_at(self, dit, latents, noise, t, cond, *, diff_ref=None, diff_weight=0.0, loss_mask=None, prior=None,
-                per=False):
+                per=False, keep=None, gathered=None):
         """The training loss for a given latent, noise and t - the original compute_loss's arithmetic, in the same
         dtype order. training_loss draws noise and t; tests call this directly to compare with the original. per:
         each picture's own loss, (B,) (training_loss_batch)."""
         from fizgig.krea2.sampling import patchify_block
+        from fizgig.families.thinning import gather_tokens
         patch = dit.config.patch
         latent = latents.to(dtype=DTYPE)
         noise = noise.to(device=latent.device, dtype=DTYPE)
@@ -546,8 +772,13 @@ class Krea2Driver(FamilyDriver):
         t_ = t.view(-1, 1, 1, 1).to(DTYPE)
         noised = (1.0 - t_) * latent + t_ * noise
         target, _, _ = patchify_block(noise - latent, patch)
-        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond))
-        pred = self._forward(dit, noised, t, cond)
+        if keep is not None:
+            if loss_mask is None or diff_ref is not None or diff_weight:
+                raise ValueError("Krea 2 background thinning needs masked, unpaired images.")
+            target = gather_tokens(target, keep)
+        extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
+        base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
+        pred = self._forward(dit, noised, t, cond, **extra)
         w = None
         if diff_ref is not None and diff_weight > 0.0:
             d, _, _ = patchify_block((latent - diff_ref.to(device=latent.device, dtype=DTYPE)).abs(), patch)
@@ -560,6 +791,8 @@ class Krea2Driver(FamilyDriver):
         mw = None
         if loss_mask is not None:                                  # a token's weight: its patch's average
             mw = patchify_block(loss_mask.to(latent.device).float(), patch)[0].mean(dim=-1)
+            if keep is not None:
+                mw = gather_tokens(mw, keep)
         if per:
             return picture_losses((pred.float() - target.float()).pow(2).mean(dim=-1), w, mw)
         if w is None and mw is None:
@@ -570,35 +803,79 @@ class Krea2Driver(FamilyDriver):
         return loss
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
         if refs:
             raise RuntimeError("Krea 2 has no edit training (its DiT takes no reference latents)")
+        thin = getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled()
+        if thin and (latents.shape[0] != 1 or diff_ref is not None or diff_weight):
+            raise ValueError("Krea 2 background thinning requires one unpaired image.")
         patch = dit.config.patch
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
         noise = torch.randn(latents.shape, generator=generator)
         t = self._sample_t(n_tokens, generator, min_t, max_t, self.timestep_spread)
+        thin_args = {}
+        if thin:
+            # Validation uses no_grad and remains full. An unmasked training
+            # image also stays full, even in a mixed masked/unmasked dataset.
+            keep = None
+            reason = "no loss mask"
+            if loss_mask is not None:
+                from fizgig.families.thinning import select_tokens
+
+                gathered = self._text(cond, latents.device)
+                # The training loss floor can flatten faint positive mask
+                # pixels down to the background. Use original mask coverage
+                # to select tokens, while the loss keeps its adjusted weights.
+                selection = loss_mask if thinning_mask is None else thinning_mask
+                keep, total = select_tokens(selection.to(latents.device), patch, gathered[0].shape[1],
+                                            generator, self._background_kept)
+                thin_args = {"keep": keep, "gathered": gathered}
+                reason = "mask coverage or shape rounding kept the full grid"
+                if keep is not None:
+                    reason = f"{keep.numel()}/{total} image tokens (+{gathered[0].shape[1]} text positions)"
+            self._background_steps += 1
+            if self._background_steps in (1, 10) or self._background_steps % 100 == 0:
+                logging.getLogger(__name__).info(
+                    "[masks] Krea 2 background kept %.0f%%, step %d: %s",
+                    100 * self._background_kept, self._background_steps, reason)
         if self.global_replay and torch.is_grad_enabled():
             if diff_ref is not None or diff_weight:
                 raise RuntimeError("Global replay does not support paired/difference loss yet.")
             loss = self._block_local_training_loss(
-                dit, latents, noise, t, cond, loss_mask=loss_mask, prior=prior)
+                dit, latents, noise, t, cond, loss_mask=loss_mask, prior=prior, **thin_args)
             return loss, {"t": float(t.mean()), "block_local": True, "block_local_phase": "global_replay"}
         loss = self.loss_at(dit, latents, noise, t, cond, diff_ref=diff_ref, diff_weight=diff_weight,
-                            loss_mask=loss_mask, prior=prior)
+                            loss_mask=loss_mask, prior=prior, **thin_args)
         return loss, {"t": float(t.mean())}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then
         one loss_at over the batch. Captions stack as encoded (512 tokens + validity mask each); _text gathers each
         one's valid tokens and pads to the batch's longest with a mask, as the shared attention expects."""
         patch = dit.config.patch
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
-        noises, ts = [], []
+        from fizgig.families.thinning import select_tokens, equalize_token_counts
+        thin = getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled() and loss_mask is not None
+        gathered = self._text(cond, latents.device) if thin else None
+        selection = loss_mask if thinning_mask is None else thinning_mask
+        if thin and selection.shape[0] != latents.shape[0]:
+            raise ValueError("Background masks must match the training batch.")
+        noises, ts, selections = [], [], []
         for i in range(latents.shape[0]):
             noises.append(torch.randn(latents[i:i + 1].shape, generator=generator))
-            ts.append(self._sample_t(n_tokens, generator, min_t, max_t))
+            ts.append(self._sample_t(n_tokens, generator, min_t, max_t, self.timestep_spread))
+            if thin:
+                keep, _ = select_tokens(selection[i:i+1].to(latents.device), patch,
+                                        gathered[0].shape[1], generator, self._background_kept)
+                selections.append(keep)
         t = torch.cat(ts)
-        per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True)
+        keep = equalize_token_counts(selections, n_tokens, latents.device) if thin else None
+        extra = {"keep": keep, "gathered": gathered} if thin else {}
+        if self.global_replay and torch.is_grad_enabled():
+            per = self._block_local_training_loss(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
+        else:
+            per = self.loss_at(dit, latents, torch.cat(noises), t, cond, loss_mask=loss_mask, per=True, **extra)
         return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
 
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
@@ -661,6 +938,11 @@ class Krea2Driver(FamilyDriver):
             untxt, untxtmask = self._text(neg_cond, device)
         x0 = (noise if noise is not None else self.initial_noise(seed, width, height)).to(device, DTYPE)
         img, pos, mask = prepare(x0, txt.shape[1], patch, txtmask)
+        # Report the first packed preview's actual denoising rather than
+        # assuming that finite RGB pixels imply a working base model.
+        diagnose = bool(getattr(dit, "_refined_int4", False) and not getattr(self, "_packed_sample_reported", False))
+        initial = img if diagnose else None
+        first_velocity = None
         if guided:
             _, unpos, unmask = prepare(x0, untxt.shape[1], patch, untxtmask)
         x1, x2 = (256 // 16) ** 2, (1280 // 16) ** 2
@@ -675,7 +957,19 @@ class Krea2Driver(FamilyDriver):
                 if guided:
                     u = dit(img=img, context=untxt, t=t, pos=unpos, mask=unmask)
                     v = u + cfg * (v - u)
+                if diagnose and i == 0:
+                    first_velocity = float(v.detach().float().square().mean().sqrt())
                 img = img + (tp - tc) * v
+        if diagnose:
+            from fizgig.training.numerical_safety import require_finite, NumericalError
+            require_finite(img, "Refined INT4 preview latents")
+            delta = float((img.float() - initial.float()).square().mean().sqrt())
+            logging.getLogger(__name__).info(
+                "[refined-int4 sample] steps=%d cfg=%g guided=%s sigma=%g->%g first velocity RMS=%g latent change RMS=%g",
+                steps, cfg, guided, ts[0], ts[-1], first_velocity or 0., delta)
+            if len(ts) > 1 and ts[0] != ts[-1] and delta == 0.:
+                raise NumericalError("[numerical safety] Refined INT4 preview did not change its initial noise")
+            self._packed_sample_reported = True
         from einops import rearrange
         return rearrange(img, "b (h w) (c ph pw) -> b c 1 (h ph) (w pw)", ph=patch, pw=patch,
                          h=height // 16, w=width // 16)

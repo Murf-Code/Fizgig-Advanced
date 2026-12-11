@@ -7,6 +7,7 @@ step ran out of VRAM and the driver moved part of it into shared GPU memory (sys
 12 GB RTX 4070 Ti, Krea 2 at 0.25 MP, Nov 2026: 1.07 s a validation pass, 3.9 s a step at swap 20, 22-66 s at swap
 17. One plain warning per run, never a stop.
 """
+from collections import deque
 from statistics import median
 
 BACKWARD_FACTOR = 3.0      # a training step against one forward pass, when it fits
@@ -21,7 +22,7 @@ class SlowStepWatch:
         self.swap = int(blocks_to_swap or 0)
         self.max_swap = int(max_swap or 0)
         self.seen = 0
-        self.dts = []
+        self.dts = deque(maxlen=WINDOW)
         self.told = False
 
     def set_pass(self, seconds, passes):
@@ -37,19 +38,16 @@ class SlowStepWatch:
         self.dts.append(float(step_s))
         if len(self.dts) < WINDOW:
             return None
-        now = median(self.dts[-WINDOW:])
+        now = median(self.dts)
         expected = self.pass_s * BACKWARD_FACTOR
         if now <= SLOW_FACTOR * expected:
             return None
         self.told = True
-        more = min(self.swap + 3, self.max_swap) if self.max_swap else self.swap + 3
-        swap = (f"raise Blocks Swap (this run swaps {self.swap}; try {more})" if more > self.swap
-                else "lower the resolution or turn off EMA or a context LoRA (Blocks Swap is already at its most)")
-        return (f"[vram] Training steps take {now:.1f} s, about {now / expected:.0f}x longer than this card's "
-                f"validation passes ({self.pass_s:.2f} s each) say a step should take (about {expected:.1f} s). That "
-                f"usually means training ran out of VRAM and Windows moved part of it into shared GPU memory. Check "
-                f"Task Manager > Performance > GPU: if Shared GPU memory is above a few hundred MB while it trains, "
-                f"stop and {swap}.")
+        more = min(self.swap + 3, self.max_swap)
+        suggestion = (f"consider Blocks Swap {more}" if more > self.swap
+                      else "consider a smaller batch or resolution")
+        return (f"[vram] Training speed: {now:.1f} s/step. "
+                f"Possible spill into system RAM. If VRAM stays tight, {suggestion}.")
 
 
 def warmup_line(now_s, start_s):
@@ -57,3 +55,33 @@ def warmup_line(now_s, start_s):
     if now_s < 0.9 * start_s:
         return f"[warm-up] Still speeding up: {now_s:.2f} s/step now, from {start_s:.1f} s at the start."
     return f"[warm-up] Not faster yet: {now_s:.2f} s/step now, {start_s:.1f} s at the start."
+
+
+class AllocatorPressureWatch:
+    """Observe clean-step allocator pressure even without validation.
+    Allocator reserve is risk evidence, not measured shared GPU memory.
+    Never stop or automatically alter the user's recipe.
+    """
+    def __init__(self, card_gib, batch, blocks_to_swap=0, max_swap=0):
+        self.card = float(card_gib or 0.)
+        self.batch = int(batch)
+        self.swap = int(blocks_to_swap or 0)
+        self.max_swap = int(max_swap or 0)
+        self.consecutive = 0
+        self.told = False
+
+    def observe(self, reserved_gib, allocated_gib, step_s):
+        if self.told or self.card <= 0:
+            return None
+        # Two successive clean steps: avoid diagnosing a transient cache.
+        pressure = (reserved_gib > self.card + .25 and
+                    (allocated_gib >= .9*self.card or step_s >= 60.))
+        self.consecutive = self.consecutive + 1 if pressure else 0
+        if self.consecutive < 2:
+            return None
+        self.told = True
+        suggestion = ("reduce batch size" if self.batch > 1 else
+                      f"consider Blocks Swap {min(self.swap+2,self.max_swap)}" if self.swap < self.max_swap else
+                      "lower resolution or rank")
+        return (f"[vram] Allocator reserve {reserved_gib:.1f}/{self.card:.1f} GiB; "
+                f"{step_s:.1f} s/step. Possible system RAM spill; {suggestion}.")

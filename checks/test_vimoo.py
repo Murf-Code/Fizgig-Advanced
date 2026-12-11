@@ -1,6 +1,7 @@
 """Vimoo 1.0 Lite (fizgig/vimoo): the transformer's names and size against Vimoo's ComfyUI file, the VAE's names, the
 distilled LoRA's q/k/v fusion, the schedule, quoted-text glyphs, prompt-travel padding and image-to-video's first
 frame - all CPU, no model files (full-size models are built on the meta device)."""
+import pytest
 import torch
 
 from fizgig.families.registry import get
@@ -153,20 +154,27 @@ def test_travel_masks_stay_hard():
 def test_small_card_auto_prefers_nf4(monkeypatch):
     """Under 20 GB, Auto trains Vimoo in NF4 (it fits a 16 GB card with room and steps faster there); an INT8 pick
     is still planned from the small-card figures, and a big card's Auto stays INT8."""
-    import dataclasses
     from types import SimpleNamespace
+    from fizgig.families import quant, vram_plan
 
-    from fizgig.families import quant
-    drv = get("vimoo").load_driver()
+    desc = get("vimoo")
+    drv = desc.load_driver()
     drv._heaviest_item = lambda group: (0.25, 1)
     group = SimpleNamespace(datasets=[])
+    def plan(p, free):
+        assert drv.plan_run(p, -1, group=group, run={}) is None
+        return vram_plan.shared_plan(desc, drv, p, -1, run={},
+            megapixels=drv.shared_plan_megapixels(group, .25), pictures=1,
+            margin_gb=1.5, free_gb=free, card_gb=free, use_history=False)
+
     monkeypatch.setattr(quant, "free_vram_gb", lambda: 15.0)
     monkeypatch.setenv("FIZGIG_PREVIEW_LOWMEM", "1")
-    assert drv.plan_run("auto", -1, group=group, run=None)[0] == "nf4"
-    assert drv.plan_run("int8", -1, group=group, run=None)[:2] == ("int8", 0)
+    assert plan("auto", 15)["precision"] == "nf4"
+    explicit = plan("int8", 15)
+    assert (explicit["precision"], explicit["swap"]) == ("int8", 0)
     monkeypatch.setenv("FIZGIG_PREVIEW_LOWMEM", "0")
     monkeypatch.setattr(quant, "free_vram_gb", lambda: 30.0)
-    assert drv.plan_run("auto", -1, group=group, run=None)[0] == "int8"
+    assert plan("auto", 30)["precision"] == "int8"
 
 
 def test_masked_training_weights_stills_only():
@@ -238,3 +246,37 @@ def test_steps_count_with_the_distilled_schedule():
     seen.clear()
     drv.generate(Fake(), cond, 64, 64, steps=12, seed=1, cfg=1.0, sigmas=sp.sigmas, frames=1)
     assert [round(t, 1) for t in seen[:3]] == [round(s * 1000, 1) for s in sp.sigmas[:3]]
+
+
+def test_cached_clip_load_reaches_the_shared_optimizer_aware_budget(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from safetensors.torch import save_file
+    from fizgig.families import vram_plan
+    from fizgig.families.hardware_plan import enforce_launch_assessment
+
+    desc = get("vimoo")
+    drv = desc.load_driver()
+    real = tmp_path / "selected.safetensors"
+    save_file({"latent_13x40x40": torch.zeros(48, 13, 40, 40, dtype=torch.bfloat16)}, real)
+    save_file({"latent_49x40x40": torch.zeros(48, 49, 40, 40, dtype=torch.bfloat16)},
+              tmp_path / "stale.safetensors")
+    manager = SimpleNamespace(buckets={(640, 640): [SimpleNamespace(latent_cache_path=str(real))]})
+    group = SimpleNamespace(datasets=[SimpleNamespace(batch_manager=manager)])
+    effective = drv.shared_plan_megapixels(group, .25)
+    assert effective == 13 * 640 * 640 / 1e6
+    base = tmp_path / "model.safetensors"
+    base.touch()
+    monkeypatch.setattr(vram_plan, "target_inventory", lambda *_a, **_k:
+        [(str(i), (4096, 4096)) for i in range(240)])
+    def plan(opt, free, *, area=effective):
+        return vram_plan.shared_plan(desc, drv, "int8", -1, run={
+                "dit_path": str(base), "network_dim": 64, "optimizer_type": opt},
+                megapixels=area, pictures=1, free_gb=free, card_gb=64,
+                margin_gb=.3, use_history=False)
+    adafactor, came = plan("adafactor", 64), plan("came", 64)
+    assert came["total_gb"] > adafactor["total_gb"]
+    assert came["total_gb"] > plan("came", 64, area=.25)["total_gb"]
+    free = (came["total_gb"] + adafactor["total_gb"]) / 2
+    assert plan("came", free)["swap"] > plan("adafactor", free)["swap"]
+    with pytest.raises(RuntimeError, match="Memory preflight"):
+        enforce_launch_assessment(plan("came", 1), require_auto_budget=True)

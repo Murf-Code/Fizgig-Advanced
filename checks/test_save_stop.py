@@ -223,8 +223,14 @@ def test_resume_from_state_without_global_step_keeps_mid_epoch_offset(tiny, tmp_
     assert _run(T, cfg, out, press_at=SPE + 2) == "stopped"
     state = out / "t-000002-state"
     meta = json.loads((state / "training_state.json").read_text())
-    meta.pop("global_step")                 # an older compatible state format had no saved global step
+    from fizgig.training.state_safety import complete_state, verified_state
+
+    assert verified_state(state)
+    meta.pop("global_step")                 # the legacy format had no saved global step or integrity manifest
+    meta.pop("integrity_version")
+    (state / "state_integrity.json").unlink()
     (state / "training_state.json").write_text(json.dumps(meta))
+    assert complete_state(state) and not verified_state(state)
     os.remove(out / ".pause_requested")
 
     assert _run(T, cfg, out, resume=str(state)) == "done"

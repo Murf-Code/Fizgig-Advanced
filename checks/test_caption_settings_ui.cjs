@@ -25,6 +25,7 @@ assert.match(html,/All edits use Fizgig's existing editor/);
 assert.match(html,/class="me-advanced-panel" id="meAdvancedPanel"/);
 assert.match(html,/Mask, view &amp; watermark options/);
 assert.doesNotMatch(html,/class="me-dialog-guide"/);
-assert.match(html,/4\. Open Image Editor/);
+// The launcher is intentionally unnumbered in the layered Image Prep UI.
+assert.match(html,/<details class="mask-edit" id="maskEdit">\s*<summary[^>]*>\s*<span class="me-sum-title">Open Image Editor<\/span>/);
 assert.equal((html.match(/id="meCanvas"/g)||[]).length,1);
 console.log("Settings switch orientation, advanced label, and glass editor guidance passed");

@@ -199,5 +199,7 @@ def test_ui_hint_reads_the_login_line():
     assert "function downloadFailedText(err)" in js
     assert "/^Your Hugging Face login/" in js
     assert hf_public.EXPIRED.startswith("Your Hugging Face login")
-    assert js.count("downloadFailedText(f.error)") == 4   # the 3 model downloads + the Captions tab tagger
+    for function in ("maskSamShow", "maskCharShow", "maskRmbgShow", "prepTaggerShow", "capTagState"):
+        body = js.split(f"function {function}(", 1)[1].split("\nfunction ", 1)[0]
+        assert "downloadFailedText(f.error)" in body, function
     assert "` The download failed: ${f.error}`" not in js

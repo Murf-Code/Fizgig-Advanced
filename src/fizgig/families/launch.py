@@ -54,7 +54,7 @@ from fizgig.dataset.masks import is_mask_file
 
 PRECISION_LABELS = {"auto": "Auto (fits your free VRAM)", "bf16": "bf16 (full precision)",
                     "int8": "INT8 (8-bit, fastest)", "nf4": "4-bit NF4 (smallest)",
-                    "hqq": "4-bit HQQ (more accurate 4-bit)"}
+                    "hqq": "4-bit HQQ (more accurate 4-bit)", "refined_int4": "Refined INT4"}
 PAIR_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
@@ -72,6 +72,7 @@ class LaunchPlan:
     files: list = field(default_factory=list)       # (path, text) to write before the stages run
     console: list = field(default_factory=list)     # lines to show the user
     problems: list = field(default_factory=list)    # anything here and the run must not start
+    warnings: list = field(default_factory=list)    # choices to surface before Start anyway
 
 
 def _toml_str(x):
@@ -180,19 +181,11 @@ def _dash_values(cmd):
     return out
 
 
-_SWAPS = {}
-
-
 def swaps_blocks(desc):
-    """The family's driver can stream blocks between CPU and GPU (max_blocks_to_swap above 0). SDXL, Anima and ACE-Step
-    can't: their training loads without block swap whatever number it is given, so the Training tab has no Blocks
-    Swap row for them and Start never refuses one. Kept per family (loading the driver takes a second)."""
-    if desc.key not in _SWAPS:
-        try:
-            _SWAPS[desc.key] = desc.load_driver().max_blocks_to_swap() > 0
-        except Exception:
-            _SWAPS[desc.key] = True                  # can't tell: the row stays, as before
-    return _SWAPS[desc.key]
+    """The description supplies the UI capability without importing a model driver.
+    The actual driver still validates the requested swap count at launch; the
+    registry parity regression checks that each description agrees with it."""
+    return bool(desc.swap_supported)
 
 
 def ft_on(desc, inputs):
@@ -205,7 +198,7 @@ STATE_MARKERS = ("training_state.json", "random_states_0.pkl")   # written last:
                                                                   # half-written save
 
 
-def latest_state(out_dir, name, since=0.0):
+def latest_state(out_dir, name, since=0.0, *, entries=None):
     """The run's newest complete state folder (<name>-NNNNNN-state with its commit marker), or "". since: the time the
     run started; a state saved before it belongs to an earlier run that had the same name and folder, and is left out
     (it used to be taken for this run's, so a 20-epoch run read as 50 epochs done)."""
@@ -219,17 +212,26 @@ def latest_state(out_dir, name, since=0.0):
         return max(times) if times else None
 
     try:
-        found = [d for d in os.listdir(out_dir) if re.fullmatch(re.escape(name) + r"-\d{6}-state", d)]
+        names = os.listdir(out_dir) if entries is None else entries
+        pattern = re.compile(re.escape(name) + r"-\d{6}-state(?:\.previous)?")
+        found = {d.removesuffix(".previous") for d in names if pattern.fullmatch(d)}
     except OSError:
         return ""
-    found = [d for d in found if (saved(d) or -1.0) >= (float(since or 0) - 2 if since else 0)]
-    return os.path.join(out_dir, max(found)) if found else ""
+    from fizgig.training.state_safety import available_state
+    valid = []
+    for d in found:
+        path = available_state(os.path.join(out_dir, d))
+        if path and (saved(os.path.basename(path)) or -1.0) >= (float(since or 0) - 2 if since else 0):
+            valid.append((d, path))
+    return max(valid)[1] if valid else ""
 
 
-def latest_ft_checkpoint(out_dir, name):
+def latest_ft_checkpoint(out_dir, name, *, entries=None):
     """A fine-tune's newest checkpoint (<name>-NNNNNN.safetensors - a fine-tune has no state folders), or ""."""
     try:
-        found = [f for f in os.listdir(out_dir) if re.fullmatch(re.escape(name) + r"-\d{6}\.safetensors", f)]
+        names = os.listdir(out_dir) if entries is None else entries
+        pattern = re.compile(re.escape(name) + r"-\d{6}\.safetensors")
+        found = [f for f in names if pattern.fullmatch(f)]
     except OSError:
         return ""
     return os.path.join(out_dir, max(found)) if found else ""
@@ -299,6 +301,11 @@ def reg_folder(desc, st):
     return ft_reg_dir(desc, st) or lora_reg_dir(desc, st)
 
 
+def lora_reg_caption(desc, st):
+    """Optional caption for missing or empty regularisation captions."""
+    return _s(st.get("FAMILY_REG_CAPTION")) if lora_reg_on(desc, st) else ""
+
+
 def _lora_reg_mult(st):
     try:
         return max(0.0, float(str(st.get("FAMILY_REG_MULT", "") or 1.0)))
@@ -349,9 +356,9 @@ def lora_reg_problems(desc, st):
         out.append(f"{what}: the folder {reg} has no pictures in it")
         return out
     none = [n for n, t in caps.items() if t is None or not t.strip()]
-    if none:
+    if none and not lora_reg_caption(desc, st):
         out.append(f"{what}: {len(none)} of the {len(caps)} regularisation pictures have no caption "
-                   f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}). Caption them first: make that folder "
+                   f"({', '.join(none[:3])}{', ...' if len(none) > 3 else ''}). Set Caption for pictures without one, or caption them first: make that folder "
                    f"the training folder on Start, caption on the Captions tab without a trigger word, then switch "
                    f"back.")
     return out
@@ -365,7 +372,8 @@ def lora_reg_warnings(desc, st):
         return []
     pat = re.compile(r"(?<!\w)" + re.escape(trig) + r"(?!\w)", re.I)
     caps = _reg_captions(reg, _s(st.get("caption_ext")) or _s(st.get("DATASET_CAPTION_EXT")) or ".txt")
-    has = [n for n, t in caps.items() if t and pat.search(t)]
+    fallback = lora_reg_caption(desc, st)
+    has = [n for n, t in caps.items() if pat.search(t.strip() if t and t.strip() else fallback)]
     if not has:
         return []
     return [f"{len(has)} regularisation caption{'s use' if len(has) != 1 else ' uses'} your trigger word '{trig}' "
@@ -494,12 +502,15 @@ def uncached_pictures(toml_text, held_paths=None):
         img, cdir = ds.get("image_directory"), ds.get("cache_directory")
         if not img or not cdir or not os.path.isdir(img):
             continue
-        held = held_stems(hfile, img, held_paths)   # the validation hold-out's pictures: in their own cache folder
-        have, have_held = stems(cdir), (stems(os.path.join(cdir, HOLDOUT_CACHE)) if held else set())
+        held = held_stems(hfile, img, held_paths)
+        validation = held_stems(hfile, img, held_paths, holdout_only=True) if held else set()
+        have, have_held = stems(cdir), (stems(os.path.join(cdir, HOLDOUT_CACHE)) if validation else set())
         for f in os.listdir(img):
             stem = os.path.splitext(f)[0]
+            if stem in held and stem not in validation:
+                continue                            # derivatives have no training or validation cache
             if os.path.splitext(f)[1].lower() in exts and not is_mask_file(f) and \
-                    stem not in (have_held if stem in held else have):
+                    stem not in (have_held if stem in validation else have):
                 n += 1
     return n
 
@@ -690,7 +701,9 @@ FT_OPTIMIZERS = (("Adafactor (recommended)", "adafactor"),
 
 
 def ft_optimizer(inputs):
-    return dict(FT_OPTIMIZERS).get(_s(inputs.get("FAMILY_FT_OPTIMIZER")), "adafactor")
+    from fizgig.training.optimizer_metadata import ft_optimizer as resolve
+    value = _s(inputs.get("FAMILY_FT_OPTIMIZER"))
+    return resolve(dict(FT_OPTIMIZERS).get(value, value))
 
 
 # ---------------------------------------------------------------------------------------------------- problems
@@ -1236,6 +1249,11 @@ def option_tokens(desc, inputs, missing=None):
     for opt in desc.options:
         if not option_applies(opt, media, vals, desc.options, finetune=ft_on(desc, inputs)):
             continue
+        if opt.key in ("KREA2_BACKGROUND_KEPT", "MOSS_BACKGROUND_KEPT", "ANIMA_BACKGROUND_KEPT", "ZIMAGE_BACKGROUND_KEPT", "QWEN_BACKGROUND_KEPT", "KLEIN_BACKGROUND_KEPT", "FLUX3_BACKGROUND_KEPT", "FIBO2_BACKGROUND_KEPT", "MINIMAX_IMAGE_BACKGROUND_KEPT") and (not masked_on(desc, inputs) or slider_on(desc, inputs)
+                                                   or edit_on(desc, inputs) or ft_on(desc, inputs)):
+            continue
+        if opt.key == "KREA2_NATIVE_GQA" and (slider_on(desc, inputs) or edit_on(desc, inputs) or ft_on(desc, inputs)):
+            continue
         cur[0] = opt
         for tok in opt.resolve(vals.get(opt.key, opt.default)):
             if tok.startswith("aux:"):
@@ -1307,8 +1325,8 @@ def _state_flags(st):
 # (trainer flag, default, type). auto_reclaim_vram is "1"/"0" like the other Preferences ticks.
 RECLAIM_PREF_DEFAULTS = {"auto_reclaim_vram": "1", "reclaim_slowdown": "1.5", "reclaim_slow_steps": "20",
                          "reclaim_warmup_steps": "50", "reclaim_min_free_gb": "0.1", "reclaim_cooldown": "200",
-                         "reclaim_max_tries": "3", "send_only_block_swap": "1", "send_only_force": "0",
-                         "vram_margin_gb": "1.5", "background_loading": "1"}
+                         "reclaim_max_tries": "3", "send_only_block_swap": "1", "send_only_force": "0", "pin_block_swap": "0",
+                         "vram_margin_gb": "0.3", "background_loading": "1"}
 RECLAIM_SETTINGS = (
     ("reclaim_slowdown", "--reclaim_slowdown", 1.5, float),
     ("reclaim_slow_steps", "--reclaim_slow_steps", 20, int),
@@ -1327,13 +1345,13 @@ def clean_reclaim_prefs(changes):
     """A Preferences change as stored: the tick as "1"/"0", each number checked (above 0; a blank box = its
     default; an int box takes 20.0 as 20). Other keys pass through. ValueError for text that isn't a number."""
     ch = dict(changes)
-    for tick in ("auto_reclaim_vram", "send_only_block_swap", "send_only_force", "background_loading"):
+    for tick in ("auto_reclaim_vram", "send_only_block_swap", "send_only_force", "background_loading", "pin_block_swap"):
         if tick in ch:
             ch[tick] = "1" if ch[tick] in (True, "1", 1, "true", "True") else "0"
-    if "vram_margin_gb" in ch:                 # the Auto plan's safety margin: 0 to 8 GB, blank = 1.5
+    if "vram_margin_gb" in ch:                 # the Auto plan's safety margin: 0 to 8 GiB, blank = default
         raw = str(ch["vram_margin_gb"] if ch["vram_margin_gb"] is not None else "").strip()
         if not raw:
-            ch["vram_margin_gb"] = "1.5"
+            ch["vram_margin_gb"] = RECLAIM_PREF_DEFAULTS["vram_margin_gb"]
         else:
             try:
                 n = float(raw)
@@ -1385,7 +1403,7 @@ def background_loading_flags(prefs):
 
 
 def vram_margin_flags(prefs):
-    """Preferences > Training memory > "Safety margin": the GB the Auto plan leaves free (the trainer's default 1.5
+    """Preferences > Training memory > "Safety margin": the GiB the Auto plan leaves free (the trainer's default
     is not passed)."""
     from fizgig.families.vram_plan import DEFAULT_MARGIN_GB, margin
     m = margin((prefs or {}).get("vram_margin_gb", DEFAULT_MARGIN_GB))
@@ -1491,18 +1509,20 @@ def train_command(desc, inputs, plan):
                 "--validation_every_steps", str(validation_every_steps(st.get("VALIDATION_EVERY_STEPS")))]
         for name in picked_list(st.get("VALIDATION_PICKED")):     # your own images: the count is not used
             cmd += ["--validation_pick", name]
-        if _val and st.get("VALIDATION_EARLY_STOP") and str(st.get("VALIDATION_EARLY_STOP")).lower() not in ("false", "0",
+        if st.get("VALIDATION_EARLY_STOP") and str(st.get("VALIDATION_EARLY_STOP")).lower() not in ("false", "0",
                                                                                                     "off"):
             cmd += ["--validation_early_stop", "--validation_patience",
                     str(max(1, int(_vi("VALIDATION_PATIENCE", "3"))))]
-    cmd += reclaim_flags(st.get("vram_reclaim"))
+    from fizgig.training.optimizer_me import BOUNDED_ME
+    if _s(st.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
+        cmd += ["--no-auto_reclaim_vram"]  # only this run; preserve the user's preference
+    else:
+        cmd += reclaim_flags(st.get("vram_reclaim"))
     cmd += send_only_flags(st.get("vram_reclaim"))
     cmd += vram_margin_flags(st.get("vram_reclaim"))
     cmd += background_loading_flags(st.get("vram_reclaim"))
     if st.get("ADAPTIVE_LR") and desc.adaptive_lr and not ft_on(desc, st):   # a fine-tune trains at its own rate
-        cmd += ["--adaptive_lr",
-                "--adaptive_lr_min", (str(st.get("ADAPTIVE_LR_MIN", "1e-4")).split() or ["1e-4"])[0],
-                "--adaptive_lr_max", (str(st.get("ADAPTIVE_LR_MAX", "2e-4")).split() or ["2e-4"])[0]]
+        cmd += ["--adaptive_lr"]
         if str(st.get("ADAPTIVE_LR_ON_VAL", True)).lower() in ("false", "0", "off"):   # old configs: on
             cmd += ["--adaptive_lr_train_loss"]
     else:
@@ -1533,7 +1553,23 @@ def train_command(desc, inputs, plan):
     except ValueError:
         pass
     if len(desc.precisions) > 1:
-        cmd += ["--precision", precision_key(desc, st.get("FAMILY_PRECISION"))]
+        chosen_precision = precision_key(desc, st.get("FAMILY_PRECISION"))
+        cmd += ["--precision", chosen_precision]
+        if chosen_precision == "refined_int4":
+            archive = _model(st, desc, "refined_int4_archive")
+            if archive:
+                cmd += ["--refined_int4_archive", os.path.abspath(archive)]
+        elif chosen_precision == "auto" and desc.key == "krea2":
+            # Candidate is optional; the trainer resolves Auto on its actual
+            # GPU and host when this queued job starts.
+            from fizgig.krea2.refined_int4_archive import available_archive
+            archive = _model(st, desc, "refined_int4_archive")
+            if available_archive(archive):
+                cmd += ["--refined_int4_archive", os.path.abspath(archive)]
+        if desc.key == "krea2" and chosen_precision in ("auto", "refined_int4") and st.get("refined_on_demand"):
+            cmd.append("--refined_int4_on_demand")
+        if desc.key == "krea2" and chosen_precision == "auto" and st.get("legacy_krea2_auto_nf4"):
+            cmd.append("--legacy_krea2_auto_nf4")
     if ("int8" in desc.precisions and str(st.get("INT8_ROTATED_BACKWARD", False)).lower() in ("true", "1", "on")
             and precision_key(desc, st.get("FAMILY_PRECISION")) in ("int8", "auto")):
         cmd.append("--int8_rotated_backward")     # experimental, opt-in: the trainer uses it only on an INT8 base
@@ -1546,8 +1582,7 @@ def train_command(desc, inputs, plan):
             cmd += ["--ft_max_parts", str(ft_max_parts(st))]
         if st.get("FAMILY_FT_FUSED", True):
             cmd.append("--ft_fused_backward")
-        if ft_optimizer(st) != "adafactor":
-            cmd += ["--ft_optimizer", ft_optimizer(st)]
+        cmd += ["--ft_optimizer", ft_optimizer(st)]
         if ft_reg_dir(desc, st):
             cmd += ["--reg_lr_multiplier", f"{_ft_reg_mult(st):g}"]
         cont = st.get("FAMILY_FT_CONTINUE") or {}
@@ -1595,10 +1630,13 @@ def train_command(desc, inputs, plan):
     swap = swap_blocks(st.get("blocks_swap"))
     if swap:
         cmd += ["--blocks_to_swap", str(swap)]       # -1: the trainer sizes it for the precision that runs
-    if desc.ema_default:
+    if desc.ema_default and _s(st.get("OPTIMIZER_TYPE")).lower() != "prodigyplus":
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
         if ema != "Off":
             cmd += ["--ema_decay", ema]
+            if not (slider_on(desc, st) or ft_on(desc, st)):
+                cpu = str(st.get("FAMILY_EMA_CPU") or "").lower() in ("1", "true", "on", "yes")
+                cmd += ["--ema_device", "cpu" if cpu else "gpu"]
     if ft_on(desc, st):
         # Fine-tune > Optimizer is sent as --ft_optimizer above. Do not send the hidden LoRA
         # Optimizer Type (PoLoRA / Muon / …): the engine would ignore it, and the Run card / CLI
@@ -1660,6 +1698,8 @@ def train_command(desc, inputs, plan):
                     cmd += [flag, _model(st, desc, role)]
         else:
             cmd.append("--slider_pairs")
+    if desc.key == "krea2" and "--text_encoder" not in cmd:
+        cmd += ["--text_encoder", _model(st, desc, "text_encoder")]  # verify cache provenance even without previews
     if "--dop" in cmd and "--text_encoder" not in cmd:
         cmd += ["--text_encoder", _model(st, desc, "text_encoder")]   # the swapped captions are encoded at the start
     if desc.options:
@@ -1679,7 +1719,7 @@ def _preview_flags(desc, st, plan, cmd):
     sp = desc.preview_speed()
     speed_path = (st.get("models") or {}).get(sp.pref_key, "") if sp and sp.pref_key else ""
     turbo_steps = None
-    if speed_path and os.path.exists(speed_path):
+    if speed_path and os.path.isfile(speed_path):
         dflt = desc.preview_speed_defaults()[1]
         try:
             if desc.samples_turbo_pace:        # H3's row: N steps at M% (the Steps box is the plain-model count)
@@ -1699,6 +1739,7 @@ def _preview_flags(desc, st, plan, cmd):
                 out += ["--speed_lora", speed_path, "--speed_lora_strength", "0"]
     samples_dir = st.get("samples_dir") or os.path.join(_s(st.get("LORA_OUTPUT_DIR")), "sample")
     prompts = None
+    prompt_seeds = []
     if edit_on(desc, st):              # edit previews: the edit instruction, not the Samples-tab prompts
         instr = edit_instructions(st)
         if instr:
@@ -1712,14 +1753,10 @@ def _preview_flags(desc, st, plan, cmd):
         plan.dirs.append(samples_dir)
         plan.files.append((prompts, (str(own or "").strip() or "a photo") + "\n"))   # the trainer reads the captions
     else:
-        lines = []
-        for raw in sm.get("prompts") or []:
-            ln = raw.strip()
-            if not ln or ln.startswith("#"):
-                continue
-            ln = ln.split(" --")[0].strip()      # drop Klein-style inline flags
-            if ln:
-                lines.append(ln)
+        from fizgig.families.sample_prompts import prompt_entries
+        entries = prompt_entries(sm.get("prompts"), legacy_flags=True)
+        lines = [text for text, _ in entries]
+        prompt_seeds = [seed for _, seed in entries]
         if multi_person_on(desc, st):            # the previews read the prompts fused, as training reads the captions
             from fizgig.families import multi_person as mp
             rules = [r for _f, s, _w, _x in multi_person_subjects(desc, st) if s for r in s["rules"]]
@@ -1750,6 +1787,8 @@ def _preview_flags(desc, st, plan, cmd):
         later = [str(sm.get(k) or "").strip() for k in ("until", "after")] if sm.get("later") else []
         if later and all(x.isdigit() and int(x) > 0 for x in later):   # Then preview less often (off = nothing)
             out += ["--sample_until_epoch", later[0], "--sample_every_n_epochs_after", later[1]]
+        if any(seed is not None for seed in prompt_seeds):
+            out += ["--sample_prompt_seeds", ",".join("" if seed is None else str(seed) for seed in prompt_seeds)]
         out += ["--sample_prompts", prompts, "--sample_every_n_epochs", every,
                 "--vae", _model(st, desc, "vae"),
                 "--text_encoder", _model(st, desc, "text_encoder"),
@@ -1887,10 +1926,12 @@ def _cd_share(value):
     """A Caption dropout value (upstream's share) as a share of steps, 0..0.5; an old Fizgig Advanced percent ("5")
     reads as 0.05."""
     try:
-        v = float(str(value or "0").split(" ")[0])
+        token = str(value or "0").strip().split(" ")[0]
+        percent = token.endswith("%")
+        v = float(token.rstrip("%"))
     except ValueError:
         return 0.0
-    return max(0.0, min(0.5, v / 100.0 if v >= 1 else v))
+    return max(0.0, min(0.5, v / 100.0 if percent or v >= 1 else v))
 
 
 def _batch_size(desc, inputs):
@@ -2015,6 +2056,10 @@ def batch_auto_note(desc, megapixels, card_gb=None):
 def precision_key(desc, label):
     """The trainer's --precision for the Training tab's Base precision label ("auto" for anything it doesn't name)."""
     labels = {**PRECISION_LABELS, **desc.precision_labels}
+    if str(label or "").strip().lower() in ("refined int4", "refined_int4"):
+        if "refined_int4" not in desc.precisions:
+            raise ValueError(f"{desc.display_name} does not support Refined INT4")
+        return "refined_int4"
     prec = next((k for k, v in labels.items() if v == str(label or "")), "auto")
     return prec if prec == "auto" or prec in desc.precisions else "auto"
 
@@ -2026,6 +2071,16 @@ def swap_blocks(text):
         return -1
     m = re.match(r"\d+", raw)
     return int(m.group()) if m else 0
+
+
+def krea2_swap_problem(text):
+    """Strict custom entry validation while accepting historical labeled presets."""
+    raw = str(text if text is not None else "").strip()
+    if not raw or re.fullmatch(r"auto(?:\s+\([^)]*\))?", raw, re.IGNORECASE):
+        return ""
+    if re.fullmatch(r"\d+(?:\s+\([^)]*\))?", raw) and 0 <= swap_blocks(raw) <= 26:
+        return ""
+    return "Krea 2 block swap must be Auto or a whole number from 0 to 26."
 
 
 def train_side(mp):
@@ -2084,11 +2139,17 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     batch = batch_size(desc, inputs)      # 1 unless Other Options' Batch size is up and the family trains batches
     folder = _s(inputs.get("image_folder"))
     extra = [_s(f) for f in (inputs.get("extra_folders") or []) if _s(f)] if desc.multi_concept else []
+    from fizgig.dataset.balance_buckets import selected_mode
+    mode = selected_mode(inputs.get("enable_bucket", True),
+                         inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING"),
+                         inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS"))
     lines = ["[general]", f"resolution = [{side}, {side}]",
              f'caption_extension = "{_s(inputs.get("caption_ext", ".txt"))}"',
              f"batch_size = {batch}", "num_repeats = 1",
-             f"enable_bucket = {'true' if inputs.get('enable_bucket', True) else 'false'}",
+             f"enable_bucket = {'true' if mode != 'off' else 'false'}",
              f"bucket_no_upscale = {'true' if inputs.get('no_upscale', True) else 'false'}"]
+    if mode == "balance":
+        lines.append("balance_buckets = true")
     try:
         cmp_ = float(inputs.get("clip_megapixels") or 0)
     except (TypeError, ValueError):
@@ -2096,7 +2157,7 @@ def dataset_toml(desc, inputs, cache_suffix=""):
     # the clips counted wherever the dataset trains on them: a folder whose clips sit only in a sub-folder (the
     # TRAIN_SUBFOLDERS tick) still gets its clip size - without it the sub-folder inherits the pictures' resolution
     subs = run_subfolders(desc, inputs)
-    if cmp_ > 0 and "clip" in desc.media and any("clip" in dataset_media(f) for f in [folder] + extra + [f for _r, f in subs]):
+    if cmp_ > 0 and "clip" in desc.media and any("clip" in dataset_media(f) for f in active_dataset_folders(desc, inputs, subs=subs)):
         lines.append(f"clip_megapixels = {cmp_:g}")      # clips cache and train at their own size
     tags = _tag_lines(desc, inputs)
     lines += tags
@@ -2162,6 +2223,10 @@ def dataset_toml(desc, inputs, cache_suffix=""):
         if root:
             lines.append(f'cache_directory = "{(cache_dir_for(root, reg) + cache_suffix).replace(chr(92), "/")}"')
         lines.append("is_reg = true")
+        if lora_reg_caption(desc, inputs):
+            # JSON string escaping also handles line breaks and control characters in TOML basic strings.
+            import json
+            lines.append("default_caption = " + json.dumps(lora_reg_caption(desc, inputs), ensure_ascii=False))
     return "\n".join(lines) + "\n"
 
 
@@ -2199,11 +2264,11 @@ def automagic(inputs):
 
 
 def prodigy(inputs):
-    return _s(inputs.get("OPTIMIZER_TYPE")).lower() == "prodigy"
+    return _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("prodigy", "prodigyplus")
 
 
 def muon(inputs):
-    return _s(inputs.get("OPTIMIZER_TYPE")).lower() == "muon"
+    return _s(inputs.get("OPTIMIZER_TYPE")).lower() in ("muon", "muon_me")
 
 
 def _dop_folders(st):
@@ -2262,6 +2327,32 @@ def masked_on(desc, st):
     pictures (a prompt slider makes its own)."""
     return (bool(st.get("MASKED_TRAINING")) and desc.masked_training and not slider_on(desc, st, "prompts")
             and not no_photos(_s(st.get("image_folder")), subfolders_on(desc, st)))
+
+
+def background_thinning_problem(desc, inputs):
+    """Fail before data preparation when explicit thinning cannot run; All keeps every prior workflow."""
+    key = {"krea2": "KREA2_BACKGROUND_KEPT", "moss_image": "MOSS_BACKGROUND_KEPT",
+           "anima": "ANIMA_BACKGROUND_KEPT", "anima_29b": "ANIMA_BACKGROUND_KEPT",
+           "zimage": "ZIMAGE_BACKGROUND_KEPT", "zimage_base": "ZIMAGE_BACKGROUND_KEPT",
+           "qwen_image21": "QWEN_BACKGROUND_KEPT", "klein": "KLEIN_BACKGROUND_KEPT",
+           "flux3": "FLUX3_BACKGROUND_KEPT", "fibo2": "FIBO2_BACKGROUND_KEPT",
+           "minimax_image": "MINIMAX_IMAGE_BACKGROUND_KEPT"}.get(desc.key)
+    if (key is None or not masked_on(desc, inputs) or slider_on(desc, inputs)
+            or edit_on(desc, inputs) or ft_on(desc, inputs)):
+        return ""
+    vals = inputs.get("FAMILY_OPTIONS") or {}
+    if str(vals.get(key) or "").lower() not in ("half", "quarter"):
+        return ""
+    method = next((o for o in desc.options if o.key == "KREA2_TRAINING_METHOD"), None)
+    if ((desc.key != "krea2" and method is not None and method.pick(vals.get(method.key, method.default)) != "Standard")
+            or _s(inputs.get("BATCH_SIZE")).lower() == "auto"
+            or str(inputs.get("NETWORK_TYPE") or "lora").lower().startswith("lokr")
+            or dop_on(desc, inputs) or multi_person_on(desc, inputs) or face_weight(desc, inputs) is not None):
+        mode = "LoRA" if desc.key == "krea2" else "Standard LoRA"
+        batch_label = "fixed batch size"
+        return (f"Background thinning needs {desc.display_name} {mode} and {batch_label}, without Face Boost, "
+                "DOP or Isolation. Choose All for this run or adjust those settings.")
+    return ""
 
 
 def mask_floor(st):
@@ -2419,9 +2510,66 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
+    if ft_on(desc, v):
+        try:
+            ft_optimizer(v)
+        except OptimizerConfigError as exc:
+            out.append(str(exc))
+    elif _s(v.get("OPTIMIZER_TYPE")).lower() != "puresoap":
+        problem = lora_optimizer_problem(v.get("OPTIMIZER_TYPE"), v.get("OPTIMIZER_ARGS"))
+        if problem:
+            out.append(problem)
+    from fizgig.training import vesper
+    if vesper.is_candidate(v.get("OPTIMIZER_TYPE"), v.get("OPTIMIZER_ARGS")) and not ft_on(desc, v):
+        tokens, _ = option_tokens(desc, v)
+        lw = v.get("loss_watch") or {}
+        out += vesper.recipe_problems(
+            args=v.get("OPTIMIZER_ARGS"),
+            selective=desc.key == "krea2" and "training_method=global_replay" in tokens and "selective_block_check=1" in tokens,
+            compensation="selective_compensation=1" in tokens, finetune=False,
+            accumulation=v.get("GRADIENT_ACCUMULATION") or 1, rate=v.get("LEARNING_RATE"),
+            ema=str(v.get("FAMILY_EMA") or desc.ema_default).split(" ")[0],
+            adaptive=bool(v.get("ADAPTIVE_LR")), per_image=bool(lw.get("per_image_lr")),
+            recaption=bool(lw.get("recaption")), early_stop=str(v.get("VALIDATION_EARLY_STOP") or "").lower() in ("1", "true", "on", "yes"),
+            staged=stage_mp(desc, v), warmup=bool(lw.get("warmup")),
+            scheduler=v.get("LR_SCHEDULER") or "constant", warmup_steps=v.get("LR_WARMUP_STEPS") or 0,
+            plain_lora=not (str(v.get("NETWORK_TYPE") or "").lower().startswith("lokr") or slider_on(desc, v)
+                           or edit_on(desc, v) or dop_on(desc, v) or multi_person_on(desc, v)))
+    from fizgig.training.optimizer_me import BOUNDED_ME
+    if _s(v.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
+        if (desc.key != "krea2" or ft_on(desc, v) or slider_on(desc, v) or edit_on(desc, v)
+                or getattr(desc, "trainable_dtype", "fp32") != "fp32"
+                or str(v.get("NETWORK_TYPE") or "").lower().startswith("lokr")
+                or precision_key(desc, v.get("FAMILY_PRECISION")) not in ("bf16", "int8")
+                or not 0 <= swap_blocks(v.get("blocks_swap", v.get("BLOCKS_SWAP"))) <= 26
+                or str(v.get("COMPILE_BLOCKS") or "").lower() != "off"
+                or batch_auto(desc, v) or v.get("INT8_ROTATED_BACKWARD")
+                or str(v.get("STAGE_MP") or "Off").lower() != "off"
+                or v.get("KREA2_AUTO_RECAPTION")
+                or str(v.get("KREA2_TRAINING_METHOD") or "Standard").lower() != "standard"
+                or v.get("FAMILY_FAST_ID") or (desc.train_areas and area_blocks(desc, v))
+                or dop_on(desc, v)):
+            out.append("Bounded ME candidate: use standard Krea 2 LoRA, explicit BF16/INT8, fixed block swap 0–26, compile off, no auto batch, staged data, replay, custom blocks or auto-recaption.")
+    if not ft_on(desc, v) and _s(v.get("OPTIMIZER_TYPE")).lower() == "puresoap":
+        from fizgig.training.optimizer_metadata import puresoap_kwargs
+        if getattr(desc, "trainable_dtype", "fp32") not in ("fp32", "bf16"):
+            out.append("PureSOAP requires FP32 or BF16 trainable LoRA matrix factors.")
+        if ("lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR")
+                and not slider_on(desc, v)):
+            out.append("PureSOAP currently supports standard LoRA only (not LoKR).")
+        try:
+            puresoap_kwargs(_s(v.get("OPTIMIZER_ARGS")))
+        except ValueError as exc:
+            out.append(str(exc))
     out += checks.network(v, lokr="lokr" in desc.network_types and str(v.get("NETWORK_TYPE", "")).startswith("LoKR"))
     out += checks.numbers(v)
     sm = v.get("samples") or {}
+    if sm.get("enabled"):
+        sp = desc.preview_speed()
+        speed_path = (v.get("models") or {}).get(sp.pref_key, "") if sp and sp.pref_key else ""
+        if speed_path and not os.path.isfile(speed_path):
+            out.append(f"Samples: {sp.name} file is missing: {speed_path}. Re-select it in Preferences or clear the setting to use plain previews.")
     if sm.get("enabled"):                # the Samples tab's boxes: "3,5" fell back to the default CFG with nothing said,
         for label, key, cast, least in (("Samples: CFG Scale", "cfg", float, 0),    # a seed was dropped, and steps
                                         ("Samples: Steps", "steps", int, 1),       # stopped the trainer at launch
@@ -2431,7 +2579,6 @@ def start_problems(desc, inputs):
     out += checks.dataset_config(v.get("DATASET_CONFIG"), must_exist=False)
     out += problems(desc, inputs)
     out += precision_problems(desc, inputs)
-    out += checks.learning_rate_range(v)
     out += multi_concept_problems(desc, v)
     out += dop_problems(desc, v)
     out += multi_person_problems(desc, v)
@@ -2451,9 +2598,12 @@ def start_problems(desc, inputs):
     swap = 0 if raw_swap.lower().startswith("auto") or not m else int(m.group())   # Auto always fits
     if not swaps_blocks(desc):
         swap = 0               # no block swap at all (no row on the form): a saved number loads without it, as it says
-    out += checks.run(v, blocks_swap=swap, swap_max=max(0, desc.n_blocks - 2), arch_label=desc.gui_label,
+    out += checks.run(v, blocks_swap=swap, swap_max=(max(0, desc.n_blocks - 2) if desc.swap_capacity is None else desc.swap_capacity), arch_label=desc.gui_label,
                       name_error=checks.tidy_name(v.get("LORA_NAME"))[1], numbers_checked=True)
     # a Preferences file an option asks for (H3's ref2va base, an Ostris adapter): set and on disk
+    background_problem = background_thinning_problem(desc, inputs)
+    if background_problem:
+        out.append(background_problem)
     miss = []
     option_tokens(desc, inputs, missing=miss)
     for key, opt in dict.fromkeys(miss):
@@ -2504,10 +2654,45 @@ def precision_problems(desc, inputs):
     """A Base precision picked by hand that the DiT file can't load at (MiniMax H3's int8 of its full unpruned file,
     #357), refused at Start with what to pick instead. Auto leaves such a
     precision out by itself (quant.plan with dit_path)."""
-    if len(desc.precisions) < 2 or not desc.driver or ft_on(desc, inputs):
+    try:
+        prec = precision_key(desc, inputs.get("FAMILY_PRECISION"))
+    except ValueError as exc:
+        return [str(exc)]
+    if getattr(desc, "key", "") == "krea2":
+        problem = krea2_swap_problem(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP")))
+        if problem:
+            return [problem]
+    if (getattr(desc, "key", "") == "krea2" and batch_size(desc, inputs) > 1
+            and prec not in ("auto", "int8", "refined_int4")
+            and "training_method=global_replay" in option_tokens(desc, inputs)[0]):
+        return ["Batched Krea 2 replay requires Native INT8 or Refined INT4."]
+    if len(desc.precisions) < 2 or not desc.driver:
         return []
-    prec = precision_key(desc, inputs.get("FAMILY_PRECISION"))
-    if prec == "auto":
+    if prec == "refined_int4":
+        from fizgig.krea2.refined_int4_archive import qualification_recipe, qualify_workload, ARCHIVE_BYTES
+        archive = _model(inputs, desc, "refined_int4_archive")
+        tokens = option_tokens(desc, inputs)[0]
+        errors = []
+        try:
+            qualification_recipe(family=desc.key, precision=prec, archive_path=archive,
+                                 global_replay="training_method=global_replay" in tokens,
+                                 selective="selective_block_check=1" in tokens,
+                                 optimizer=_s(inputs.get("OPTIMIZER_TYPE")),
+                                 swap=swap_blocks(inputs.get("blocks_swap", inputs.get("BLOCKS_SWAP"))),
+                                 allow_auto_swap=True,
+                                 auto_batch=batch_auto(desc, inputs),
+                                 auto_reclaim=reclaim_on(inputs.get("vram_reclaim")),
+                                 estimate_without_archive=bool(inputs.get("refined_on_demand")))
+            qualify_workload(inputs.get("NETWORK_DIM"), inputs.get("NETWORK_ALPHA"), inputs.get("megapixels"))
+        except ValueError as exc:
+            errors.append(str(exc))
+        if archive and not inputs.get("refined_on_demand") and (not os.path.isfile(archive) or os.path.getsize(archive) != ARCHIVE_BYTES):
+            errors.append("Refined INT4 archive is missing or has the wrong size. Set the locked local file in Preferences.")
+        if (ft_on(desc, inputs) or slider_on(desc, inputs) or edit_on(desc, inputs)
+                or str(inputs.get("NETWORK_TYPE") or "").startswith("LoKR")):
+            errors.append("Refined INT4 qualification needs ordinary fixed-batch LoRA training.")
+        return errors
+    if ft_on(desc, inputs) or prec == "auto":
         return []
     dit = _model(inputs, desc, "dit")
     toks = option_tokens(desc, inputs)[0]
@@ -2571,6 +2756,19 @@ def holdout_pick(desc, st, toml_text):
     own list from its restore point; your picked validation pictures; else Fizgig's even pick. Nothing (why says so)
     for runs that don't validate on a cached picture set: sliders, edits, fine-tunes, Fizgig LoRA Isolation, clips."""
     from fizgig.training import holdout as _ho
+    state = _s(st.get("RESUME_TRAINING"))
+    if state:                                  # a checkpoint owns this split, not the draft toggle
+        was = _ho.from_state(state)
+        if not was or not was.get("paths"):
+            return [], [], "", "the run being resumed held none out"
+        paths = was["paths"]
+        saved_names = was.get("names") or []
+        names = [saved_names[i] if i < len(saved_names) else os.path.basename(p) for i, p in enumerate(paths)]
+        gone = sum(not os.path.isfile(p) for p in paths)
+        # Retain missing identities too: an original/resized derivative may
+        # still exist. Do not select new pictures partway through a run.
+        return paths, names, "resume", (f"{gone} unavailable validation image(s) remain excluded from training"
+                                        if gone else "")
     if not holdout_on(st):
         return [], [], "", ""
     off = next((why for on, why in (
@@ -2582,15 +2780,6 @@ def holdout_pick(desc, st, toml_text):
         (not st.get("enable_cache", True), "Enable Cache is off")) if on), "")
     if off:
         return [], [], "", off
-    state = _s(st.get("RESUME_TRAINING"))
-    if state:                                # a resume: exactly the pictures held out before the pause
-        was = _ho.from_state(state)
-        if not was or not was.get("paths"):
-            return [], [], "", "the run being resumed held none out"
-        keep = [(p, n) for p, n in zip(was["paths"], was.get("names") or was["paths"]) if os.path.isfile(p)]
-        gone = len(was["paths"]) - len(keep)
-        return ([p for p, _n in keep], [n for _p, n in keep], "resume",
-                f"{gone} of them are no longer in the folder" if gone else "")
     try:
         cap = max(1, int(re.match(r"\d+", str(st.get("VALIDATION_IMAGES") or "4").strip()).group()))
     except (AttributeError, ValueError):
@@ -2604,6 +2793,12 @@ def plan(desc, inputs):
     """The whole launch: problems first (a plan with problems must not start), then the stages in order."""
     from fizgig.families.checks import tidy_name
     inputs = dict(inputs)
+    requested = _s(inputs.get("RESUME_TRAINING"))
+    if requested and not os.path.isfile(requested):
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(requested)
+        if resolved is not None:
+            inputs["RESUME_TRAINING"] = resolved
     if desc.key == "krea2":
         _family_values = inputs.get("FAMILY_OPTIONS") or {}
         _calibration_on = (_family_values.get("KREA2_DIRECTION_EDIT")
@@ -2615,19 +2810,14 @@ def plan(desc, inputs):
     if folder and not os.path.isabs(folder):
         inputs["image_folder"] = os.path.abspath(folder)     # the subprocesses run from the Fizgig folder
     inputs["LORA_NAME"] = tidy_name(_s(inputs.get("LORA_NAME")))[0]
-    if automagic(inputs) or prodigy(inputs):   # it owns the rate: Adaptive LR and the look warm-up are off
+    if automagic(inputs) or prodigy(inputs):   # native global rate controller; image loss weights are independent
         inputs["ADAPTIVE_LR"] = False
-        off = {"warmup": False} if prodigy(inputs) else {"per_image_lr": False, "warmup": False}
-        inputs["loss_watch"] = {**(inputs.get("loss_watch") or {}), **off}   # Prodigy: per-image LR is a loss weight
-    from fizgig.training.optimizers import (
-        MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, strip_muon_args, strip_prodigy_args,
-    )
-    raw_oargs = _s(inputs.get("OPTIMIZER_ARGS"))
-    if not prodigy(inputs) and raw_oargs:
-        raw_oargs = strip_prodigy_args(raw_oargs)
-    if not muon(inputs) and raw_oargs:
-        raw_oargs = strip_muon_args(raw_oargs)
-    if prodigy(inputs):
+    from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, PRODIGY_PLUS_DEFAULT_ARGS, builtin_optimizer_args
+    raw_oargs = builtin_optimizer_args(inputs.get("OPTIMIZER_TYPE"), inputs.get("OPTIMIZER_ARGS"))
+    if _s(inputs.get("OPTIMIZER_TYPE")).lower() == "prodigyplus":
+        inputs.update(LEARNING_RATE="1.0", ADAPTIVE_LR=False, FAMILY_EMA="Off", FAMILY_EMA_CPU=False,
+                      MAX_GRAD_NORM="0", OPTIMIZER_ARGS=raw_oargs or PRODIGY_PLUS_DEFAULT_ARGS)
+    elif prodigy(inputs):
         try:
             if float(inputs.get("LEARNING_RATE") or 0) < 0.1:
                 inputs["LEARNING_RATE"] = 1.0
@@ -2636,9 +2826,17 @@ def plan(desc, inputs):
         inputs["OPTIMIZER_ARGS"] = raw_oargs or PRODIGY_DEFAULT_ARGS
     elif muon(inputs):
         inputs["OPTIMIZER_ARGS"] = raw_oargs or MUON_DEFAULT_ARGS
+    elif _s(inputs.get("OPTIMIZER_TYPE")).lower() == "puresoap":
+        from fizgig.training.optimizers import PURESOAP_DEFAULT_ARGS, PURESOAP_DEFAULT_LR
+        # Preserve raw arguments for fail-closed validation, including stale advanced SOAP args.
+        inputs["OPTIMIZER_ARGS"] = _s(inputs.get("OPTIMIZER_ARGS")) or PURESOAP_DEFAULT_ARGS
+        if not _s(inputs.get("LEARNING_RATE")):
+            inputs["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if (inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING")) and (inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS")):
+        p.problems.append("Smart Bucketing and Balance Buckets are mutually exclusive.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
     if _cp:
         p.problems.append(_cp)
@@ -2656,6 +2854,10 @@ def plan(desc, inputs):
         paths, names, how, why = holdout_pick(desc, inputs, p.dataset_toml)
         holdout_paths = list(paths)
         p.files.append((hpath, _ho.content(paths, names, how, why)))
+        if why.startswith(("not found:", "picked images not found:")):
+            outcome = ("Using only the available picks." if how == "picked" else
+                       "Using an automatic hold-out if the dataset is large enough.")
+            p.warnings.append(f"Validation {why}. {outcome} Re-pick the images to change this.")
         if paths:
             inputs["_holdout_file"] = hpath
             p.dataset_toml = dataset_toml(desc, inputs)
@@ -2676,6 +2878,37 @@ def plan(desc, inputs):
         p.problems.append(f"Missing settings: {', '.join(missing)}")
     if p.problems:
         return p                        # nothing to write or run
+    # Freeze the geometry after hold-out selection, before preflight or any cache writes.
+    from fizgig.dataset import smart_bucketing as _sb
+    import toml as _toml
+    smart_requested = bool(inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING"))
+    balance_requested = bool(inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS"))
+    smart_active = (smart_requested and batch_size(desc, inputs) > 1
+                    and set(desc.media or ()) == {"photo"} and not detail_crop_sizes(desc, inputs)
+                    and not multi_person_on(desc, inputs) and not slider_on(desc, inputs) and not edit_on(desc, inputs)
+                    and not stage_mp(desc, inputs))
+    try:
+        smart_state = {}
+        if _s(inputs.get("RESUME_TRAINING")):
+            state_file = os.path.join(_s(inputs["RESUME_TRAINING"]), "training_state.json")
+            if os.path.isfile(state_file):
+                import json as _json
+                with open(state_file, encoding="utf-8") as f:
+                    smart_state = _json.load(f)
+        if smart_active:
+            p.dataset_toml, messages = _sb.prepare_toml(p.dataset_toml, desc, holdout_paths,
+                                                       saved_plans=smart_state.get("smart_bucket_plans"))
+            p.console.extend(line + "\n" for line in messages)
+        elif smart_requested:
+            p.console.append("[smart buckets] Native buckets retained for this run: fixed batch above 1 and ordinary still-image buckets are needed.\n")
+        smart_signature = _sb.signature(_toml.loads(p.dataset_toml)) if smart_active else None
+        if _s(inputs.get("RESUME_TRAINING")):
+            _sb.require_resume(smart_state.get("smart_bucket_layout"), smart_signature)
+            if bool(smart_state.get("balance_bucket_mode")) != balance_requested:
+                raise ValueError("Balance Buckets checkpoint mode changed; restore the saved mode or start from LoRA weights.")
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        p.problems.append(f"Bucketing: {e}")
+        return p
     p.files.append((inputs["DATASET_CONFIG"], p.dataset_toml))
     smp = stage_mp(desc, inputs)
     stage_cfg = ""
@@ -2731,12 +2964,19 @@ def plan(desc, inputs):
         # The first-stage cache has an unknown layout: don't omit its incremental
         # verification just because the main-resolution cache is complete.
         inputs["recache"] = True
+    if smart_signature and resuming and cache_checked is None and inputs.get("enable_cache", True):
+        inputs["recache"] = True  # unknown provenance must check the frozen bucket geometry
     if cache_checked is None and resuming and not inputs.get("recache") and inputs.get("enable_cache", True):
         # Legacy/complex layouts keep their established resume behavior: only
         # recheck when something is missing, instead of scanning every video/paired
         # image again on every resume. The strict fast path above covers plain photos.
         # Hold-outs are taken from this Start, not the returned list on disk.
         n = uncached_pictures(p.dataset_toml, held_paths=holdout_paths)
+        if desc.key == "krea2":
+            # Complex layouts (notably shuffled captions) have no fast provenance scan.
+            # An incremental cache pass validates fingerprint and variants, even on resume.
+            inputs["recache"] = True
+            p.console.append("[cache] Checking Krea 2 cache provenance before resume.\n")
         if n:
             inputs["recache"] = True
             p.console.append(f"[cache] {n} picture(s) have no cache - caching them before the run resumes.\n")
@@ -2774,3 +3014,28 @@ def plan(desc, inputs):
                   "--stage_blend", f"{STAGE_BLEND:g}"]
     p.stages.append(Stage("Training", train))
     return p
+
+
+def active_dataset_folders(desc, st, *, subs=None):
+    """The same source directories emitted as dataset blocks (excluding generated composites)."""
+    subs = run_subfolders(desc, st) if subs is None else subs
+    extra = st.get("extra_folders") or [] if desc.multi_concept else []
+    return sorted({os.path.abspath(f) for f in
+                   [_s(st.get("image_folder")), *extra, reg_folder(desc, st),
+                    *(p for _, p in subs)] if f})
+
+
+def form_dataset_folders(desc, values):
+    """Mirror the active dataset blocks, including subjects and regularisation."""
+    from fizgig.families import form
+    v = {**form.DEFAULTS, **values}
+    kind = form._kind(desc, v)
+    multi = bool(v.get("FAMILY_MULTICONCEPT")) and desc.multi_concept and kind not in ("edit", "slider")
+    st = {**v, "subfolders": bool(v.get("TRAIN_SUBFOLDERS")), "multiconcept": multi,
+          "extra_folders": [v.get(d) for d, _, _ in form.CONCEPT_ROWS[:form.concept_count(v)-1]] if multi else []}
+    st.update(FAMILY_FT=kind == "finetune", FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider")
+    if lora_reg_on(desc, st):
+        st.update(multiconcept=False, extra_folders=[], FAMILY_DOP=False, FAMILY_MULTI_PERSON=False)
+    return active_dataset_folders(desc, st)
+
+

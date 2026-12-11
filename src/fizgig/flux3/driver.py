@@ -171,14 +171,20 @@ class Flux3Driver(FamilyDriver):
         t = TS.logit_normal(torch.randn(1, generator=generator), spread, min_t, max_t).item()
         return min_t + (max_t - min_t) * S.shift(t)
 
-    def _forward(self, dit, xt, t, cond, h, w, refs=None):
+    def _forward(self, dit, xt, t, cond, h, w, refs=None, keep=None):
         device = xt.device
         ref = None
         if refs:              # as sampling.sample: each reference's tokens, its l axis -(1 + i), at time 0
             toks = [S.to_tokens(r.float()).to(device, torch.bfloat16) for r in refs]
             rids = [S.image_ids(r.shape[-2], r.shape[-1], device, ref_index=i) for i, r in enumerate(refs)]
             ref = (torch.cat(toks), torch.cat(rids))
-        packed = S.pack([[S.text_item(cond["tokens"], device), ref, (xt, S.image_ids(h, w, device))]])
+        ids = S.image_ids(h, w, device)
+        if keep is not None:
+            if refs:
+                raise ValueError("Flux 3 kept tokens require an unpaired image.")
+            xt = xt.index_select(0, keep.to(device))
+            ids = ids.index_select(0, keep.to(ids.device))
+        packed = S.pack([[S.text_item(cond["tokens"], device), ref, (xt, ids)]])
         packed.timesteps["image"].fill_(t)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=xt.is_cuda):
             if dit.flow_map:   # a distilled DiT predicts the jump to a target time; training uses the Base
@@ -186,12 +192,39 @@ class Flux3Driver(FamilyDriver):
             return dit(packed)
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0, loss_mask=None, prior=None):
+                      diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
+        from fizgig.families.thinning import parse_background_kept, select_tokens
+        frac = parse_background_kept(getattr(self, "options", {}).get("background_kept"))
+        thin = frac < 1 and torch.is_grad_enabled()
+        if thin and ((latents.ndim == 4 and latents.shape[0] != 1) or refs or diff_ref is not None or diff_weight):
+            raise ValueError("Flux 3 background thinning requires one unpaired training image.")
         h, w = latents.shape[-2:]
         x0 = S.to_tokens(latents.float())
         noise = torch.randn(x0.shape, generator=generator).to(latents.device)
         t = self._sample_t(generator, min_t, max_t, self.timestep_spread)
         xt = (1 - t) * x0 + t * noise
+        if thin and loss_mask is not None:
+            selection = loss_mask if thinning_mask is None else thinning_mask
+            if selection.ndim == 3:
+                selection = selection.unsqueeze(0)
+            keep, total = select_tokens(selection.to(x0.device), 1,
+                int(S.text_item(cond["tokens"], x0.device)[0].shape[0]), generator, frac)
+            steps = self._background_steps = getattr(self, "_background_steps", 0) + 1
+            if steps in (1, 10) or steps % 100 == 0:
+                import logging
+                logging.getLogger(__name__).info("[masks] Flux 3 background kept %.0f%%: %d/%d image tokens",
+                    frac * 100, total if keep is None else keep.numel(), total)
+            if keep is not None:
+                target = (noise - x0).index_select(0, keep)
+                weights = S.to_tokens(loss_mask.float().to(x0.device)).mean(-1).index_select(0, keep)
+                def run():
+                    return self._forward(dit, xt, t, cond, h, w, keep=keep).float()
+                base = prior_base(prior, loss_mask, run)
+                pred = run()
+                loss = weighted_loss((pred - target).square().mean(-1), weights)
+                if base is not None:
+                    loss = with_prior(loss, prior, base, (pred - base).square().mean(-1), weights)
+                return loss, {"t": t}
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, xt, t, cond, h, w, refs=refs))
         pred = self._forward(dit, xt, t, cond, h, w, refs=refs)
         target = noise - x0
@@ -219,10 +252,15 @@ class Flux3Driver(FamilyDriver):
         image and attention bounds), so nothing is padded."""
         return {"items": conds}
 
-    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None,
+                            thinning_mask=None):
         """Batch Size above 1: each picture's noise and t drawn as training_loss draws them, picture by picture, then
         one forward over the pictures packed as samples (each its own text, image and timestep). The loss is the
         pictures' mean: a mask weighs each picture's tokens on their own."""
+        from fizgig.families.thinning import parse_background_kept, thinned_batch_loss
+        if parse_background_kept(getattr(self, "options", {}).get("background_kept")) < 1 and torch.is_grad_enabled():
+            return thinned_batch_loss(self, dit, latents, cond, generator, min_t=min_t, max_t=max_t,
+                                      loss_mask=loss_mask, thinning_mask=thinning_mask)
         h, w = latents.shape[-2:]
         device = latents.device
         n = latents.shape[0]

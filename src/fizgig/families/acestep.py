@@ -69,6 +69,7 @@ ACESTEP15 = FamilyDescription(
     bucket_step=1,
     native_megapixels=1.0,
 
+    swap_supported=False,             # the audio driver does not stream blocks
     n_blocks=32,                      # config.json num_hidden_layers
     block_prefix="layers",
     block_note="32 DiT layers, sliding-window (even) and full (odd) self-attention, each with cross-attention to "

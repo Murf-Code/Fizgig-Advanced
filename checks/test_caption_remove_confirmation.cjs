@@ -48,7 +48,7 @@ const opener=new Element("button");opener.isConnected=true;opener.focus();
 const context={el,document,Promise,studioTokens:caption=>String(caption||"").split("\n")[0].split(",").map(s=>s.trim()).filter(Boolean),
   studioCaptionMode:it=>it.mode||"tags",studioUnique:tags=>[...new Map(tags.map(t=>[t.toLowerCase(),t])).values()],
   studioCompose:(caption,tags)=>tags.join(", ")+(String(caption||"").match(/\n[\s\S]*$/)?.[0]||""),
-  capItemFolder:it=>"dataset"};
+  capItemFolder:it=>"dataset",capItemName:it=>String(it.name).split("/").at(-1)};
 vm.runInNewContext(source+"\nthis.confirmRemoval=captionConfirmRemoval;this.tagConfirmation=captionTagRemovalConfirmation;",context);
 const confirmRemoval=context.confirmRemoval;
 const event=(key,target=null)=>({key,target,preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;}});
@@ -184,8 +184,68 @@ const buttons=()=>{
   assert.match(app,/if\(!\(await captionConfirmRemoval\(/);
   assert.match(app,/const removePickedTags=async\(onlyTag=null\)=>/);
   assert.match(app,/menuAction\('Remove "'\+tag\+'"',\(\)=>void removePickedTags\(tag\)/);
-  assert.match(app,/const deletePickedTags=async\(contextTag=null\)=>/);
+  assert.match(app,/const deletePickedTags=async\(contextTag=null,graphTags=null\)=>/);
   assert.match(app,/async function capRemove\(it, card, status\)/);
   assert.match(app,/title:"Remove "\+donors\.length\+" duplicate image"/);
-  console.log("Caption removal confirmation interaction and route checks passed");
+  // Run the actual branch-local deletion function, not only its signature.
+  const start=app.indexOf("  const deletePickedTags=async(contextTag=null,graphTags=null)=>{");
+  const end=app.indexOf("  const removeAllTagSelection=",start);
+  assert(start>=0&&end>start);
+  const exercise=async({graph=false,reviewed=[],drafts=[],allow=true}={})=>{
+    const items=[
+      {path:"a",name:"a.png",caption:"cat, dog"},
+      {path:"b",name:"b.png",caption:"cat, fox"},
+      {path:"c",name:"c.png",caption:"bird"},
+      {path:"d",name:"d.png",caption:"cat",mode:"prose"}
+    ];
+    const calls=[],messages=[],prompts=[];
+    const deps={
+      S:{cap:{items,studioReviewed:new Set(reviewed),studioDrafts:new Map(drafts)}},
+      selectionState:new Set(["cat"]),imageTargets:()=>[items[0]],
+      studioCaptionMode:it=>it.mode||"tags",
+      studioTokens:caption=>String(caption||"").split(",").map(s=>s.trim()).filter(Boolean),
+      studioCompose:(caption,tags)=>tags.join(", "),
+      capItemFolder:()=>"dataset",capItemName:it=>String(it.name).split("/").at(-1),say:msg=>messages.push(msg),
+      captionConfirmRemoval:async options=>{prompts.push(options);return allow;},
+      captionTagRemovalConfirmation:context.tagConfirmation,
+      captionTagRemovalTitle:(_tags,n)=>"Remove tags from "+n+" images?",
+      api:async(path,body)=>calls.push({path,body}),ext:".txt",
+      studioRecord:()=>{},renderCaptions:()=>{}
+    };
+    const remove=new Function(...Object.keys(deps),app.slice(start,end)+"\nreturn deletePickedTags;")(...Object.values(deps));
+    await (graph?remove(null,["cat"]):remove());
+    return {items,calls,messages,prompts};
+  };
+  let outcome=await exercise();
+  assert.equal(outcome.calls.length,1);
+  assert.deepEqual(outcome.calls[0].body.edits.map(e=>e.name),["a.png","b.png"]);
+  assert.equal(outcome.items[1].caption,"fox");
+  assert.equal(outcome.items[3].caption,"cat");
+  assert.match(outcome.prompts[0].detail,/Across the entire dataset/);
+  outcome=await exercise({reviewed:["b"]});
+  assert.equal(outcome.calls.length,0);
+  assert.match(outcome.messages[0],/Unlock reviewed/);
+  outcome=await exercise({drafts:[["b","cat, draft"]]});
+  assert.equal(outcome.calls.length,0);
+  assert.match(outcome.messages[0],/Save caption drafts/);
+  outcome=await exercise({allow:false});
+  assert.equal(outcome.calls.length,0);
+  assert.equal(outcome.items[0].caption,"cat, dog");
+  outcome=await exercise({graph:true});
+  assert.deepEqual(outcome.calls[0].body.edits.map(e=>e.name),["a.png","b.png"]);
+  assert.match(outcome.prompts[0].detail,/Across the entire dataset/);
+  assert.equal(outcome.items[3].caption,"cat");
+  outcome=await exercise({graph:true,reviewed:["b"]});
+  assert.equal(outcome.calls.length,0);
+  assert.match(outcome.messages[0],/Unlock reviewed/);
+  outcome=await exercise({graph:true,drafts:[["b","cat, draft"]]});
+  assert.equal(outcome.calls.length,0);
+  assert.match(outcome.messages[0],/Save caption drafts/);
+  outcome=await exercise({graph:true,allow:false});
+  assert.equal(outcome.calls.length,0);
+  assert.equal(outcome.items[0].caption,"cat, dog");
+  assert.match(app,/Remove Selected Tags from All Images/);
+  assert.match(app,/handled\(\);void removeAllTagSelection\(\);return;/);
+  assert.match(app,/selectionState\.add\(tag\);\s*syncAllTagSelection\(\);\s*S\.cap\.studioTagFocus="all"/);
+  console.log("Caption removal confirmation and whole-dataset All Tags and graph removal checks passed");
 })().catch(e=>{console.error(e);process.exitCode=1;});

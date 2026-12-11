@@ -118,6 +118,11 @@ if not defined HIP_VISIBLE_DEVICES if exist "%~dp0venv\Scripts\python.exe" (
 )
 if defined HIP_VISIBLE_DEVICES echo [AMD-ROCm] HIP_VISIBLE_DEVICES=!HIP_VISIBLE_DEVICES!
 
+if defined FIZGIG_NATIVE_ARGS (
+    "%~dp0venv\Scripts\python.exe" "%~dp0launch_native.py" --prepared
+    exit /b !errorlevel!
+)
+
 if /I "!AMD_MODE!"=="check" (
     "%~dp0venv\Scripts\python.exe" "%~dp0src\fizgig\scripts\amd_check.py" !AMD_ARGS!
     pause

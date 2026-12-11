@@ -11,6 +11,7 @@ const {JSDOM} = require("jsdom"); const fs = require("fs");
 const dom = new JSDOM("<body><div id='host'></div></body>");
 global.window = dom.window; global.document = dom.window.document;
 global.ResizeObserver = class { observe() {} }; global.requestAnimationFrame = (f) => f();
+const CaptionStudioTrainingPicks = require(process.env.STATIC + "/caption_studio_training_picks.js");
 const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
   return src.slice(a, src.indexOf("\n}\n", i) + 3); };

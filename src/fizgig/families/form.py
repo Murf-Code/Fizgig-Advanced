@@ -23,6 +23,7 @@ import os
 from fizgig.families import launch
 from fizgig.families.description import POLORA_CHOICE_LABEL
 from fizgig.training import timestep_spread as TS
+from fizgig.training.best_checkpoint import DEFAULT_WINDOW as BEST_CHECKPOINT_DEFAULT_WINDOW
 
 ADAPTIVE_MIN = ("1e-5", "5e-5", "1e-4", "2e-4", "3e-4")
 ADAPTIVE_MAX = ("1e-4", "2e-4", "3e-4", "4e-4")
@@ -47,7 +48,7 @@ CAPTION_DROPOUTS = ("Off", "0.05", "0.10 (strong)")
 # rows that belong together, drawn as one box each on the Training tab (app.js renderSection): the box sits where its
 # first row is, its rows side by side, their hints behind its ?
 ROW_GROUPS = (
-    ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")),
+    ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR")),
     ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR")),
     ("length", "Length", ("MAX_TRAIN_EPOCHS", "SEED")),
     ("size", "Picture size", ("DATASET_MEGAPIXELS", "CLIP_MEGAPIXELS", "STAGE_MP", "STAGE_UNTIL")),
@@ -55,7 +56,7 @@ ROW_GROUPS = (
     ("states", "Save state", ("SAVE_STATE", "SAVE_STATE_ON_TRAIN_END", "KEEP_LAST_N_STATES")),
     ("gradients", "Gradients", ("GRADIENT_ACCUMULATION", "MAX_GRAD_NORM")),
     ("schedule", "Learning-rate schedule", ("LR_SCHEDULER", "LR_WARMUP_STEPS")),
-    ("buckets", "Buckets", ("ENABLE_BUCKET", "BUCKET_NO_UPSCALE")),
+    ("buckets", "Buckets", ("ENABLE_BUCKET", "SMART_BUCKETING", "BALANCE_BUCKETS", "BUCKET_NO_UPSCALE")),
     ("metadata", "Metadata (saved in the LoRA)", ("METADATA_TITLE", "METADATA_AUTHOR", "METADATA_DESCRIPTION",
                                                   "METADATA_LICENSE", "METADATA_TAGS", "METADATA_TRIGGER_PHRASE",
                                                   "METADATA_THUMBNAIL")),
@@ -85,26 +86,36 @@ OPTIMIZER_TYPE_TIP = ("How the LoRA's weights are updated each step. Some types 
 OPTIMIZER_TYPE_TIPS = {
     "adamw8bit": "AdamW with 8-bit optimizer state. Fizgig's default and the usual recipe.",
     "adamw": "AdamW with full-precision state. Uses more VRAM than the 8-bit version.",
+    "adamw_me": "Experimental Matrix recipe: 32 MiB bounded foreach groups. Rank64 isolated workspace 907.72 to 32 MiB versus unbounded foreach; fused AdamW measured zero warm extra allocation.",
+    "adamw8bit_me": "Legacy selection: uses native AdamW8bit. No separate ME implementation.",
+    "lion_me": "Experimental FP32 Lion bounded dispatch, 128 MiB gradient staging; starting LR 0.000025. Faster than the native FP32 control in the isolated rank64 benchmark, not necessarily less resident memory.",
+    "ademamix_me": "Experimental FP32 AdEMAMix bounded dispatch, 32 MiB gradient staging; starting LR 0.00025. Additional moment packing and FP32 state are charged in the planner.",
     "adafactor": "Factored state, much smaller than AdamW's. The default for full fine-tunes. Uses the Learning Rate box.",
+    "came": "Confidence-guided updates with factored state. Uses the Learning Rate box, Adaptive LR, and the scheduler. "
+            "Updates can be larger than AdamW's at the same rate.",
     "pagedadamw8bit": "AdamW 8-bit that can page optimizer state to RAM if VRAM gets tight.",
     "ademamix8bit": "Like AdamW 8-bit, with a second slow average, aimed at longer runs.",
     "pagedademamix8bit": "AdEMAMix 8-bit that can page optimizer state to RAM if VRAM gets tight.",
     "lion8bit": "Lion with 8-bit state. Use about a tenth of the usual AdamW learning rate.",
     "polora": "Trains each LoRA down/up pair together and sets its own step size. Usual starting point: LR 2e-2 and Magnitude 3.",
     "automagic3": "Sets its own learning rate from the update signs. The Learning Rate box is only the start; 1e-6 is recommended.",
+    "prodigyplus": "Adaptive rate and averaged export weights; EMA and gradient clipping are off.",
     "prodigy": "Estimates its own learning rate. The Learning Rate box is locked to 1.0 (a multiplier).",
+    "muon_me": "Memory-efficient FP32 Muon, bounded workspace; use your Muon learning rate.",
+    "polaris_me": "Memory-efficient PoLoRA, bounded workspace; start at LR 2e-2 and Magnitude 3.",
     "muon": "Orthogonalized momentum, with step size matched to AdamW, so the usual AdamW learning rates apply.",
-    "soap": "Adam run in Shampoo's eigenbasis. Uses more memory and is slower than AdamW; AdamW learning rates apply.",
+    "puresoap": "Bounded SOAP for FP32 or BF16 LoRA matrices. Axes larger than the cap skip preconditioning. Tested cap 512; start at LR 0.00025.",
+    "soap": "Legacy SOAP with advanced options. Large or unrestricted covariance matrices can use enormous VRAM.",
     "lora_tsd": "Trains each LoRA down/up pair together by spectral descent. Starts at LR 5e-3 with magnitude_scale=3 "
                 "in Optimizer Args (bigger steps); each step's change is capped, and the cap grows with it.",
     "automagic4": "Like Automagic v3, sets its own learning rate, and evens out how hard each weight is pushed. Start at 1e-6.",
 }
 OPTIMIZER_ARGS_TIP = ("Extra settings as key=value words, passed to the optimizer. Leave blank unless you know what "
                       "to set; some optimizers fill their own defaults here.")
-POLORA_MAGNITUDE_HINT = "How big each PoLoRA update is, on top of the learning rate. Empty: 1.0."
-POLORA_MAGNITUDE_TIP = ("PoLoRA's magnitude_scale: how big each update is, on top of the learning rate. Higher learns "
-                        "faster but can overcook; 2.5-3 works well at LR 2e-2. Empty uses 1.0. Adaptive LR and "
-                        "per-image LR scale this, rather than replacing it.")
+POLORA_MAGNITUDE_HINT = "Scales the optimizer update size."
+POLORA_MAGNITUDE_TIP = ("Magnitude scales update strength in addition to the learning rate. For LoRA-TSD and "
+                        "Vesper-ME it also scales the update cap. Higher values can overcook training. "
+                        "The optimizer's real default is shown when no explicit argument is set.")
 POLORA_CURL_HINT = "How slowly PoLoRA updates its sense of the loss's curve. Empty: 0.99."
 POLORA_CURL_TIP = ("PoLoRA's curvature_beta: how slowly it updates its sense of the loss's curve, between 0 and 1. "
                    "Higher (0.99) is smoother and steadier; lower reacts faster but is noisier. Empty uses 0.99.")
@@ -155,11 +166,11 @@ DEFAULTS = {
     "SAVE_LATER": False, "SAVE_UNTIL_EPOCH": "10", "SAVE_EVERY_AFTER": "1",
     "SEED": "42", "BLOCKS_SWAP": "Auto (detect from GPU)", "RESUME_TRAINING": "", "OPTIMIZER_TYPE": "adamw8bit",
     "OPTIMIZER_ARGS": "", "GRADIENT_ACCUMULATION": "1", "BATCH_SIZE": "1", "MAX_GRAD_NORM": "1.0", "LR_SCHEDULER": "constant",
-    "LR_WARMUP_STEPS": "", "VALIDATION_LOSS": False, "VALIDATION_IMAGES": "4", "VALIDATION_GROUPS": "1", "VALIDATION_TIMESTEPS": "4",
+    "LR_WARMUP_STEPS": "", "VALIDATION_LOSS": False, "VALIDATION_IMAGES": "2", "VALIDATION_GROUPS": "2", "VALIDATION_TIMESTEPS": "4",
     "VALIDATION_SEED": "42", "VALIDATION_EVERY_STEPS": "0", "VALIDATION_PICKED": [], "VALIDATION_HOLDOUT": True, "INT8_ROTATED_BACKWARD": False,
-    "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True,
+    "POLORA_MAGNITUDE": "", "POLORA_CURVATURE": "", "POLORA_COMPILE": True, "PURESOAP_BOUND": "512",
     "VALIDATION_EARLY_STOP": False, "VALIDATION_PATIENCE": "3",
-    "BEST_CHECKPOINT_MODE": "Off", "BEST_CHECKPOINT_WINDOW": "32",
+    "BEST_CHECKPOINT_MODE": "Off", "BEST_CHECKPOINT_WINDOW": str(BEST_CHECKPOINT_DEFAULT_WINDOW),
     "BEST_CHECKPOINT_COOLDOWN": "100", "BEST_CHECKPOINT_MIN_DELTA": "0.5",
     "ADAPTIVE_LR": False, "ADAPTIVE_LR_ON_VAL": True, "ADAPTIVE_LR_MIN": "1e-5", "ADAPTIVE_LR_MAX": "4e-4",
     "CONTEXT_LORA_PATH": "", "CONTEXT_LORA_STRENGTH": "1.0", "FAMILY_DOP": False, "FAMILY_MULTI_PERSON": False, "FAMILY_DOP_TRIGGER": "",
@@ -172,7 +183,7 @@ DEFAULTS = {
     "SAVE_STATE_ON_TRAIN_END": True, "KEEP_LAST_N_STATES": "2", "KREA2_LOSS_WATCH": False,
     "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False, "TRAIN_SUBFOLDERS": False, "FOLDER_BALANCE": False, "FOLDER_OPTS": {}, "CAPTION_TRIGGER_WORD": "",
     "RECAPTION_FIRST": "Training caption (person or character)", "RECAPTION_SECOND": "Exhaustive detail (person or character)", "KREA2_WARMUP_LOOK": False,
-    "FAMILY_PRECISION": launch.PRECISION_LABELS["auto"], "FAMILY_EMA": "0.98 (recommended)",
+    "FAMILY_PRECISION": launch.PRECISION_LABELS["auto"], "FAMILY_EMA": "0.98 (recommended)", "FAMILY_EMA_CPU": False,
     "FAMILY_TRAINING_ADAPTER": True, "FAMILY_KIND": "standard", "FAMILY_FAST_ID": False,
     "FAMILY_MULTICONCEPT": False, "FAMILY_CONCEPT_DIR": "", "FAMILY_CONCEPT_COUNT": "2 subjects",
     "FAMILY_CONCEPT_DIR3": "", "FAMILY_CONCEPT_DIR4": "", "FAMILY_CONCEPT_BALANCE": False,
@@ -185,8 +196,8 @@ DEFAULTS = {
     "FAMILY_FT_ROTATIONS": "10", "FAMILY_FT_SAVE_EVERY": "1", "FAMILY_FT_ROTATE_EVERY": "1",
     "FAMILY_FT_FUSED": True, "FAMILY_FT_OPTIMIZER": "Adafactor (recommended)", "FAMILY_FT_REG_DIR": "",
     "FAMILY_FT_REG_MULT": "0.2",
-    "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
-    "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True,
+    "FAMILY_REG_ON": False, "FAMILY_REG_DIR": "", "FAMILY_REG_CAPTION": "", "FAMILY_REG_MULT": "1.0", "FAMILY_REG_USE": REG_MATCH,
+    "DATASET_MEGAPIXELS": "0.25", "DATASET_CAPTION_EXT": ".txt", "ENABLE_BUCKET": True, "BUCKET_NO_UPSCALE": True, "SMART_BUCKETING": False, "BALANCE_BUCKETS": False,
     "ENABLE_CACHE": True, "MASKED_TRAINING": False, "MASK_FLOOR": "0.1 (recommended)", "MASK_PRIOR": "Off", "FACE_BOOST": False, "FACE_BOOST_AREA": "Face and hair",
     "TAG_SHUFFLE": False, "TAG_KEEP_FIRST": "1", "TAG_DROPOUT": "0", "CAPTION_DROPOUT": "Off", "TAG_VARIANTS": "4",
     "TAG_VARIANT_CAP": "8",
@@ -225,10 +236,32 @@ def _recaption_key(label, default):
 VALIDATION_N_DEFAULT = 500          # How often to check > Every N steps: the box's first value
 
 
+# UI labels only: preserve the optimizer keys used by presets, queues and resumes.
+OPTIMIZER_CHOICE_LABELS = {
+    "adamw8bit": "AdamW8bit", "adamw": "AdamW",
+    "muon_me": "Muon-ME", "muon": "Muon",
+    "polaris_me": "Polaris-ME", "polora": POLORA_CHOICE_LABEL,
+    "lora_tsd": "LoRA-TSD", "puresoap": "PureSOAP",
+    "adafactor": "Adafactor", "came": "CAME", "pagedadamw8bit": "Paged AdamW8bit",
+    "ademamix8bit": "AdEMAMix8bit", "pagedademamix8bit": "Paged AdEMAMix8bit",
+    "lion8bit": "Lion8bit", "prodigy": "Prodigy", "prodigyplus": "Prodigy + Schedule-Free",
+    "automagic4": "Automagic v4", "automagic3": "Automagic v3",
+    "adamw_me": "AdamW-ME (experimental)",
+    "adamw8bit_me": "AdamW8bit (legacy selection)",
+    "lion_me": "Lion-ME (experimental)", "ademamix_me": "AdEMAMix-ME (experimental)",
+    "soap": "SOAP (legacy run)",
+}
+
+# Common choices first, related implementations adjacent, experimental variants last.
+_OPTIMIZER_UI_ORDER = tuple(OPTIMIZER_CHOICE_LABELS)
+
+
 def _optimizers():
-    from fizgig.training.optimizers import available_optimizers
+    from fizgig.training.optimizer_metadata import available_optimizers
     try:
-        return list(available_optimizers(probe=False))
+        names = [name for name in available_optimizers(probe=False) if name != "soap"]
+        order = {name: i for i, name in enumerate(_OPTIMIZER_UI_ORDER)}
+        return sorted(names, key=lambda name: order.get(name, len(order)))
     except Exception:
         return ["adamw8bit", "adamw"]
 
@@ -239,6 +272,9 @@ _BLOCK_GROUPS = {}
 def _block_groups(desc):
     """The family's block map as the Custom picker shows it: [{label, blocks: [{id, label}]}] (kept per family -
     loading the driver to read it takes a second)."""
+    if desc.train_block_groups:
+        return [{"label": label, "blocks": [{"id": key, "label": text} for key, text in blocks]}
+                for label, blocks in desc.train_block_groups]
     if desc.key not in _BLOCK_GROUPS:
         try:
             _BLOCK_GROUPS[desc.key] = [{"label": g.label.split()[0], "blocks": [
@@ -405,11 +441,9 @@ def form(desc):
     if desc.adaptive_lr:
         params += [
             _row("ADAPTIVE_LR", "Adaptive LR (auto-adjust based on loss, gradient clipping & weight-norm growth)",
-                 "check", "When on, the Learning Rate box is ignored: the run starts at the geometric midpoint of "
-                 "Min and Max and the watcher sets the rate from there."),
-            # the usual values, with Other... for one of your own (as Blocks Swap): any positive number, 1e-5 style too
-            _row("ADAPTIVE_LR_MIN", "Min LR", "combo", choices=ADAPTIVE_MIN),
-            _row("ADAPTIVE_LR_MAX", "Max LR", "combo", choices=ADAPTIVE_MAX),
+
+                 "check", "Starts at your Learning Rate and adjusts using loss and stability feedback. "
+                 "No manual minimum or maximum is needed."),
         ]
     if desc.train_areas:
         names = [a[0] for a in desc.train_areas]
@@ -431,7 +465,9 @@ def form(desc):
         params.append(_row("TIMESTEP_SPREAD", "Timestep focus", "choice", "Which noise levels training practises "
                            "most. Model default is the model's own usual mix.",
                            [TS.LABELS[k] for k in desc.timestep_spread], TS.LABELS["default"],
-                           aliases=spread_aliases(desc)))
+                           aliases=spread_aliases(desc),
+                           timestep_map=TS.preview_spec(desc.key, desc.bucket_step, bool(desc.train_areas),
+                                                        dict(kinds(desc)).get("finetune", ""))))
     params += [
         _row("NETWORK_DIM", "Network Dim (Rank)"),
         _row("NETWORK_ALPHA", "Network Alpha"),
@@ -475,10 +511,13 @@ def form(desc):
                  "Follows every image's loss through the run. Most images do their work early and are simply learned "
                  "by the end, which is what you want; a few stay hard, often because the caption doesn't match the "
                  "picture. Each image's progress, with its thumbnail and its caption to edit, is under Per-image loss "
-                 "on the run card while it trains, and in Runs & outputs."),
+                 "on the run card while it trains, and in Runs & outputs. Works with every compatible optimizer; "
+                 "tracking alone does not enable per-image adaptive LR."),
             _row("KREA2_PER_IMAGE_LR", "Per-image adaptive LR (throttle stuck images, boost healthy learned ones)",
                  "check", "Images that stay hard without improving train more gently (x0.7, then x0.5 down to x0.25); "
-                 "mined-out ones ease off (x0.6) and healthy learned ones get a gentle boost (x1.1). Batch size 1."),
+                 "mined-out ones ease off (x0.6) and healthy learned ones get a gentle boost (x1.1). "
+                 "These are per-image loss weights, not guaranteed changes in optimizer step size. Works with batched "
+                 "training where the driver supplies individual losses; the optimizer retains its native LR controller."),
             _row("KREA2_WARMUP_LOOK", "Warm up look outliers (unusual angles ease in at low LR - needs a Look "
                  "Filter scan)", "check", "Person LoRAs: images the Image Prep Look Filter scored as look outliers (tight angles, "
                  "profiles - real but unusual) start at x0.4 and ramp to x1.0 over the first ~4 epochs, so they refine "
@@ -598,9 +637,12 @@ def form(desc):
                 "and Fizgig LoRA Isolation, so the choices above are set aside while it is on.",
                 fold="lorareg", fold_label=REG_FOLD, fold_on="FAMILY_REG_ON"),
            _row("FAMILY_REG_DIR", "Regularisation pictures", "folder",
-                "Real pictures, each with a caption file that describes it and does not use your trigger word. Not "
+                "Real pictures, each with its own caption or the fallback caption below, without your trigger word. Not "
                 "pictures the model made: those teach it its own mistakes. Aim for at least as many as your "
                 "training pictures.", upload=True, start="data", fold="lorareg"),
+           _row("FAMILY_REG_CAPTION", "Caption for pictures without one", "entry",
+                "Optional class caption for regularisation pictures with missing or empty caption files. "
+                "Existing captions are preserved. Leave blank to require individual captions.", fold="lorareg"),
            _row("FAMILY_REG_MULT", "Regularisation LR ×", "combo",
                 "The regularisation pictures train at this fraction of the learning rate. 1.0 trains them as firmly "
                 "as your own pictures; lower makes them a lighter anchor.", choices=FT_REG_MULT, fold="lorareg"),
@@ -615,7 +657,10 @@ def form(desc):
     if desc.ema_default:
         params.append(_row("FAMILY_EMA", "Weight averaging (EMA)", "choice", desc.ema_hint or EMA_HINT,
                            EMA + ((EMA_SHORT,) if desc.ema_short_run else ())))
-    # the on/off tiles together at the bottom of the card, under every plain box (Adaptive LR stays beside its Min/Max)
+        params.append(_row("FAMILY_EMA_CPU", "Store EMA in system RAM (experimental)", "check",
+                           "Keep the running average in system RAM, using pinned asynchronous copies. "
+                           "The VRAM plan keeps its conservative allowance until GPU qualification."))
+    # the on/off tiles together at the bottom of the card, under every plain box
     TILES = ("KREA2_LOSS_WATCH", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")
     UNDER = ("RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
@@ -629,9 +674,11 @@ def form(desc):
                  "product, a pet).\n\n"
                  "Save a black-and-white mask beside a picture, named after it with -masklabel added: photo.jpg -> "
                  "photo-masklabel.png. White is trained fully, grey partly, black only as much as the setting "
-                 "below. The picture itself still trains whole.\n\n"
-                 "Pictures without a mask train as normal. Masks made in OneTrainer work as they are.",
+                 "below. " + ("With Background set to All, the picture still trains whole.\n\n"
+                              if desc.key == "krea2" else "The picture itself still trains whole.\n\n")
+                 + "Pictures without a mask train as normal. Masks made in OneTrainer work as they are.",
                  link={"href": GUIDE_MASKS, "text": "How to make masks"}),
+            *by_section("training", "masks", "lora"),
             _row("MASK_FLOOR", "How much outside the mask counts", "choice",
                  "0.1 keeps a little of the background, so the LoRA still knows your subject sits in a scene. "
                  "0 ignores it completely - then a very small mask trains hard on a few spots.", launch.MASK_FLOORS),
@@ -805,11 +852,14 @@ def form(desc):
             _row("_ft_to_lora", "To share a fine-tune as ordinary LoRAs (several ranks at once), use Extract > From a "
                  "fine-tune with the checkpoint it saves.", "note"),
         ])
-    precisions = ["auto"] + [p for p in ("bf16", "int8", "nf4", "hqq") if p in desc.precisions]
+    precisions = ["auto"] + [p for p in ("bf16", "int8", "refined_int4", "nf4", "hqq") if p in desc.precisions and not (desc.key == "krea2" and p == "nf4")]
     labels = {**launch.PRECISION_LABELS, **dict(desc.precision_labels or ())}
     add("memory", "Memory & Precision", "training", [
-        _row("BLOCKS_SWAP", "Blocks Swap", "combo", "Auto plans the fewest swapped blocks that fit your free VRAM.",
-             SWAP) if launch.swaps_blocks(desc) else None,       # SDXL, Anima, ACE-Step: no block swap to set
+        _row("BLOCKS_SWAP", "Blocks Swap", "combo",
+             ("H2D-only frozen Linear streaming. Choose an explicit count; Auto stays off until GPU memory estimates are validated."
+              if not desc.swap_auto_qualified else "Auto plans the fewest swapped blocks that fit your free VRAM."),
+             (("Auto (detect from GPU)",) + tuple(str(n) for n in range((desc.swap_capacity if desc.swap_capacity is not None else 26) + 1)))
+             if desc.key == "krea2" or desc.swap_capacity is not None else SWAP) if launch.swaps_blocks(desc) else None,
         _row("FAMILY_PRECISION", desc.precision_label or "Base precision", "choice", desc.precision_hint,
              [labels[p] for p in precisions], default=labels["auto"]) if len(desc.precisions) > 1 else None,
         _row("INT8_ROTATED_BACKWARD", "Rotated INT8 backward (experimental)", "check",
@@ -819,6 +869,7 @@ def form(desc):
              "only works with INT8 (with Auto, only when Auto picks INT8).",
              warn="Experimental: the gradients are less exact, which may harm likeness. Compare against a run "
                   "with it off before you rely on it.") if "int8" in desc.precisions else None,
+        *by_section("training", "memory", "lora"),
         _row("COMPILE_BLOCKS", "Compile Blocks", "choice", desc.compile_hint, ["Auto", "On", "Off"])
         if desc.compiles else None,
         _row("RESUME_TRAINING", "Resume Training", "folder", "Empty for a normal run. The easy way to carry "
@@ -831,9 +882,14 @@ def form(desc):
         _row("KEEP_LAST_N_STATES", "Keep last N states", hint="States are big (a LoRA plus its optimizer)."),
     ])
     add("optimizer", "Optimizer", "training", [
-        _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=_optimizers(),
-             choice_labels={"polora": POLORA_CHOICE_LABEL}, choice_tips=OPTIMIZER_TYPE_TIPS),
+        _row("OPTIMIZER_TYPE", "Optimizer Type", "choice", tip=OPTIMIZER_TYPE_TIP, choices=[o for o in _optimizers() if desc.key == "krea2" or o not in ("adamw_me", "lion_me", "ademamix_me")],
+             choice_labels=OPTIMIZER_CHOICE_LABELS, choice_tips=OPTIMIZER_TYPE_TIPS),
         _row("OPTIMIZER_ARGS", "Optimizer Args", tip=OPTIMIZER_ARGS_TIP),
+        _row("PURESOAP_BOUND", "Preconditioning cap", "combo", choices=("256", "512", "1024", "1536", "2048", "3072"),
+             hint="512 recommended. Larger caps can sharply increase VRAM and training time.",
+             tip="Preconditions matrix axes at or below this size. Memory changes only when another axis "
+                 "becomes eligible; covariance memory grows quadratically with axis size. Higher caps "
+                 "may change learning and are not GPU-validated. Other… accepts 1–3072; resume requires the original cap."),
         # PoLoRA's own settings as boxes (shown with PoLoRA only): each one IS its Optimizer Args word, kept in step
         # both ways (app.js POLORA_BOXES; state() reads the args back), so the args stay the one record
         _row("POLORA_MAGNITUDE", "Magnitude", hint=POLORA_MAGNITUDE_HINT, tip=POLORA_MAGNITUDE_TIP),
@@ -851,7 +907,9 @@ def form(desc):
     ], collapsed=True)
     add("other", "Other Options", "training", [
         _row("DATASET_CAPTION_EXT", "Caption Extension"),
-        _row("ENABLE_BUCKET", "Enable Bucket", "check"),
+        _row("ENABLE_BUCKET", "Enable Buckets", "check", "Traditional resolution buckets; train every image, including incomplete final batches."),
+        _row("SMART_BUCKETING", "Smart Bucketing", "check", "Fill incomplete batches by grouping similar resolutions. Preserves No Upscale; may reduce individual pixel area by up to 15% and add up to 5% relative cropping. Analyzed at Start.") if desc.batch_training and pictures else None,
+        _row("BALANCE_BUCKETS", "Balance Buckets", "check", "Preserve native resolutions, repeat images to fill batches, and rotate through padded cycles with compensated exposure and loss weights. Short runs may end inside a cycle.") if desc.batch_training and pictures else None,
         _row("BUCKET_NO_UPSCALE", "No Upscale (keep small images at native size)", "check"),
         _row("BATCH_SIZE", "Batch size", "choice", BATCH_HINT, launch.batch_choices(desc))
         if desc.batch_training and pictures else None,
@@ -923,11 +981,11 @@ def form(desc):
         _row("SAMPLE_ENABLED", "Make previews while training", "check"),
         _row("_prompts_note", " ".join(t for k, t in desc.samples_text if k == "prompts"), "note")
         if any(k == "prompts" for k, _t in desc.samples_text) else None,
-        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=" ".join(
+        _row("SAMPLE_PROMPT", "Prompts", "text", default=desc.sample_prompt or None, hint=(" ".join(
              t for k, t in desc.samples_text if k == "banner") or
              "One prompt per line: Enter starts the next. Write them as your captions are, trigger word first, e.g. "
              "\"zwxem, a woman in a garden\" or \"zwxem, a harbour at dusk\". The numbers are the gallery's Prompt "
-             "1, 2, 3…",
+             "1, 2, 3…") + " End a prompt with --seed 77 to reuse that seed each round.",
              lines=True),
         _row("_overtrain_tip", "Tip - catch overtraining early: give one prompt something your dataset doesn't have, "
              "a pose, angle, setting or subject none of your pictures show. Early epochs follow it. When the LoRA starts to "
@@ -994,51 +1052,31 @@ def form(desc):
     # the fixed validation loss: its own collapsible card on the Samples tab, after the preview cards (its keys are
     # VALIDATION_*, so presets carry them as before - only SAMPLE_* stay out of presets)
     add("validation", "Image Validation", "samples", [
-        _row("VALIDATION_LOSS", "Fixed validation loss (a steadier loss line on the graph)", "check",
-             "Each check scores the same few training images with the same noise, so the number only moves when "
-             "the LoRA does. It goes down while the LoRA learns and turns back up when it starts to overcook. It "
-             "uses no extra memory and adds a few seconds a check. Off by default.", full=True),
-        _row("VALIDATION_PICKED", "Your images to check (optional)", "valpick", "Pick the training images to "
-             "check from your dataset, one at a time. None picked: Fizgig picks evenly from pictures in the main "
-             "training folder, not from subfolders (Images to check). With the hold-out on (below), these are the "
-             "pictures set aside.", default=[]),
-        _row("VALIDATION_IMAGES", "Images to check", hint="Used when you haven't picked any: picked evenly from "
-             "pictures in the main training folder (not subfolders), the same ones every check (and every run of "
-             "this dataset). With the hold-out on, Fizgig sets aside about a tenth of those pictures, up to this "
-             "many (for each group, with Validation groups below)."),
+        _row("VALIDATION_HOLDOUT", "Validation images", "check",
+             "Sets aside a few images and checks them consistently during training to help detect overfitting. "
+             "Off: all images train.", full=True),
+        _row("VALIDATION_PICKED", "Pick validation images (optional)", "valpick", default=[]),
+        _row("VALIDATION_IMAGES", "Images per group", hint="Maximum automatic picks per group. "
+             "Smaller datasets use fewer images."),
         _row("VALIDATION_GROUPS", "Validation groups", "choice",
-             "1 checks the images as one set, as it always has. 2 or 3 checks that many separate sets of Images to "
-             "check (Fizgig picks them for you, or deals your own picked images between them) and draws each set as "
-             "its own thin line on the loss graph, shifted onto the average so you can compare their shape (the hover "
-             "shows each group's real loss). If every line dips on the same epoch, the dip is real; if only one does, "
-             "that set just had a bad check. Early stop and Adaptive LR keep going by the "
-             "average. Each check takes that many times longer, and with the hold-out on up to a fifth of your "
-             "pictures are set aside.", ["1", "2", "3"], default="1"),
-        _row("VALIDATION_HOLDOUT", "Hold the validation images out of training", "check",
-             "On (default): a few pictures are set aside before the cache is made and never train, so validation "
-             "measures pictures the LoRA hasn't seen - it turns up when the LoRA starts to overcook instead of just "
-             "memorising. Your picked images are the ones set aside; none picked, Fizgig picks about a tenth from "
-             "the main training folder, not from subfolders (about a fifth with Validation groups; none for under 5 "
-             "pictures). They come back to the "
-             "dataset when the run stops, pauses or ends, and a resume "
-             "sets aside the same ones. Works with or without Fixed validation loss. Off: every picture trains.",
-             full=True),
+             "Separate groups help distinguish real changes from unusual results. More groups take longer to check.",
+             ["1", "2", "3"]),
         _row("VALIDATION_TIMESTEPS", "Noise levels per image", hint="Evenly spaced from low to high noise "
              "(4 = 0.125, 0.375, 0.625, 0.875)."),
         _row("VALIDATION_SEED", "Validation seed", hint="The fixed noise. Keep it the same to compare runs."),
         # one value as before (0 = each epoch, N = every N steps), shown as a choice: old runs load as they ran
         _row("VALIDATION_EVERY_STEPS", "How often to check", "valevery", "Every epoch checks once at the end of "
-             "each epoch (recommended). Every N steps checks that often instead, starting once each picked image "
-             "has come up in training.", default="0", n_default=str(VALIDATION_N_DEFAULT)),
+             "each epoch (recommended), or check every N steps.", default="0", n_default=str(VALIDATION_N_DEFAULT)),
         _row("BEST_CHECKPOINT_MODE", "Automatically keep best mid-epoch checkpoint", "choice",
              "Optional, separate from epoch saves and Save Now. Smoothed training loss considers the average "
              "of recent steps (individual batch lows are noisy). Fixed validation loss compares the same images "
-             "and noise. Only one rolling -best-train or -best-val LoRA is kept for the chosen mode; "
+             "and noise. Only one rolling -best-train-step or -best-val-step LoRA is kept for the chosen mode; "
              "normal saves, final checkpoint and training continue unchanged.",
              ["Off", "Smoothed training loss", "Fixed validation loss"], default="Off", place="save_cadence"),
         _row("BEST_CHECKPOINT_WINDOW", "Training loss window (steps)",
              hint="How many recent training batches to average before selecting a low-loss checkpoint. "
-             "32 is a good starting point; not used for Fixed validation loss.", default="32"),
+             f"{BEST_CHECKPOINT_DEFAULT_WINDOW} is a good starting point; not used for Fixed validation loss.",
+             default=str(BEST_CHECKPOINT_DEFAULT_WINDOW)),
         _row("BEST_CHECKPOINT_COOLDOWN", "Minimum steps between best saves",
              hint="Prevents repeated disk writes on tiny improvements. A new best still needs a meaningful "
              "improvement after this many steps.", default="100"),
@@ -1053,8 +1091,7 @@ def form(desc):
              "loss before the run stops (a tiny change, under 0.1%, doesn't count as better)."),
         _row("ADAPTIVE_LR_ON_VAL", "Adaptive LR: use validation loss", "check",
              "On (default): Adaptive LR uses both the validation loss and the training loss. Validation leads and "
-             "training loss confirms it. Off: it uses smoothed training loss only. Needs Fixed validation loss and "
-             "Adaptive LR on.", full=True),
+             "training loss confirms it. Off: uses training loss only.", full=True),
     ], collapsed=True)
     # the Training tab's order: what every run sets, then (after the Extras divider) the features you choose to use
     order = {sid: i for i, sid in enumerate(TRAINING_ORDER)}
@@ -1096,7 +1133,7 @@ POLORA_BOXES = {"POLORA_MAGNITUDE": "magnitude_scale", "POLORA_CURVATURE": "curv
 NOT_IN_PRESETS = ("FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_SMALL", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "CACHE_SAMPLE_MODEL",
                   "FAMILY_PREVIEW_LOOK",
                   "RESUME_TRAINING", "CAPTION_TRIGGER_WORD",     # the trigger word is the training folder's
-                  *POLORA_BOXES)                                 # Optimizer Args holds them (no duplicates)
+                  *POLORA_BOXES, "PURESOAP_BOUND")                # Optimizer Args holds them (no duplicates)
 # boxes a preset can't put an unknown value in (the desktop's _STRICT_COMBO_KEYS): the current choice stays
 # (Adaptive LR's Min / Max take a value of your own, Other..., so a preset or Last Train brings theirs as it is)
 STRICT_CHOICES = ("OPTIMIZER_TYPE", "LR_SCHEDULER", "NETWORK_TYPE", "TIMESTEP_SPREAD")
@@ -1107,6 +1144,20 @@ def spread_aliases(desc) -> dict:
     "detail": "Detail (clean end)", ...}): the bare names saved before the labels changed ("Default"), which the web
     UI would otherwise add to the dropdown as an extra choice beside "Model default"."""
     return {n: TS.LABELS[k] for k in (desc.timestep_spread or ()) for n in (k, TS.LABELS[k].lower())}
+
+
+BUCKET_MODE_KEYS = ("ENABLE_BUCKET", "SMART_BUCKETING", "BALANCE_BUCKETS")
+
+
+def normalize_bucket_values(values):
+    """Migrate old Smart settings that also had Enable Buckets checked."""
+    if not any(k in values for k in BUCKET_MODE_KEYS):
+        return values
+    from fizgig.dataset.balance_buckets import selected_mode
+    mode = selected_mode(values.get("ENABLE_BUCKET", True), values.get("SMART_BUCKETING", False),
+                         values.get("BALANCE_BUCKETS", False))
+    values.update(zip(BUCKET_MODE_KEYS, (mode == "standard", mode == "smart", mode == "balance")))
+    return values
 
 
 def migrate_values(desc, values):
@@ -1125,6 +1176,12 @@ def migrate_values(desc, values):
     if isinstance(values, dict) and values.get("CAPTION_DROPOUT") not in (None, "") \
             and values["CAPTION_DROPOUT"] not in CAPTION_DROPOUTS:
         values["CAPTION_DROPOUT"] = caption_dropout_label(values["CAPTION_DROPOUT"])   # Fizgig Advanced's old percent
+    if isinstance(values, dict):
+        # Corrupt conflicting settings are left visible for launch validation.
+        try:
+            normalize_bucket_values(values)
+        except ValueError:
+            pass
     return values
 LEGACY_AREAS = {"All Layers": "Full Model", "Identity Blocks": "Identity",
                 "Style+Composition Blocks": "Style+Composition", "Details Blocks": "Details"}
@@ -1144,14 +1201,24 @@ def _compile_on(word):
 
 
 def _polora_boxes(values, hidden, force):
-    """PoLoRA's Magnitude / Curl / Compile boxes: hidden unless PoLoRA is the optimizer, and drawn from Optimizer
-    Args (forced where they differ, so a typed arg, a preset or Last Train shows in them)."""
-    if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() != "polora":
+    """Magnitude is shared by pair optimizers; Curl and Compile are PoLoRA-only.
+    Optimizer Args remains the sole serialized source of truth."""
+    opt = str(values.get("OPTIMIZER_TYPE", "")).strip().lower()
+    if opt not in ("polora", "polaris_me", "lora_tsd"):
         hidden.update(POLORA_BOXES)
         return
     words = _arg_words(values.get("OPTIMIZER_ARGS"))
+    if opt == "lora_tsd":
+        hidden.update(("POLORA_CURVATURE", "POLORA_COMPILE"))
     for key, arg in POLORA_BOXES.items():
-        want = (_compile_on(words.get(arg)) if key == "POLORA_COMPILE" else words.get(arg, ""))
+        if opt == "lora_tsd" and key != "POLORA_MAGNITUDE":
+            continue
+        if key == "POLORA_MAGNITUDE":
+            want = words.get(arg, "3" if opt == "polaris_me" else "1.0")
+        elif key == "POLORA_COMPILE":
+            want = _compile_on(words.get(arg, "False" if opt == "polaris_me" else None))
+        else:
+            want = words.get(arg, "")
         have = values.get(key, DEFAULTS[key])
         if (bool(have) if key == "POLORA_COMPILE" else str(have or "")) != want:
             force[key] = want
@@ -1190,7 +1257,15 @@ def apply_preset(desc, values, preset, whole=False):
             p["TIMESTEP_SPREAD"] = TS.label(p["TIMESTEP_SPREAD"])
         except ValueError:
             p.pop("TIMESTEP_SPREAD")
+    # Preserve the exact optimizer on historical run restore; new presets use PureSOAP.
+    if not whole and str(p.get("OPTIMIZER_TYPE", "")).lower() == "soap":
+        p["OPTIMIZER_TYPE"] = "puresoap"
+        p.pop("OPTIMIZER_ARGS", None)
     for k in STRICT_CHOICES:
+        if k == "OPTIMIZER_TYPE":
+            # Keep saved names even when an optional dependency is absent, or a custom class is specified.
+            # A genuine typo should reach preflight instead of silently selecting this family's default.
+            continue
         if k in p and k in rows and rows[k].get("choices"):
             opts, v = [str(c) for c in rows[k]["choices"]], str(p[k])
             v = v if v in opts else next((c for c in opts if c.split(" ")[0] == v.split(" ")[0]), None)
@@ -1208,6 +1283,31 @@ def apply_preset(desc, values, preset, whole=False):
             p.setdefault("MAX_TIMESTEP", ts[1])
     model_keys = {o.key for o in desc.options if o.tab == "model"}
     out = {**values, **{k: v for k, v in p.items() if k not in model_keys}}
+    # Presets can also enter or leave Schedule-Free without running the
+    # browser's optimizer dropdown handler. Explicit preset values win.
+    snapshot_key = "__prodigyplus_previous"
+    preserved = ("LEARNING_RATE", "ADAPTIVE_LR", "FAMILY_EMA", "FAMILY_EMA_CPU", "MAX_GRAD_NORM")
+    if whole:
+        out.pop(snapshot_key, None)
+    elif "OPTIMIZER_TYPE" in p:
+        before = str(values.get("OPTIMIZER_TYPE") or "").strip().lower()
+        after = str(out.get("OPTIMIZER_TYPE") or "").strip().lower()
+        if after == "prodigyplus" and before != after:
+            out[snapshot_key] = {"optimizer": before, "settings": {k: values[k] for k in preserved if k in values}}
+        elif after != "prodigyplus" and before == "prodigyplus":
+            snapshot = out.pop(snapshot_key, None)
+            if isinstance(snapshot, dict) and isinstance(snapshot.get("settings"), dict):
+                for key in preserved:
+                    saved = snapshot["settings"].get(key)
+                    if (key not in p and type(saved) in (str, bool, int, float)
+                            and (key != "LEARNING_RATE" or snapshot.get("optimizer") == after)):
+                        out[key] = saved
+    if any(k in p for k in BUCKET_MODE_KEYS):
+        try:
+            normalize_bucket_values(p)
+            out.update({k: p[k] for k in BUCKET_MODE_KEYS})
+        except ValueError:
+            pass
     labels = dict(kinds(desc))
     if any(k in p for k in ("FAMILY_EDIT", "FAMILY_SLIDER", "FAMILY_FT")):
         kind = ("finetune" if p.get("FAMILY_FT") else "slider" if p.get("FAMILY_SLIDER") else
@@ -1216,21 +1316,23 @@ def apply_preset(desc, values, preset, whole=False):
     for o in desc.options:                       # an option's value under its old settings key
         if o.tab != "model" and o.key not in p and o.setting and o.setting in p:
             out[o.key] = p[o.setting]
+    if str(p.get("OPTIMIZER_TYPE") or "").lower() == "puresoap":
+        from fizgig.training.optimizer_metadata import PURESOAP_DEFAULT_ARGS, PURESOAP_DEFAULT_LR
+        if not str(p.get("OPTIMIZER_ARGS") or "").strip():
+            out["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
+        if not str(p.get("LEARNING_RATE") or "").strip():
+            out["LEARNING_RATE"] = PURESOAP_DEFAULT_LR
+        return out
     if "OPTIMIZER_ARGS" not in p:
-        from fizgig.training.optimizers import strip_muon_args, strip_polora_args, strip_prodigy_args
-        _opt_p = str(out.get("OPTIMIZER_TYPE") or "").strip().lower()
-        _oa = str(out.get("OPTIMIZER_ARGS") or "")
-        if _opt_p != "prodigy":
-            _oa = strip_prodigy_args(_oa)
-        if _opt_p != "muon":
-            _oa = strip_muon_args(_oa)
-        if _opt_p != "polora":
-            _oa = strip_polora_args(_oa, _opt_p)        # LoRA-TSD keeps magnitude_scale
-        from fizgig.training.optimizers import LORA_TSD_ONLY_KEYS, SOAP_ONLY_KEYS, _strip_keys
-        for _own, _keys in (("soap", SOAP_ONLY_KEYS), ("lora_tsd", LORA_TSD_ONLY_KEYS)):
-            if _opt_p != _own:
-                _oa = _strip_keys(_oa, "", _keys)
-        out["OPTIMIZER_ARGS"] = _oa
+        from fizgig.training.optimizer_metadata import builtin_optimizer_args
+        # A preset changing optimizer must not inherit the prior optimizer's
+        # explicit arguments. A historical run with saved args stays exact.
+        previous = str(values.get("OPTIMIZER_TYPE") or "").strip()
+        selected = str(out.get("OPTIMIZER_TYPE") or "").strip()
+        if "OPTIMIZER_TYPE" in p and selected != previous:
+            out["OPTIMIZER_ARGS"] = ""
+        else:
+            out["OPTIMIZER_ARGS"] = builtin_optimizer_args(selected, out.get("OPTIMIZER_ARGS"))
     return out
 
 
@@ -1242,7 +1344,7 @@ def to_preset(desc, values):
     model_keys = {o.key for o in desc.options if o.tab == "model"}
     kind = _kind(desc, values)
     out = {k: v for k, v in values.items() if not k.startswith("__") and k not in model_keys and k != "FAMILY_KIND"
-           and not _not_in_preset(k) and k not in {d for d, _t, _c in CONCEPT_ROWS}
+           and not _not_in_preset(k) and k not in ("ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX") and k not in {d for d, _t, _c in CONCEPT_ROWS}
            and not (k == "LORA_OUTPUT_DIR" and not str(v or "").strip())}      # an empty folder = the default
     out.update(FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider", FAMILY_FT=kind == "finetune")
     if desc.multi_concept:
@@ -1258,7 +1360,7 @@ CONCEPT_ROWS = (("FAMILY_CONCEPT_DIR", "FAMILY_DOP_TRIGGER2", "FAMILY_DOP_CLASS2
 DOP_EXTRA_ROWS = {k for _d, t, c in CONCEPT_ROWS for k in (t, c)}
 
 
-REG_KEYS = ("FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_MULT", "FAMILY_REG_USE")
+REG_KEYS = ("FAMILY_REG_ON", "FAMILY_REG_DIR", "FAMILY_REG_CAPTION", "FAMILY_REG_MULT", "FAMILY_REG_USE")
 REG_GREYED = "Greyed out: a regularisation dataset is on (at the bottom of this card). Untick it to use these."
 _SUBJECT_KEYS = {}
 
@@ -1400,7 +1502,7 @@ def _uncaptioned(folder, ext):
 
 
 def state(desc, values, image_folder="", captioner="", speed_file=False, checkpoint_file=False, base_file="",
-          checkpoint_path="", look_file=False, look_fetch=("", None), recaption_with=None):
+          checkpoint_path="", look_file=False, look_fetch=("", None), recaption_with=None, speed_missing=""):
     """What the current values hide, grey out or note (see the module docstring), and force: values the page sets
     (as the desktop unticks what automagic3 owns). captioner: the shared captioner's file when it is set and on disk
     (auto-recaption needs it); speed_file: the preview Turbo LoRA is set and on disk; checkpoint_file: the preview
@@ -1427,18 +1529,26 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         notes["BEST_CHECKPOINT_MODE"] = ("Uses fixed validation measurements. When How often to check is "
                                           "Every epoch, Fizgig automatically checks at mid-epoch steps "
                                           "(about half an epoch or 100 steps, whichever is smaller).")
-    if not (_on("VALIDATION_LOSS") or _best_mode == "Fixed validation loss"):
-        # Early stop and the rolling validation-best mode can both enable validation.
-
+    # The unified switch is backed by hold-out. Legacy training-image validation and rolling best
+    # validation remain supported without rewriting saved runs or presets.
+    _held = launch.holdout_on(values)
+    _fixed = _on("VALIDATION_LOSS")
+    _validation = _held or _fixed or _best_mode == "Fixed validation loss"
+    if _fixed and not _held:
+        notes["VALIDATION_HOLDOUT"] = ("This saved setup checks training images. Switch off and back on "
+                                       "to use held-out images.")
+    elif not _held and _best_mode == "Fixed validation loss":
+        notes["VALIDATION_HOLDOUT"] = "Best checkpoint still checks training images."
+    if not _validation:
         disabled |= {"VALIDATION_EARLY_STOP", "VALIDATION_PATIENCE"}
-        tips["VALIDATION_EARLY_STOP"] = "Turn on Fixed validation loss first: early stop goes by it."
+        tips["VALIDATION_EARLY_STOP"] = "Turn on Validation images first."
     elif not _on("VALIDATION_EARLY_STOP"):
         disabled.add("VALIDATION_PATIENCE")
     if not desc.adaptive_lr:                            # no Adaptive LR on this model: nothing to judge
         hidden.add("ADAPTIVE_LR_ON_VAL")
-    elif not _on("VALIDATION_LOSS"):
+    elif not _validation:
         disabled.add("ADAPTIVE_LR_ON_VAL")
-        tips["ADAPTIVE_LR_ON_VAL"] = "Turn on Fixed validation loss first: without it Adaptive LR uses the training loss."
+        tips["ADAPTIVE_LR_ON_VAL"] = "Turn on Validation images first."
     elif not _on("ADAPTIVE_LR"):
         disabled.add("ADAPTIVE_LR_ON_VAL")
         tips["ADAPTIVE_LR_ON_VAL"] = "Turn on Adaptive LR (Learning Rate section) to use this."
@@ -1446,21 +1556,23 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         disabled.add("VALIDATION_IMAGES")
         notes["VALIDATION_IMAGES"] = "Not used: your picked images are checked instead."
     from fizgig.training.val_pick import clamp_groups
-    _vg = clamp_groups(values.get("VALIDATION_GROUPS") or 1)
+    _vg = clamp_groups(values.get("VALIDATION_GROUPS", DEFAULTS["VALIDATION_GROUPS"]) or 1)
     _picks = len(picked_list(values.get("VALIDATION_PICKED")))
     if _vg > 1 and _picks:
         notes["VALIDATION_GROUPS"] = (f"Your {_picks} picked image(s) are dealt between the groups." if _picks >= _vg
                                       else f"Only {_picks} picked image(s): that many groups, one image each.")
     elif _vg > 1:
         try:
-            _per = max(1, int(str(values.get("VALIDATION_IMAGES") or "4").strip()))
+            _per = max(1, int(str(values.get("VALIDATION_IMAGES") or DEFAULTS["VALIDATION_IMAGES"]).strip()))
         except ValueError:
-            _per = 4
-        notes["VALIDATION_GROUPS"] = f"{_vg} groups of {_per} images: {_vg * _per} in all, {_vg}x the time a check takes."
+            _per = int(DEFAULTS["VALIDATION_IMAGES"])
+        notes["VALIDATION_GROUPS"] = f"{_vg} groups of {_per} images: {_vg * _per} in all, up to the dataset limit."
     poll = False                                  # something is under way (a download): the page asks again soon
     ck_turbo = False                              # previews on a preview checkpoint that takes the Turbo LoRA
     hidden |= ({"TURBO_MISSING"} if speed_file else
                {"FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_STEPS", "FAMILY_TURBO_PACE", "FAMILY_TURBO_ON"})
+    if speed_missing and desc.preview_speed():
+        notes["TURBO_MISSING"] = f"Preview Turbo LoRA file is missing: {speed_missing}. Re-select it in Preferences or clear the setting to use plain previews."
     if speed_file and desc.samples_turbo_pace:     # H3 with its Turbo on renders at the Turbo row's steps
         try:
             pace = float(str(values.get("FAMILY_TURBO_PACE", "") or round(100 * desc.preview_speed_defaults()[1])))
@@ -1519,52 +1631,61 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     lokr = str(values.get("NETWORK_TYPE", "")).startswith("LoKR") and kind not in ("slider", "finetune")
     hidden |= {"NETWORK_DIM", "NETWORK_ALPHA"} if lokr else {"LOKR_FACTOR"}
     if lokr:
-        notes["NETWORK_TYPE"] = "LoKR selected: set your learning rate to 5e-5 - or with Adaptive LR, set Max 1e-4 " \
-                                "and Min 5e-5."
+        notes["NETWORK_TYPE"] = "LoKR selected: consider a starting learning rate of 5e-5."
+    hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
     bad_lr = {}
-    if not values.get("ADAPTIVE_LR") or kind in ("slider", "finetune"):   # these train at the Learning Rate box
-        hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
-    else:
-        disabled.add("LEARNING_RATE")
-        bad_lr = adaptive_lr_notes(values)       # a value of your own (Other...): said under its box as you type
-        notes.update(bad_lr)
+    if values.get("ADAPTIVE_LR") and kind not in ("slider", "finetune"):
+        from fizgig.families.checks import learning_rate_range
+        problems = learning_rate_range(values)
+        if problems:
+            bad_lr["LEARNING_RATE"] = problems[0]
+            notes.update(bad_lr)
     if kind == "finetune":       # a fine-tune trains at its own fixed rate: no Adaptive LR, on any model
         hidden.add("ADAPTIVE_LR")
     _polora_boxes(values, hidden, force)
+    if kind == "finetune" or str(values.get("OPTIMIZER_TYPE", "")).strip().lower() != "puresoap":
+        hidden.add("PURESOAP_BOUND")
+    else:
+        want_bound = _arg_words(values.get("OPTIMIZER_ARGS")).get("max_precond_dim", "512")
+        if str(values.get("PURESOAP_BOUND", "512")) != want_bound:
+            force["PURESOAP_BOUND"] = want_bound
     if kind == "finetune":       # Fine-tune > Optimizer is what trains; hide the LoRA optimizer (incl. PoLoRA)
         hidden |= {"OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "POLORA_MAGNITUDE", "POLORA_CURVATURE", "POLORA_COMPILE"}
         opt = ""
         raw_args = cleaned_args = ""
     else:
-        if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "polora" and kind not in ("slider", "finetune"):
-            notes["ADAPTIVE_LR"] = "With PoLoRA, Min and Max are its real learning rates (it trains around 1e-2 to " \
-                                   "4e-2), as with Muon; magnitude_scale stays as you set it."
+        if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() in ("polora", "polaris_me") and kind not in ("slider", "finetune"):
+            notes["ADAPTIVE_LR"] = "PoLoRA / Polaris-ME adapts its real learning rate from the starting rate; magnitude_scale stays as set."
         if str(values.get("OPTIMIZER_TYPE", "")).strip().lower() == "lora_tsd" and kind not in ("slider", "finetune"):
-            notes["ADAPTIVE_LR"] = "With LoRA-TSD, Min and Max are its real learning rates (it trains around 2e-3 to " \
-                                   "1e-2); magnitude_scale stays as you set it, and each step's change stays " \
+            notes["ADAPTIVE_LR"] = "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays " \
                                    "capped by max_delta_norm times magnitude_scale."
-        from fizgig.training.optimizers import (
-            MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, strip_muon_args, strip_prodigy_args,
+        from fizgig.training.optimizer_metadata import (
+            MUON_DEFAULT_ARGS, PRODIGY_DEFAULT_ARGS, PRODIGY_PLUS_DEFAULT_ARGS, builtin_optimizer_args,
         )
         opt = str(values.get("OPTIMIZER_TYPE", "")).strip().lower()
         raw_args = str(values.get("OPTIMIZER_ARGS") or "").strip()
-        cleaned_args = raw_args
-        if opt != "prodigy":
-            cleaned_args = strip_prodigy_args(cleaned_args)
-        if opt != "muon":
-            cleaned_args = strip_muon_args(cleaned_args)
+        cleaned_args = builtin_optimizer_args(opt, raw_args)
     if opt in ("automagic3", "automagic4"):
-        disabled |= {"ADAPTIVE_LR", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK"}
-        force.update({k: False for k in ("ADAPTIVE_LR", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK") if values.get(k)})
-        if values.get("ADAPTIVE_LR"):            # turned off now: as it shows with Adaptive LR off
+        disabled.add("ADAPTIVE_LR")
+        if values.get("ADAPTIVE_LR"):
+            force["ADAPTIVE_LR"] = False
             hidden.discard("LEARNING_RATE")
             hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
-        notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: Adaptive LR, per-image LR and the look " \
-                                  "warm-up are off."
+        notes["OPTIMIZER_TYPE"] = f"{opt} sets its own learning rate: global Adaptive LR is off. Per-image weighting and look warm-up remain available."
+    elif opt == "prodigyplus":
+        disabled |= {"LEARNING_RATE", "ADAPTIVE_LR", "FAMILY_EMA", "FAMILY_EMA_CPU", "MAX_GRAD_NORM"}
+        hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "FAMILY_EMA_CPU"}
+        for key, want in {"LEARNING_RATE": "1.0", "ADAPTIVE_LR": False, "FAMILY_EMA": "Off",
+                          "FAMILY_EMA_CPU": False, "MAX_GRAD_NORM": "0",
+                          "OPTIMIZER_ARGS": cleaned_args or PRODIGY_PLUS_DEFAULT_ARGS}.items():
+            if values.get(key) != want:
+                force[key] = want
+        notes["OPTIMIZER_TYPE"] = "Prodigy + Schedule-Free controls its rate and export average. EMA and gradient clipping are off."
     elif opt == "prodigy":
         # per-image LR stays: with Prodigy it is a weight on that image's loss, not a write to the group rate
-        disabled |= {"LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK"}
-        force.update({k: False for k in ("ADAPTIVE_LR", "KREA2_WARMUP_LOOK") if values.get(k)})
+        disabled |= {"LEARNING_RATE", "ADAPTIVE_LR"}
+        if values.get("ADAPTIVE_LR"):
+            force["ADAPTIVE_LR"] = False
         hidden |= {"ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"}
         if str(values.get("LEARNING_RATE") or "").strip() != "1.0":
             force["LEARNING_RATE"] = "1.0"
@@ -1572,12 +1693,11 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if want_args != raw_args:
             force["OPTIMIZER_ARGS"] = want_args
         notes["OPTIMIZER_TYPE"] = ("prodigy estimates its own learning rate (d): Learning Rate is locked to 1.0, and "
-                                   "Adaptive LR and the look warm-up are off. Per-image LR still works, as a loss "
-                                   "weight on each image.")
+                                   "global Adaptive LR is off. Per-image weighting and look warm-up remain available.")
         notes["OPTIMIZER_ARGS"] = ("Prodigy defaults: decouple=True weight_decay=0.01 d_coef=1.0 "
                                    "use_bias_correction=True safeguard_warmup=True (also accepts betas=0.9,0.99, "
                                    "d0=1e-6, slice_p=11).")
-    elif opt == "muon":
+    elif opt in ("muon", "muon_me"):
         want_args = cleaned_args or MUON_DEFAULT_ARGS
         if want_args != raw_args:
             force["OPTIMIZER_ARGS"] = want_args
@@ -1586,17 +1706,39 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                                    "rates (1e-4 to 2e-4) and schedulers apply.")
         notes["OPTIMIZER_ARGS"] = ("Muon defaults: adjust_lr_fn=match_rms_adamw weight_decay=0.01 "
                                    "momentum=0.95 nesterov=True ns_steps=5.")
-    if opt not in ("prodigy", "muon") and cleaned_args != raw_args:
+    elif opt in ("adamw_me", "lion_me", "ademamix_me"):
+        notes["OPTIMIZER_TYPE"] = OPTIMIZER_TYPE_TIPS[opt] + " Initial integration: standard Krea 2 FP32 LoRA, explicit BF16/INT8 and block swap, compile off; no replay or dynamic placement."
+    elif opt == "adamw8bit_me":
+        notes["OPTIMIZER_TYPE"] = OPTIMIZER_TYPE_TIPS[opt]
+    elif opt == "puresoap":
+        from fizgig.training.optimizer_metadata import PURESOAP_DEFAULT_ARGS, puresoap_kwargs
+        if not raw_args:
+            force["OPTIMIZER_ARGS"] = PURESOAP_DEFAULT_ARGS
+        notes["OPTIMIZER_TYPE"] = "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 or BF16 matrix factors; no full-model fine-tuning."
+        notes["OPTIMIZER_ARGS"] = ("precondition_frequency=10: updates between basis refreshes. Longer can be faster but changes learning. "
+                                   "weight_decay=0.01: regularization. Resume requires the same settings.")
+        try:
+            puresoap_kwargs(raw_args)
+        except ValueError as exc:
+            notes["OPTIMIZER_ARGS"] = str(exc) + ". " + notes["OPTIMIZER_ARGS"]
+    from fizgig.training.vesper import is_candidate as _is_vesper
+    if _is_vesper(opt, raw_args):
+        notes["OPTIMIZER_TYPE"] = ("Vesper-ME uses compact Round 13 on ordinary LoRA factors. EMA 0.98 recommended, not required. "
+                                   "Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. "
+                                   "Starting LR is not calibrated for every family.")
+        notes["ADAPTIVE_LR"] = "Vesper-ME supports epoch-level Adaptive LR; keep the original mode and loss signal on resume."
+        if "LEARNING_RATE" not in bad_lr:
+            notes["LEARNING_RATE"] = "Vesper-ME: 0.005 suggested, editable before Start; unchanged on resume."
+    if opt not in ("prodigy", "prodigyplus", "muon", "muon_me", "puresoap") and cleaned_args != raw_args:
         force["OPTIMIZER_ARGS"] = cleaned_args
-    if opt != "prodigy":
+    if opt not in ("prodigy", "prodigyplus"):
         try:
             lr_val = float(str(values.get("LEARNING_RATE") or "").strip())
         except ValueError:
             lr_val = 0.0
-        if lr_val >= 0.1:
-            restored_lr = "1e-6" if opt in ("automagic3", "automagic4") else _default_lr(desc)
-            force["LEARNING_RATE"] = restored_lr
-            values = {**values, "LEARNING_RATE": restored_lr}
+        if lr_val >= 0.1 and "LEARNING_RATE" not in bad_lr:
+            tip = "Caution: unusually high starting LR for this optimizer. Check before training; your value is unchanged."
+            notes["LEARNING_RATE"] = (notes.get("LEARNING_RATE", "") + " " + tip).strip()
     hidden |= {s for s, k in (("edit", "edit"), ("slider", "slider"), ("finetune", "finetune")) if k != kind}
     if kind == "finetune":
         disabled |= {"MAX_TRAIN_EPOCHS", "SAVE_EVERY_N_EPOCHS", "BEST_CHECKPOINT_MODE"}
@@ -1696,7 +1838,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         hidden |= {f"_subject{i}_as" for i in (2, 3, 4)}       # one subject trains: the training folder
         notes["FAMILY_REG_USE"] = _reg_budget_note(desc, values, image_folder)
     else:
-        disabled |= {"FAMILY_REG_DIR", "FAMILY_REG_MULT", "FAMILY_REG_USE"}
+        disabled |= {"FAMILY_REG_DIR", "FAMILY_REG_CAPTION", "FAMILY_REG_MULT", "FAMILY_REG_USE"}
     
     kn = _kind_notes(desc)
     if len(kinds(desc)) > 1:
@@ -1714,10 +1856,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         tip = "💡 Hint: " + small[1].format(n=n_pics)
         notes["MAX_TRAIN_EPOCHS"] = notes["MAX_TRAIN_EPOCHS"] + " " + tip if notes.get("MAX_TRAIN_EPOCHS") else tip
     lr_note = _lr_hint(desc, values, kind, image_folder)
-    if lr_note and lr_note[0] not in bad_lr:       # a box's own problem (not a number, Min not below Max) first
+    if lr_note and lr_note[0] not in bad_lr and not notes.get(lr_note[0]):  # preserve explicit warnings
         notes[lr_note[0]] = lr_note[1]
-        actions[lr_note[0]] = ({"label": "Use 1e-4 / 2e-4", "values": {"ADAPTIVE_LR_MIN": "1e-4", "ADAPTIVE_LR_MAX": "2e-4"}}
-                               if values.get("ADAPTIVE_LR") else {"label": "Use 1e-4", "values": {"LEARNING_RATE": "1e-4"}})
+        actions[lr_note[0]] = {"label": "Use 1e-4", "values": {"LEARNING_RATE": "1e-4"}}
     if kind in ("edit", "slider"):
         hidden.add("_overtrain_tip")
     if kind != "edit":
@@ -1754,12 +1895,17 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     # size row doesn't vanish when the clips sit only under a sub-folder
     subs_on = "TRAIN_SUBFOLDERS" not in hidden and bool(values.get("TRAIN_SUBFOLDERS"))
     media = launch.dataset_media(image_folder, subs_on) if image_folder else set()
+    if "clip" in desc.media:
+        for folder in launch.form_dataset_folders(desc, {**values, "image_folder": image_folder}):
+            media |= launch.dataset_media(folder)
     if "clip" not in media:                          # clips' own size only when the folder holds clips
         hidden.add("CLIP_MEGAPIXELS")
     # what the run ignores (launch.plan): a slider or a fine-tune trains its own blocks (Model Area), and a
     # fine-tune every noise level (the timestep range)
     if kind in ("slider", "finetune"):
         hidden |= {"TARGET_LAYERS", "TRAINING_BLOCKS", "NETWORK_TYPE", "LOKR_FACTOR"}   # a slider is always a LoRA
+    if kind in ("slider", "finetune") or not desc.ema_default or str(values.get("FAMILY_EMA") or desc.ema_default).lower().startswith("off"):
+        hidden.add("FAMILY_EMA_CPU")
     if kind == "slider":         # the trainer turns these off for a slider: a slider step has two targets, not one
         hidden |= {"ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX", "FAMILY_EMA", "KREA2_LOSS_WATCH",
                    "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "CAPTION_TRIGGER_WORD",
@@ -1767,13 +1913,28 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
     if kind == "finetune":       # the model itself trains: no LoRA (rank, alpha), every noise level, its own continue
         hidden |= {"MIN_TIMESTEP", "MAX_TIMESTEP", "NETWORK_DIM", "NETWORK_ALPHA", "RESUME_TRAINING"}
         if desc.key == "minimax":
-            notes["FAMILY_FT_OPTIMIZER"] = ("MiniMax H3's memory plan is measured for Adafactor. A different "
-                                            "Fine-tune optimizer is replaced with Adafactor, with a note in the log.")
+            notes["FAMILY_FT_OPTIMIZER"] = ("MiniMax H3 uses historical Adafactor calibration plus modeled state "
+                                            "for the selected optimizer. Other combinations are GPU-unverified.")
     if str(values.get("TARGET_LAYERS") or "") != "Custom":   # the block picker is Model Area's Custom
         hidden.add("TRAINING_BLOCKS")
     if desc.timestep_spread:                 # Timestep focus: the chosen preset's one line
         notes["TIMESTEP_SPREAD"] = spread_note(desc, values.get("TIMESTEP_SPREAD"))
     vals = _option_values(desc, values)
+    background_key = {"krea2": "KREA2_BACKGROUND_KEPT", "moss_image": "MOSS_BACKGROUND_KEPT",
+                      "anima": "ANIMA_BACKGROUND_KEPT", "anima_29b": "ANIMA_BACKGROUND_KEPT",
+                      "zimage": "ZIMAGE_BACKGROUND_KEPT", "zimage_base": "ZIMAGE_BACKGROUND_KEPT",
+                      "qwen_image21": "QWEN_BACKGROUND_KEPT", "klein": "KLEIN_BACKGROUND_KEPT",
+                      "flux3": "FLUX3_BACKGROUND_KEPT", "fibo2": "FIBO2_BACKGROUND_KEPT",
+                      "minimax_image": "MINIMAX_IMAGE_BACKGROUND_KEPT"}.get(desc.key)
+    if background_key:
+        if not launch.masked_on(desc, {**values, "image_folder": image_folder}) or kind != "standard":
+            hidden.add(background_key)
+        else:
+            problem = launch.background_thinning_problem(desc, {**values, "image_folder": image_folder, "FAMILY_OPTIONS": vals})
+            if problem:
+                notes[background_key] = problem
+    if desc.key == "krea2" and kind != "standard":
+        hidden.add("KREA2_NATIVE_GQA")
     for o in desc.options:
         if o.kind == "fixed" or o.tab == "model":
             continue
@@ -1901,6 +2062,16 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
                             "uncapped": info["uncapped"], "cap_warn": info["cap_warn"], "error": info["error"]})
         if not folders:
             hidden.update({"FOLDER_BALANCE", "FOLDER_OPTS"})
+    from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
+    if kind == "finetune":
+        try:
+            launch.ft_optimizer(values)
+        except OptimizerConfigError as exc:
+            notes["FAMILY_FT_OPTIMIZER"] = str(exc)
+    else:
+        optimizer_problem = lora_optimizer_problem(opt, force.get("OPTIMIZER_ARGS", raw_args))
+        if optimizer_problem:
+            notes["OPTIMIZER_ARGS"] = optimizer_problem
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
             "shown": shown, "checkpoint_file": bool(checkpoint_file), "labels": labels, "checkpoint_turbo": ck_turbo,
@@ -1908,18 +2079,6 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             "folder_items": folder_items}
 
 
-def adaptive_lr_notes(values):
-    """Adaptive LR's Min / Max as typed (a value of your own via Other...): {box: what's wrong} for one that isn't a
-    positive number (1e-5 style is fine) or a Min that isn't below Max; {} when both are fine."""
-    from fizgig.families.checks import lr_value
-    lo, hi = lr_value(values.get("ADAPTIVE_LR_MIN")), lr_value(values.get("ADAPTIVE_LR_MAX"))
-    out = {}
-    for k, v in (("ADAPTIVE_LR_MIN", lo), ("ADAPTIVE_LR_MAX", hi)):
-        if v is None:
-            out[k] = "Type a positive number, e.g. 1e-5 or 0.00002."
-    if lo is not None and hi is not None and lo >= hi:
-        out["ADAPTIVE_LR_MIN"] = "Min LR must be lower than Max LR."
-    return out
 
 
 def _extras_found(desc, values, image_folder):
@@ -2078,7 +2237,7 @@ def _default_lr(desc) -> str:
         except (TypeError, ValueError):
             return str(lr)
     for _name, pr in getattr(desc, "presets", None) or ():
-        if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "polora",
+        if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "prodigyplus", "polora", "polaris_me",
                                                                 "lora_tsd")
                 and not pr.get("FAMILY_SLIDER") and not pr.get("FAMILY_FT") and pr.get("LEARNING_RATE")):
             v = float(pr["LEARNING_RATE"])
@@ -2088,17 +2247,17 @@ def _default_lr(desc) -> str:
 
 
 def _lr_hint(desc, values, kind, image_folder):
-    """The desktop's large-dataset hint: a standard LoRA whose learning rate (adaptive: Min LR) is at or above the
+    """The original AdamW8bit large-dataset hint: a standard LoRA whose starting rate is at or above the
     family's lr_hint rate, on more steps an epoch than its count (one picture a step), moves a long way each epoch -
     the best point can fall between two saves. -> (the box it goes under, the text) or None."""
     hint = getattr(desc, "lr_hint", (2e-4, 125))
     if not hint or kind != "standard" or not image_folder:
         return None
-    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() in ("prodigy", "automagic3", "automagic4", "polora",
-                                                                    "lora_tsd"):
-        return None                              # their own rate scales (PoLoRA ~2e-2, LoRA-TSD ~5e-3)
-    adaptive = bool(values.get("ADAPTIVE_LR"))
-    key = "ADAPTIVE_LR_MIN" if adaptive else "LEARNING_RATE"
+    # This recommendation belongs to the original AdamW8bit recipe, not to other optimizers.
+    # Opt in explicitly rather than inheriting an uncalibrated rate recommendation.
+    if str(values.get("OPTIMIZER_TYPE") or "").strip().lower() != "adamw8bit":
+        return None
+    key = "LEARNING_RATE"
     raw = str(values.get(key) or "").split(" ")[0].strip()
     try:
         if float(raw) < hint[0] * 0.999:
@@ -2108,12 +2267,8 @@ def _lr_hint(desc, values, kind, image_folder):
     n = _picture_count(image_folder)
     if n is None or n <= hint[1]:
         return None
-    if adaptive:
-        return key, (f"💡 Hint: a large dataset. With {n} images, a Min LR of {raw} moves the LoRA a long way each "
-                     "epoch, so the best point can fall between two saves. A Min LR of 1e-4 and a Max LR of 2e-4 "
-                     "suit a dataset this size.")
     return key, (f"💡 Hint: a large dataset. With {n} images, a learning rate of {raw} moves the LoRA a long way each "
-                 "epoch, so the best point can fall between two saves. 1e-4 suits a dataset this size.")
+                 "epoch, so the best point can fall between two saves. For AdamW8bit, consider 1e-4.")
 
 
 def _option_values(desc, values):
@@ -2129,12 +2284,13 @@ def _option_values(desc, values):
 def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, samples_dir, inference_int8=False,
            captioner="", caption_overrides=None, vram_reclaim=None, recaption_with=None, caption_concept=""):
     """The launch plan's inputs from the form's values, as the desktop's _family_launch_inputs builds them."""
-    v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **values}
+    from fizgig.training.vesper import normalize_calibration_case
+    v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **normalize_calibration_case(values)}
     kind = _kind(desc, v)
     b = lambda k: bool(v.get(k))
     s = lambda k: str(v.get(k, "") if v.get(k) is not None else "").strip()
     d = {k: val for k, val in v.items() if not k.startswith("_") and k not in ("FAMILY_KIND",)
-         and k not in launch.LEGACY_RECLAIM_KEYS}       # those moved to Preferences: an old saved run's are ignored
+         and k not in launch.LEGACY_RECLAIM_KEYS and k not in ("ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")}
     # Start's own conversions (lora_trainer_gui._start_training_launch); text that does not convert stays text, so
     # the plan reports it as a problem
     for key, cast in (("LEARNING_RATE", float), ("LORA_LR_RATIO", int), ("NETWORK_DIM", int),
@@ -2143,8 +2299,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         try:
             d[key] = cast(s(key) or (8 if key == "LOKR_FACTOR" else ""))
         except ValueError:
-            if key == "LEARNING_RATE" and b("ADAPTIVE_LR") and desc.adaptive_lr:
-                d[key] = 1e-4                    # ignored by the trainer under Adaptive LR (as Start does)
+            pass  # keep invalid input for launch validation; never silently substitute a rate
     d.update(
         FAMILY_EDIT=kind == "edit", FAMILY_SLIDER=kind == "slider", FAMILY_FT=kind == "finetune",
         FAMILY_SLIDER_SOURCE=(("prompts" if s("FAMILY_SLIDER_SOURCE") == "Prompts" else "pairs")
@@ -2169,7 +2324,9 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
         megapixels=s("DATASET_MEGAPIXELS"),
         STAGE_MP=s("STAGE_MP") if desc.resolution_stages else "", STAGE_UNTIL=s("STAGE_UNTIL"),
         clip_megapixels=s("CLIP_MEGAPIXELS") if "clip" in desc.media else "",
-        enable_bucket=b("ENABLE_BUCKET"), no_upscale=b("BUCKET_NO_UPSCALE"), cache_root=cache_root,
+        enable_bucket=b("ENABLE_BUCKET") or b("SMART_BUCKETING") or b("BALANCE_BUCKETS"),
+        no_upscale=b("BUCKET_NO_UPSCALE"), smart_bucketing=b("SMART_BUCKETING"),
+        balance_buckets=b("BALANCE_BUCKETS"), cache_root=cache_root,
         blocks_swap=s("BLOCKS_SWAP"), enable_cache=b("ENABLE_CACHE"), resuming=bool(s("RESUME_TRAINING")),
         loss_watch={"detect": b("KREA2_LOSS_WATCH") and desc.loss_watch,
                     "per_image_lr": b("KREA2_PER_IMAGE_LR") and desc.loss_watch,

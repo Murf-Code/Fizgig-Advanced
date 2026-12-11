@@ -75,11 +75,13 @@ def list_state_dirs(output_dir: str, output_name: str) -> list[tuple[int, str]]:
     except OSError:
         return found
     for entry in entries:
-        m = pattern.match(entry)
+        canonical = entry.removesuffix(".previous")
+        m = pattern.match(canonical)
         if not m:
             continue
-        full = os.path.join(output_dir, entry)
-        if os.path.isdir(full):
+        from fizgig.training.state_safety import available_state
+        full = available_state(os.path.join(output_dir, canonical))
+        if full is not None and (int(m.group(1)), full) not in found:
             found.append((int(m.group(1)), full))
     found.sort(reverse=True)
     return found
@@ -102,8 +104,16 @@ def prune_state_dirs(output_dir: str, output_name: str, keep_n) -> None:
         keep_n = max(1, int(keep_n))
     except (TypeError, ValueError):
         keep_n = 1
-    for _epoch_no, path in list_state_dirs(output_dir, output_name)[keep_n:]:
+    from fizgig.training.state_safety import verified_state
+    states = list_state_dirs(output_dir, output_name)
+    # Only a verified newer generation may authorize deletion. Legacy candidates
+    # can be resumed but are retained until explicitly managed by the user.
+    verified = [(n, p) for n, p in states if verified_state(p, fresh=True)]
+    for _epoch_no, path in verified[keep_n:]:
         try:
+            # Retain a surviving backup for recovery; prune only complete canonical directories.
+            if path.endswith(".previous") or os.path.exists(path + ".previous"):
+                continue
             shutil.rmtree(path)
             logger.info(f"[state] pruned old state: {os.path.basename(path)}")
         except Exception as e:

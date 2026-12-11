@@ -484,6 +484,7 @@ def create_launcher_scripts():
         sh_path = SCRIPT_DIR / name
         if sh_path.exists() and platform.system() != "Windows":
             os.chmod(sh_path, 0o755)
+    subprocess.call([str(get_python_path()), str(SCRIPT_DIR / "register_launcher.py")])
     return True
 
 
@@ -495,7 +496,8 @@ def print_summary():
     print("\nTo launch Fizgig:")
 
     if platform.system() == "Windows":
-        print(f"  Double-click: {SCRIPT_DIR / 'Launch Fizgig.bat'}  (its own window)")
+        print(f"  Double-click: {SCRIPT_DIR / 'Fizgig.exe'} (native launcher)")
+        print(f"  Fallback: {SCRIPT_DIR / 'Launch Fizgig.bat'}  (its own window)")
         print(f"  or {SCRIPT_DIR / 'Launch Fizgig in browser.bat'}  (in your web browser)")
     else:
         print("  Run: ./launch_fizgig.sh  (its own window)  or  ./launch_fizgig_browser.sh  (in your web browser)")

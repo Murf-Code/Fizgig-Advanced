@@ -153,22 +153,32 @@ def test_prompt_encoder_unloads_model_when_encoding_fails():
     assert driver.loaded == 1 and driver.unloaded == 1
 
 
-class DummyNet:
+class DummyNet(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.ones(1))
+
     def save(self, path, **kwargs):
-        with open(path, "wb") as f:
-            f.write(b"trainable")
+        from safetensors.torch import save_file
+        save_file({"weight": self.weight.detach()}, path)
 
 
 def test_state_carries_calibration_and_removes_stale_copy(tmp_path):
     candidate = tmp_path / "candidate.safetensors"
-    candidate.write_bytes(b"same bytes on resume")
-    opt = torch.optim.SGD([torch.nn.Parameter(torch.tensor(1.0))], lr=0.1)
-    params = dict(output_dir=str(tmp_path), output_name="demo", net=DummyNet(), optimizer=opt,
+    from safetensors.torch import save_file
+    from fizgig.training.state_safety import verified_state
+
+    save_file({"direction": torch.ones(1)}, str(candidate))
+    net = DummyNet()
+    opt = torch.optim.SGD(net.parameters(), lr=0.1)
+    params = dict(output_dir=str(tmp_path), output_name="demo", net=net, optimizer=opt,
                   epoch=1, global_step=10, arch_id="krea2")
     train._save_state(**params, calibration_path=str(candidate))
     state = tmp_path / "demo-000001-state"
+    assert verified_state(state)
     assert (state / "calibration.safetensors").read_bytes() == candidate.read_bytes()
     assert json.loads((state / "training_state.json").read_text())["calibration_active"] is True
     train._save_state(**params)
+    assert verified_state(state)
     assert not (state / "calibration.safetensors").exists()
     assert json.loads((state / "training_state.json").read_text())["calibration_active"] is False

@@ -146,3 +146,29 @@ indexed.add([["lion; blue; LION","tags"],["Lion; blue","auto"]]);
 indexed.add([["First sentence. Second sentence.","auto"],["ignored; tags","prose"],["fox; watercolor","tags"]]);
 assert.deepEqual(indexed.finish(),{sorted:[["lion",2],["blue",2],["fox",1],["watercolor",1]],vocabulary:["lion","blue","fox","watercolor"]});
 console.log("Background dataset index uses exact existing tag parsing and per-image deduplication");
+
+// All Tags uses exactly the same filtered population as the image rail.
+// Keep dataset-wide counts intact for suggestions and caption ordering.
+{
+  const source=require("node:fs").readFileSync("src/fizgig/web/static/app.js","utf8");
+  const start=source.indexOf("function studioTokens("),end=source.indexOf("function studioLiveSummary(",start);
+  assert(start>=0&&end>start);
+  const S={cap:{items:Array.from({length:285},(_,i)=>({path:`${i}.jpg`,
+    caption:i<22?"subject, Subject, worth checking":"subject, outside filter"}))}};
+  const {studioTagFrequencies,studioAllTagsForImages}=new Function("S","CaptionStudioTags",
+    source.slice(start,end)+"\nreturn {studioTagFrequencies,studioAllTagsForImages};")(S,T);
+  const all=S.cap.items, limited=all.slice(0,22), full=studioTagFrequencies(all);
+  const filtered=studioAllTagsForImages(limited,full);
+  assert.deepEqual(filtered,[["subject",22],["worth checking",22]]);
+  assert.equal(studioAllTagsForImages([...limited].reverse(),full),filtered,"sort reuses the same index");
+  const changed=[...limited.slice(0,21),all[22]];
+  assert.deepEqual(studioAllTagsForImages(changed,full),
+    [["subject",22],["worth checking",21],["outside filter",1]],"same count can be a different set");
+  limited[0].caption="subject, just edited";
+  S.cap.studioRevision=1;
+  assert.notEqual(studioAllTagsForImages(changed,full),filtered);
+  assert.deepEqual(studioAllTagsForImages(limited,full),
+    [["subject",22],["worth checking",21],["just edited",1]]);
+  assert.equal(studioAllTagsForImages(all,full),full,"clearing filters restores the full index");
+  assert.deepEqual(full,[["subject",285],["outside filter",263],["worth checking",22]]);
+}

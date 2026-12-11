@@ -5,6 +5,7 @@ the CPU and counts on the backward hooks to bring it back - so the check's secon
 On CPU this drives the real Krea 2 offloader (fizgig.krea2.offloading.ModelOffloader: its forward schedule, backward
 hooks and forward-only switch) and the real SingleStreamDiT swap switches, with only the device moves simulated: each
 block carries where its weights are, and a block whose weights are "on the CPU" fails as the int8 matmul did."""
+import ast
 import logging
 import os
 import sys
@@ -161,7 +162,9 @@ def test_a_failed_check_never_stops_training(sim, caplog):
 def test_trainer_turns_a_failed_check_off():
     src = open(os.path.join(os.path.dirname(__file__), "..", "src", "fizgig", "families", "train.py"),
                encoding="utf-8").read()
-    body = src[src.index("    def _validate(epoch_no):"):src.index("    share_skip = [0]")]
+    fn, = (n for n in ast.walk(ast.parse(src))
+           if isinstance(n, ast.FunctionDef) and n.name == "_validate")
+    body = ast.get_source_segment(src, fn)
     assert "nonlocal validator" in body and "run_or_skip(" in body and "swapped=bool(swapped)" in body
     assert "if failed:\n            validator = None" in body
     assert "validator.run(" not in body                          # never called bare (an error would end the run)

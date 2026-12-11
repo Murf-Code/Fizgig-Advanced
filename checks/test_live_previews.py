@@ -128,3 +128,26 @@ def test_override_prompts_see_the_sample_picture_like_the_launch_ones():
             return ["image"] * len(p)
     assert T._encode_override(D(), "", ["a"], None, "cpu", parkable=False) == ["text"]
     assert T._encode_override(D(), "", ["a"], None, "cpu", parkable=False, image=object()) == ["image"]
+
+
+
+def test_seed_only_override_changes_the_next_render_without_changing_conditioning(seen, tmp_path, monkeypatch):
+    """A real CPU training loop samples launch, then a seed-only live replacement."""
+    T, cfg, got = seen
+    out = tmp_path / "run"
+    out.mkdir()
+    old_render = T._render_previews
+    seeds = []
+    def render(*a, **kw):
+        seeds.append(kw["seed"])
+        paths = old_render(*a, **kw)
+        if len(seeds) == 1:
+            (out / ".sample_override.json").write_text(json.dumps(
+                {"prompts": ["a cat --seed 17", "a red fox --seed 17"], "seed": 999}))
+        return paths
+    monkeypatch.setattr(T, "_render_previews", render)
+    _run(T, cfg, out, max_train_epochs=2, save_state=False,
+         sample_prompts=["a cat", "a red fox"], sample_prompt_seeds=[77, None], sample_seed=100,
+         sample_every_n_epochs=1, vae_path="vae", te_path="te", sample_at_first=True)
+    assert len(seeds) >= 2 and seeds[0] == [77, 101] and all(s == [17, 17] for s in seeds[1:])
+    assert all(p == [_emb("a cat"), _emb("a red fox")] for _, p in got)

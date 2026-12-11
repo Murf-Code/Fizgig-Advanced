@@ -28,19 +28,22 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from fizgig.dataset.masks import is_mask_file, mask_for_stem, indexed_sub_masks
 from fizgig.families import form, launch
 from fizgig.families.registry import get as get_family, training_families
-from fizgig.web import captions, history, oom
+from fizgig.web import captions, history, oom, push_notifications
 from fizgig.web import queue as webqueue
 from fizgig.web import prep_jobs
 from fizgig.families import refmod
 from fizgig.web import studio
 from fizgig.web.port import PORT_DEFAULT, PORT_WALK, listening, on_pod, on_runpod, on_vast, saved_port
-from fizgig.web.schema import get_schema
+from fizgig.web.schema import get_schema, initial_schema, warm_startup_schema, arm_startup_schema
+from fizgig import startup_profile
 from fizgig.krea2.generation_attention import preference_available as sageattention_option
 
 logger = logging.getLogger("fizgig.web")
@@ -54,8 +57,10 @@ PREFS_FILE = user_data.PREFS_FILE
 STATE_FILE = user_file("web_state.json")      # the web UI's own memory (git-ignored)
 DATASET_DIR = user_file("dataset")          # each run's dataset TOML (written at Start)
 OUTPUT_DEFAULT = os.path.join(BASE_DIR, "output_loras")
-MEDIA = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif", ".wav", ".mp3", ".flac", ".m4a", ".mp4",
-         ".webm"}
+from fizgig.dataset.picture_formats import training_extensions
+
+_TRAINING_PICTURES = set(training_extensions())
+MEDIA = _TRAINING_PICTURES | {".gif", ".wav", ".mp3", ".flac", ".m4a", ".mp4", ".webm"}
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 TOKEN = secrets.token_urlsafe(24)       # this server's session token, placed in the page it serves
@@ -91,7 +96,7 @@ def _phone_pass_take(p) -> bool:
 _login_fails: dict = {}    # client address -> (wrong guesses, locked until, last miss)
 _run = {"proc": None, "state": "idle", "stage": "", "lora": "", "output_dir": "", "family": "", "values": {},
         "image_folder": "", "pause": False, "save_stop": False, "save_stop_note": "",
-        "early_stop": ""}
+        "early_stop": "", "first_stage_pending": False, "stop_before_spawn": False}
 _log: list[tuple[int, str]] = []        # (line number, text), the last 5000
 _log_n = [0]
 _log_event = threading.Condition(_lock)
@@ -141,11 +146,11 @@ def _amd_gpu_row():
         return None
 
 
-def _has_nvidia():
+def _has_nvidia(rows=None):
     """An NVIDIA card on this machine (nvidia-smi lists one; ROCm's AMD fallback rows don't count)."""
     try:
         return any("nvidia" in str(g.get("name") or "").lower() or str(g.get("uuid") or "").startswith("GPU-")
-                   for g in list_gpus())
+                   for g in (list_gpus() if rows is None else rows))
     except Exception:
         return False
 
@@ -256,6 +261,20 @@ def _poll_stats_loop():
         time.sleep(1.0)
 
 
+def _poll_shared_gpu_loop():
+    # Independent, lower-rate WDDM read: never delays dedicated GPU/RAM polling.
+    from fizgig.utils.shared_gpu_memory import read_windows_shared_bytes
+    while True:
+        with _lock:
+            started = _run.get("started_at")
+        value = read_windows_shared_bytes()
+        with _lock:
+            _stats["shared_gpu_bytes"] = value
+            if value is not None and started == _run.get("started_at"):
+                _stats["shared_gpu_peak_bytes"] = max(_stats.get("shared_gpu_peak_bytes") or 0, value)
+        time.sleep(5.0)
+
+
 def _side_extras() -> dict:
     """The sidebar's monitor beyond the GPU: the drive LoRAs are saved to (the run's, else the output folder in
     Preferences), the jobs going in the background (captions, a model download, Image Prep, the Profiler, an
@@ -299,7 +318,20 @@ def _side_extras() -> dict:
     try:
         from fizgig.web import prep_jobs
         if prep_jobs.busy():
-            jobs.append({"what": "Image Prep", "done": 0, "total": 0, "tab": "prep"})
+            ps = prep_jobs.status()
+            pp = ps.get("progress", {})
+            done = (pp.get("offset") or 0) + (pp.get("done") or 0)
+            total = ((pp.get("offset") or 0) + pp["total"] + (pp.get("extra") or 0)
+                     if pp.get("total") is not None else 0)
+            jobs.append({"what": "Image Prep", "done": done if ps["state"] == "running" else 0,
+                         "total": total if ps["state"] == "running" else 0, "tab": "prep"})
+        from fizgig.dataset import watermark_install
+        wf = watermark_install.status()
+        if wf["state"] == "running":
+            jobs.append({"what": "Watermark detectors", "done": wf["done"], "total": wf["total"], "tab": "prep"})
+        from fizgig.dataset import detector_import
+        if detector_import.status()["state"] == "running":
+            jobs.append({"what": "YOLO detector conversion", "done": 0, "total": 0, "tab": "prep"})
     except Exception:
         pass
     try:
@@ -340,7 +372,7 @@ def append_log(text: str):
         f = _run_log["file"]
         if f is None or text == LOG_CLEAR:
             return
-        if _BAR.search(text) and "100%|" not in text:
+        if _BAR.search(text) and "100%|" not in text and not any(tag in text for tag in ("[geometry-", "[soap-final-")):
             if time.time() - _run_log["bar_at"] < 60:
                 return
             _run_log["bar_at"] = time.time()
@@ -381,6 +413,8 @@ def _log_where():
 
 # ---- prefs and the web UI's own state ---------------------------------------------------------------------------
 def _read_json(path) -> dict:
+    if path in (PREFS_FILE, STATE_FILE, LAST_USED_FILE):
+        return user_data.read_json(path, dict, {})
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
@@ -390,6 +424,8 @@ def _read_json(path) -> dict:
 
 
 def _write_json(path, data):
+    if path in (PREFS_FILE, STATE_FILE, LAST_USED_FILE):
+        return user_data.write_json(path, data)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -399,7 +435,7 @@ def _write_json(path, data):
 # the desktop's DEFAULT_PREFS that aren't empty: a web-only install starts where the desktop app would
 PREF_DEFAULTS = {"lora_output_dir": "output_loras", "profiles_dir": "user_data/profiles", "cache_dir": "user_data/cache",
                  "runpod_stop_when_done": "0", "inference_blocks_to_swap": "Auto (detect from GPU)",
-                 "inference_int8": "1", "inference_sageattention": "0", "lan_discovery": "1", "update_check": "1", **launch.RECLAIM_PREF_DEFAULTS}
+                 "inference_int8": "1", "inference_sageattention": "0", "lan_discovery": "1", "update_check": "1", "blur_nsfw_samples": "0", **launch.RECLAIM_PREF_DEFAULTS}
 
 
 LAST_USED_FILE = user_data.LAST_USED_FILE           # the training folder, each folder's trigger word
@@ -461,11 +497,16 @@ def set_folder_trigger(folder, word):
 
 # the Preferences settings Reset to defaults puts back (the model files are never reset)
 SETTING_PREFS = ("lora_output_dir", "profiles_dir", "cache_dir", "input_lora_dir", "input_ref_dir",
-                 "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check") + tuple(launch.RECLAIM_PREF_DEFAULTS)
+                 "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check", "blur_nsfw_samples") + tuple(launch.RECLAIM_PREF_DEFAULTS)
 
 
 def load_prefs() -> dict:
-    return {**PREF_DEFAULTS, **_read_json(PREFS_FILE)}
+    p = {**PREF_DEFAULTS, **user_data.read_training_prefs(
+        PREFS_FILE, default_margin=launch.RECLAIM_PREF_DEFAULTS["vram_margin_gb"])}
+    # Normalize legacy bool strings so Preferences reflects the trainer's state (upstream f246dbe80).
+    for key in ("send_only_block_swap", "pin_block_swap", "blur_nsfw_samples"):
+        p[key] = "0" if str(p.get(key, "0")).strip().lower() in ("false", "0", "off", "no", "") else "1"
+    return p
 
 
 _skey_lock = threading.Lock()
@@ -508,6 +549,13 @@ def _sam_info():
     from fizgig.dataset import sammask
     return {"path": sammask.find_model(user_data.MODELS_DIR), "fetch": sammask.fetch_state(user_data.MODELS_DIR),
             "gb": sammask.SIZE_GB, "drawn_words": sammask.DRAWN_WORDS}
+
+
+def _rmbg_info():
+    """The masks card's RMBG-3.0 line: each variant's file ("" before the download), what is still to fetch, how a
+    download is going, and whether there's a GPU to run it on."""
+    from fizgig.dataset import rmbgmask
+    return rmbgmask.info(user_data.MODELS_DIR)
 
 
 def _char_info():
@@ -564,8 +612,9 @@ def write_all_captions(text, folder, ext, overwrite=False):
         raise ValueError('Type the line first, e.g. "Apply my concert grade."')
     if not os.path.isdir(folder):
         raise ValueError("Set the training folder on the Start tab first.")
-    photos = sorted(f for f in os.listdir(folder) if os.path.splitext(f)[1].lower() in
-                    (".png", ".jpg", ".jpeg", ".webp", ".bmp") and not is_mask_file(f))
+    photos = sorted(f for f in os.listdir(folder)
+                    if os.path.splitext(f)[1].lower() in _TRAINING_PICTURES
+                    and not is_mask_file(f) and os.path.isfile(os.path.join(folder, f)))
     if not photos:
         raise ValueError(f"No photos in {folder}.")
     if not ext.startswith("."):
@@ -636,6 +685,53 @@ def default_output_dir() -> str:
     """The LoRA output folder in Preferences (the desktop's Preferences > Output Directories > LoRA output, the same
     prefs.json key), else output_loras inside Fizgig: where a model's LoRAs go until a folder is picked for it."""
     return pref_path(load_prefs(), "lora_output_dir") or OUTPUT_DEFAULT
+
+
+def _draft_values(values):
+    """Editable forms never own a queued/history launch identity."""
+    from fizgig.krea2.refined_int4_archive import PIN_KEY
+    out = dict(values or {})
+    out.pop(PIN_KEY, None)
+    out.pop("__continue", None)
+    return out
+
+
+def _fresh_precision(family_key, values):
+    """Use only on new launches or their editable drafts, never historical resumes."""
+    from fizgig.krea2.refined_int4_archive import migrate_fresh_precision
+    return (family_key == "krea2" and not str(values.get("RESUME_TRAINING") or "").strip()
+            and migrate_fresh_precision(get_family(family_key), values))
+
+
+def _form_model_inputs(desc, values, queue_id, prefs, *, run_context=False):
+    """Resolve displayed model paths from exactly the identity Start would use."""
+    from fizgig.krea2.refined_int4_archive import preserve_edit_pin, pinned_models
+    values = _draft_values(values)
+    queue_id = str(queue_id or "")
+    queue_item = webqueue.get(queue_id) if queue_id else None
+    if queue_id and queue_item is None:
+        raise ValueError("This run has left the queue; reopen settings for the current run.")
+    migrated = False
+    if queue_item:
+        previous = queue_item.get("values") or {}
+        continuation = previous.get("__continue")
+        rec = history.get(continuation) if continuation else None
+        values = preserve_edit_pin(desc.key, values, previous, history_values=(rec or {}).get("values"))
+        if continuation:
+            values["__continue"] = continuation
+    elif run_context and desc.key == "krea2":
+        with _lock:
+            mode = _run.get("state")
+            current = (dict(_run.get("values") or {}) if _run.get("family") == "krea2"
+                       and mode in ("starting", "running", "paused") else {})
+        if current:
+            values = preserve_edit_pin(desc.key, values, current)
+            if mode == "paused":
+                values["RESUME_TRAINING"] = True
+    elif not run_context:
+        migrated = _fresh_precision(desc.key, values)
+    pinned = pinned_models(desc.key, values)
+    return values, {k: pinned.get(k, pref_path(prefs, k)) for k in form.model_keys(desc)}, migrated
 
 
 def load_state() -> dict:
@@ -889,10 +985,7 @@ def _studio_post(what, b):
         if os.path.exists(p) and not b.get("overwrite"):
             return {"exists": True, "name": os.path.basename(p)[:-5]}
         os.makedirs(STUDIO_SETUPS, exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, p)
+        user_data.write_json(p, data)
         return {"ok": True, "name": os.path.basename(p)[:-5]}
     if what == "load":
         if _gpu_training():
@@ -964,7 +1057,7 @@ def _studio_post(what, b):
             raise ValueError("That folder isn't there.")
         if os.path.exists(out) and not b.get("overwrite"):
             return {"exists": True}
-        studio.save(out, b.get("state") or {}, b.get("include_donor"))
+        studio.save(out, b.get("state") or {}, b.get("include_donor"), compact_mix=b.get("compact_mix") is True)
         return {"ok": True}
     if what == "frank_export":
         # Export a new H3 Image base checkpoint, never over either source.
@@ -1228,6 +1321,8 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
+    from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
+    models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
         values["RESUME_TRAINING"] = resume
     trig = folder_trigger(image_folder)
@@ -1262,6 +1357,11 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         trig.update({f"s{i}:": str(values.get(f"DOP_FOLDER_TRIGGER{i}") or "")
                      for i, f in enumerate(inputs.get("extra_folders") or [], start=2) if f})
     inputs["recaption_triggers"] = trig
+    if family_key == "krea2":
+        pin = values.get(PIN_KEY)
+        inputs["refined_on_demand"] = (pin.get("allow_download") is True if pin is not None else
+            not (resume or ft_continue or values.get("__continue") or values.get("RESUME_TRAINING")))
+        inputs["legacy_krea2_auto_nf4"] = bool(pin is not None and not inputs["refined_on_demand"])
     # a helper set to train a share: both halves keep gradient checkpointing, so they train with the same options
     inputs["keep_checkpointing"] = any(h.get("share") for h in (prefs.get("helpers") or []))
     if ft_continue:          # a paused fine-tune: from its checkpoint, for the rotations left (the cache is built)
@@ -1281,7 +1381,7 @@ _RESUME_SAMPLE_KEYS = ("SAMPLE_PROMPT", "SAMPLE_PAIRS", "SAMPLE_PAIRED", "SAMPLE
                        "FAMILY_PREVIEW_LOOK",                                              # + the SFT look tick
                        "SAMPLE_EVERY_N_EPOCHS", "SAMPLE_LATER", "SAMPLE_UNTIL_EPOCH", "SAMPLE_EVERY_AFTER",
                        "BLOCKS_SWAP", "SAVE_EVERY_N_EPOCHS", "SAVE_LATER", "SAVE_UNTIL_EPOCH", "SAVE_EVERY_AFTER",
-                       "LEARNING_RATE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")
+                       "LEARNING_RATE")
 
 
 # a prompt slider's live prompts: the request the web UI writes, and what the trainer took (fizgig.families.train's
@@ -1357,23 +1457,45 @@ def _safe(name):
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:80] or "run"
 
 
-_meta_cache: dict = {}         # path -> (mtime, metadata) - a folder of LoRAs is read once, not on every look
+def _metadata_revision(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _safetensors_meta(path) -> dict:
-    """A .safetensors file's metadata header (a few KB, never the tensors)."""
-    try:
-        mtime = os.path.getmtime(path)
-        hit = _meta_cache.get(path)
-        if hit and hit[0] == mtime:
-            return hit[1]
-        with open(path, "rb") as f:
-            n = int.from_bytes(f.read(8), "little")
-            meta = json.loads(f.read(n)).get("__metadata__") or {} if 0 < n < (64 << 20) else {}
-    except (OSError, ValueError):
-        meta = {}
-    _meta_cache[path] = (mtime if "mtime" in locals() else 0, meta)
+@lru_cache(maxsize=4096)
+def _read_safetensors_meta(path, signature) -> dict:
+    """Cache only successfully parsed headers, keyed by file identity and revision."""
+    # Windows path and descriptor stat fields can legitimately differ.
+    # Compare each kind against its own snapshot, as archive verification does.
+    if _metadata_revision(os.stat(path)) != signature:
+        raise ValueError("Checkpoint changed before header read")
+    with open(path, "rb") as f:
+        opened = _metadata_revision(os.fstat(f.fileno()))
+        n = int.from_bytes(f.read(8), "little")
+        if not 0 < n < (64 << 20) or n > opened[2] - 8:
+            raise ValueError("Invalid safetensors header length")
+        raw = f.read(n)
+        if len(raw) != n:
+            raise ValueError("Incomplete safetensors header")
+        header = json.loads(raw)
+        if (_metadata_revision(os.fstat(f.fileno())) != opened
+                or _metadata_revision(os.stat(path)) != signature):
+            raise ValueError("Checkpoint changed during header read")
+    if not isinstance(header, dict):
+        raise ValueError("Invalid safetensors header")
+    meta = header.get("__metadata__") or {}
+    if not isinstance(meta, dict):
+        raise ValueError("Invalid safetensors metadata")
     return meta
+
+
+def _safetensors_meta(path, st=None) -> dict:
+    """Shared, bounded header cache for output listings and checkpoint polling."""
+    try:
+        st = st if st is not None else os.stat(path)
+        signature = _metadata_revision(st)
+        return _read_safetensors_meta(os.fspath(path), signature)
+    except (OSError, ValueError):
+        return {}
 
 
 def _fizgig_made(meta) -> bool:
@@ -1406,7 +1528,9 @@ def output_folders() -> list:
 
 # an epoch checkpoint, Save now (-step0001234), early stop (-best) or rolling best.
 # Keep the longest suffixes before plain -best, so these stay grouped under the run.
-_CKPT = re.compile(r"^(.*)-(?:(\d{6})|step(\d{7})|best(?:-train|-val)?)$")
+_CKPT = re.compile(r"^(.*?)-(?:(\d{6})|step(\d{7,})|best(?:-train|-val)?|"
+                   r"best-early-[0-9a-f]{32}-run[0-9a-f]{16}|"
+                   r"best-(?:train|val)(?:-run[0-9a-f]{16})?-step\d{7,})$")
 
 
 def list_outputs(fizgig_only=True) -> dict:
@@ -1414,20 +1538,26 @@ def list_outputs(fizgig_only=True) -> dict:
     samples (how many previews)}; `hidden` counts the other LoRAs left out when fizgig_only."""
     from concurrent.futures import ThreadPoolExecutor
     runs, hidden, now = {}, 0, time.time()
-    for folder in output_folders():
+    folders = output_folders()
+    for folder in folders:
         try:
             entries = [e for e in os.scandir(folder) if e.is_file() and e.name.lower().endswith(".safetensors")]
         except OSError:
             continue
-        entries = [e for e in entries if now - e.stat().st_mtime >= 5]       # not one still being written
-        # each file's header, read side by side (a ComfyUI loras folder can hold a thousand LoRAs; one at a time
-        # that is a long wait on a slow disk), then remembered until the file changes
-        with ThreadPoolExecutor(16) as pool:
-            metas = dict(zip((e.path for e in entries), pool.map(lambda e: _safetensors_meta(e.path), entries)))
-        previews = _folder_previews(folder)
+        stats = []
         for e in entries:
-            st = e.stat()
-            meta = metas[e.path]
+            try:
+                st = e.stat()
+            except OSError:
+                continue                         # a file disappeared during the scan
+            if now - st.st_mtime >= 5:            # not one still being written
+                stats.append((e, st))
+        # Read independent headers in parallel on cold scans; reuse the stat
+        # already obtained for age and size instead of querying the path again.
+        with ThreadPoolExecutor(16) as pool:
+            metas = list(pool.map(lambda pair: _safetensors_meta(pair[0].path, pair[1]), stats))
+        previews = _folder_previews(folder)
+        for (e, st), meta in zip(stats, metas):
             if fizgig_only and not _fizgig_made(meta):
                 hidden += 1
                 continue
@@ -1442,7 +1572,7 @@ def list_outputs(fizgig_only=True) -> dict:
     for r in runs.values():
         r["files"].sort(key=lambda f: (f["epoch"] is not None, -(f["epoch"] or 0), -f["time"]))
     return {"runs": sorted(runs.values(), key=lambda r: -r["time"]), "hidden": hidden,
-            "folders": output_folders()}
+            "folders": folders}
 
 
 def _folder_previews(folder) -> dict:
@@ -1544,18 +1674,9 @@ def samples_zip(folder, name) -> str:
     return out
 
 
-def _checkpoint_kind(path) -> str:
-    """'finetune' (a whole model, the source file with the trained tensors replaced) or 'lora', from the file's
-    metadata header - a few KB read, never the tensors."""
-    try:
-        with open(path, "rb") as f:
-            n = int.from_bytes(f.read(8), "little")
-            if not 0 < n < (64 << 20):
-                return "lora"
-            meta = json.loads(f.read(n)).get("__metadata__") or {}
-    except (OSError, ValueError):
-        return "lora"
-    return "finetune" if meta.get("fizgig_finetune") else "lora"
+def _checkpoint_kind(path, st=None) -> str:
+    """Classify a checkpoint using the shared cached header, never its tensors."""
+    return "finetune" if _safetensors_meta(path, st).get("fizgig_finetune") else "lora"
 
 
 def run_outputs(folder, name) -> dict:
@@ -1752,7 +1873,16 @@ def _restore_pause():
         return
     if not isinstance(side, dict):
         return
+    # A failed resume attempt may already have updated last_run. The marker
+    # still describes the last accepted settings and the checkpoint they own.
+    web = side.get("web")
+    if isinstance(web, dict) and web.get("family") == lr.get("family"):
+        lr = {**lr, **web}
+        values = lr.get("values") or {}
     path, mode = str(side.get("state_path") or ""), str(side.get("mode") or "state")
+    if mode != "ft" and path:
+        from fizgig.training.state_safety import resolve_state
+        path = resolve_state(path) or ""
     if (side.get("output_name") != name or not lr.get("family")
             or not (os.path.isfile(path) if mode == "ft" else os.path.isdir(path))):
         return
@@ -1767,7 +1897,44 @@ def _restore_pause():
     webqueue.hold("The last run is paused. Resume it: the queue carries on after it finishes.", for_pause=True)
 
 
-def _continue_point(rec):
+def _run_list_summary(rec):
+    """History-only list: no checkpoint, model, log or dataset folder access."""
+    keys = ("id", "source", "family", "lora", "output_dir", "image_folder",
+            "started_at", "ended_at", "result", "progress", "curve", "notes")
+    return {k: rec[k] for k in keys if k in rec}
+
+
+def _run_list_details(runs, ids=None):
+    """Inspect only requested runs; ownership still uses the whole history window."""
+    from fizgig.web import image_loss
+    from fizgig.training import step_log
+
+    def folder(r):
+        return os.path.normcase(os.path.abspath(r.get("output_dir") or "."))
+
+    selected = [r for r in runs if ids is None or r.get("id") in ids]
+    folders = {folder(r) for r in selected if r.get("output_dir")}
+    owners = image_loss.owner_runs([r for r in runs if folder(r) in folders])
+    newest = set()
+    directory_entries = {}
+    out = []
+    for r in runs:
+        key = (folder(r), (r.get("lora") or "").lower())
+        owns = key not in newest
+        newest.add(key)
+        if ids is not None and r.get("id") not in ids:
+            continue
+        d = get_family(r.get("family") or "")
+        details = {"id": r.get("id"),
+                   "image_loss": bool(owners.get(r.get("id")) and d is not None and getattr(d, "loss_watch", False)),
+                   "train_maps": owns and _maps_has(r.get("output_dir"), r.get("lora")),
+                   "loss_graph": owns and os.path.isfile(step_log.loss_path(r.get("output_dir") or "", r.get("lora") or "")),
+                   "continue": _continue_point(r, directory_entries=directory_entries) if owns else None}
+        out.append({**r, **details} if ids is None else details)
+    return out
+
+
+def _continue_point(rec, *, directory_entries=None):
     """Where Continue on a run's card carries on from: {kind "state" | "ft", path, done, of, key, unit} - a LoRA's
     newest saved state (its epoch, of Max Train Epochs) or a fine-tune's newest checkpoint (its rotations, of Train
     for) - or None when there's nothing to continue from (no save left, a run training or moved away)."""
@@ -1777,16 +1944,27 @@ def _continue_point(rec):
     values, name, out = rec.get("values") or {}, rec.get("lora") or "", rec.get("output_dir") or ""
     if desc is None or not name or not out:
         return None
+    # History may show many runs in one directory. Share only this request's
+    # listing; actual Continue/Resume calls still discover and validate afresh.
+    entries = {}
+    if directory_entries is not None:
+        key = os.path.normcase(os.path.abspath(out))
+        if key not in directory_entries:
+            try:
+                directory_entries[key] = os.listdir(out)
+            except OSError:
+                directory_entries[key] = ()
+        entries["entries"] = directory_entries[key]
     if desc.finetune and form._kind(desc, values) == "finetune":
-        path = launch.latest_ft_checkpoint(out, name)
+        path = launch.latest_ft_checkpoint(out, name, **entries)
         if not path:
             return None
         left, done, _c = launch.ft_rotations_left(path, values.get("FAMILY_FT_ROTATIONS"),
                                                   values.get("FAMILY_FT_ROTATE_EVERY"))
         return {"kind": "ft", "path": path, "done": done, "of": done + left, "key": "FAMILY_FT_ROTATIONS",
                 "unit": "rotation"}
-    path = launch.latest_state(out, name, rec.get("started_at") or 0)     # not an earlier run's, same name and folder
-    m = re.search(r"-(\d{6})-state$", path)
+    path = launch.latest_state(out, name, rec.get("started_at") or 0, **entries)  # not an earlier run's
+    m = re.search(r"-(\d{6})-state$", path.removesuffix(".previous"))
     if not m:
         return None
     try:
@@ -1885,6 +2063,7 @@ def _oom_go(rid, do, values, tries):
     if not isinstance(r, dict) or r.get("error") or r.get("problems"):
         why = (r or {}).get("error") or "; ".join((r or {}).get("problems") or []) if isinstance(r, dict) else str(r)
         append_log(f"\nOut-of-memory recovery couldn't start the run again: {why}\n")
+        push_notifications.emit("oom", rec.get("lora"))
         webqueue.on_run_ended("failed", rec.get("lora"), _queue_starter)
 
 
@@ -1902,7 +2081,7 @@ def _run_form(rec, values=None):
     if rec.get("source") == "desktop":       # the desktop's settings, as a preset applies them, with the
         mk = {o.key for o in desc.options if o.tab == "model"}   # Base Model card's options beside them
         vals = {**form.apply_preset(desc, {}, vals, whole=True), **{k: v for k, v in vals.items() if k in mk}}
-    return {"family": desc.key, "values": vals, "image_folder": rec.get("image_folder") or ""}
+    return {"family": desc.key, "values": _draft_values(vals), "image_folder": rec.get("image_folder") or ""}
 
 
 def _continue_run(run_id, more="", queue_ok=True, values=None):
@@ -1915,6 +2094,10 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
     values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    from fizgig.krea2.refined_int4_archive import PIN_KEY
+    saved_pin = (rec.get("values") or {}).get(PIN_KEY)
+    if saved_pin is not None:
+        values[PIN_KEY] = saved_pin
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2078,7 +2261,10 @@ def _folder_problem(e, out_dir) -> str:
 def _resumed(result):
     """A resume that started: the queue held for that paused run stops showing as held."""
     if isinstance(result, dict) and not result.get("error") and not result.get("problems"):
-        webqueue.resumed()
+        with _lock:
+            already_rejected = _run.get("state") == "paused" and _run.get("pending_pause_marker")
+        if not already_rejected:
+            webqueue.resumed()
     return result
 
 
@@ -2094,8 +2280,9 @@ def _start(family_key, values, image_folder, resume="", ft_continue=None, note="
 
 def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
     with _lock:
-        if _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running"):
-            return {"error": "A run is already going. Stop or pause it first."}
+        if (_run["proc"] is not None and _run["proc"].poll() is None
+                or _run["state"] in ("starting", "running") or _stop_pending(_run)):
+            return {"error": "A run is already going or stopping. Stop or pause it first."}
     if studio.holding_gpu():                    # Repair Studio's model leaves the GPU for the run
         append_log("Unloading Repair Studio's model to free the GPU for this run.\n")
         studio.stop_worker()
@@ -2110,16 +2297,23 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
+    from fizgig.krea2.refined_int4_archive import pin_launch
+    if family_key == "krea2":
+        values = pin_launch(values, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
     lk = desc.preview_look() if desc is not None else None
     if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK"):
         # a run started with the SFT look ticked (from the queue, a script or a helper's lead) fetches it as the
         # Samples tab's tick does: the run picks it up at a preview once it's there
         _look_fetch(desc, values, launch.look_path(desc, {"models": {lk.pref_key: pref_path(load_prefs(), lk.pref_key)}}))
     out_dir = inputs["LORA_OUTPUT_DIR"]
-    # as the desktop's Start clears them; a resume's pause record is used up once its run launches
+    # Keep a genuine pause restore point until resumed training accepts it.
+    marker_path = os.path.join(out_dir, PAUSED_FILE)
+    resuming = bool(resume or ft_continue or inputs.get("RESUME_TRAINING"))
+    pause_marker = _read_json(marker_path) if resuming else None
+    if not isinstance(pause_marker, dict) or pause_marker.get("output_name") != inputs["LORA_NAME"]:
+        pause_marker = None
     for stale in (".pause_requested", ".sample_override.json", ".sample_now", ".save_now", ".reclaim_now",
-                  ".savestop_now", ".savestop_failed") + (
-            (PAUSED_FILE,) if resume or ft_continue else ()):
+                  ".savestop_now", ".savestop_failed"):
         try:
             os.remove(os.path.join(out_dir, stale))
         except OSError:
@@ -2140,14 +2334,14 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
             os.remove(os.path.join(out_dir, f))      # an Apply while it loads waits for its first epoch, not deleted
         except OSError:
             pass
-    resuming = bool(resume or ft_continue)
     # a resume that is rebuilding its cache hasn't trained at these settings yet: the record keeps what the last
     # completed pass proved, and takes the new ones when the Training stage starts (in _run_stages)
     recaching = resuming and _rebuilding_cache(plan)
     with _lock:
         _run.update(state="starting", stage="", lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
-                    resume="", resume_mode="", recaching=recaching)
+                    resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
+                    training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
     save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
         _startup_done()                              # a run is starting: the start-up question is answered
@@ -2169,8 +2363,9 @@ def _queue_starter(item):
     """For webqueue.start_next: (True, "") once the item's run has started; (False, "wait: ...") while the GPU is
     busy elsewhere (this run, a caption job); (False, why) when it can't start."""
     with _lock:
-        if _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running"):
-            return False, "wait: a run is training here"
+        if (_run["proc"] is not None and _run["proc"].poll() is None
+                or _run["state"] in ("starting", "running") or _stop_pending(_run)):
+            return False, "wait: a run is training or stopping here"
     if captions.status()["state"] in ("loading", "running", "translating"):
         return False, "wait: captions are being made - the next run starts when they finish"
     try:
@@ -2186,10 +2381,12 @@ def _queue_starter(item):
     return False, r.get("error") or "; ".join(r.get("problems") or ["it couldn't start"])
 
 
-def _popen(cmd):
+def _popen(cmd, *, run_id=None):
     """As the desktop's run_subprocess: UTF-8, unbuffered, the chosen GPU, its own process group (and below-normal
     priority on Windows, so the desktop stays smooth)."""
     env = gpu_env(dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
+    if run_id is not None:
+        env["FIZGIG_RUN_ID"] = str(run_id)
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -2243,23 +2440,73 @@ def _progress_dict(upd):
             "note": "", "lr": upd.get("lr_text") or "", "grad_norm": upd.get("grad_norm_text") or ""}
 
 
+def _consume_resumed_pause(out_dir, *, lock_held=False):
+    """Only remove the particular marker from which this run resumed."""
+    with nullcontext() if lock_held else _lock:
+        marker = _run.get("pending_pause_marker")
+        if not marker:
+            return
+        path = os.path.join(out_dir, PAUSED_FILE)
+        if _read_json(path) == marker:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return  # keep it retryable after an intermittent file error
+        _run["pending_pause_marker"] = None
+
+
+def _resume_failed_before_training(out_dir):
+    """Keep a rejected resume retryable and hold its queue just as on restart."""
+    with _lock:
+        marker = _run.get("pending_pause_marker")
+    if not marker or _read_json(os.path.join(out_dir, PAUSED_FILE)) != marker:
+        return False
+    _restore_pause()
+    with _lock:
+        return _run["state"] == "paused"
+
+
 def _run_stages(stages, out_dir):
-    from fizgig.training.progress import TrainingProgressTracker
+    from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
+    activity = TrainingActivity()
     append_log(f"\n=== Fizgig run, {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ===\n")
     with _lock:
-        _run["state"] = "running"
+        # Stop can be accepted after Start returns but before this watcher
+        # gets CPU time. Never resurrect that canceled launch.
+        stopped_before_start = _run["state"] == "stopped"
+        if not stopped_before_start:
+            _run["state"] = "running"
         _run["progress"] = None
         tracker = TrainingProgressTracker((_run.get("values") or {}).get("MAX_TRAIN_EPOCHS", 1))
         _run["started_at"] = time.time()
         _run["training_at"] = None             # the Training stage's start (the run summary's Training time)
         _stats["vram_peak"] = 0                # this run's peak, not the server's
+        _stats["shared_gpu_peak_bytes"] = None
+    if stopped_before_start:
+        _consume_resumed_pause(out_dir)
+        history.end(_run.get("history_id"), "stopped", _run.get("progress"))
+        webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+        with _lock:
+            _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
+        append_log("\n■ Stopped before the first stage started.\n")
+        return
+    push_notifications.emit("started", _run.get("lora"))
     for stage in stages:
         with _lock:
             if _run["state"] == "stopped":
+                # The watcher still owns the old, exited process until the
+                # stopped history and queue transition have been recorded.
+                _consume_resumed_pause(out_dir, lock_held=True)
                 history.end(_run.get("history_id"), "stopped", _run.get("progress"))
                 webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+                _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
                 return
             _run["stage"] = stage.name
+            activity.reset()
+            _run["validation_active"] = False
+            _run["activity"] = ""
             if stage.name == "Training" and not _run.get("training_at"):
                 _run["training_at"] = time.time()
                 if _run.get("recaching"):
@@ -2268,31 +2515,46 @@ def _run_stages(stages, out_dir):
             if str((_run.get("progress") or {}).get("note") or "").startswith("Caching"):
                 _run["progress"] = None          # the last stage's cache count isn't this stage's
         append_log(f"\n▶ {stage.name}\n")
+        stage_started = time.monotonic()
+        if stage.name == "Training":
+            append_log("[training] Initializing trainer (starting Python and loading dependencies)...\n")
         try:
             with _lock:
                 # Atomically claim the next stage and its subprocess. Stop must
                 # not land between the old exited Popen and the next launch.
                 skipped = _run["state"] == "stopped"
                 if not skipped:
-                    proc = _popen(stage.cmd)
-                    _run["proc"] = proc
+                    proc = _popen(stage.cmd, run_id=_run.get("history_id"))
+                    _run.update(proc=proc, first_stage_pending=False)
         except OSError as e:
             append_log(f"✖ {stage.name} could not start: {e}\n" + _log_where())
             with _lock:
-                _run.update(state="failed", proc=None, ended_at=time.time())
+                _run.update(state="failed", proc=None, ended_at=time.time(), first_stage_pending=False)
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
-            webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+            push_notifications.emit("failed", _run.get("lora"))
+            if not _resume_failed_before_training(out_dir):
+                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
             return
         if skipped:
+            _consume_resumed_pause(out_dir)
             append_log(f"\n■ Stopped before starting {stage.name}.\n")
-            with _lock:
-                _run["proc"] = None
             history.end(_run.get("history_id"), "stopped", _run.get("progress"))
             webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+            with _lock:
+                _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False)
             return
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
             append_log(line)
+            previous_activity = activity.current
+            if activity.consume(line):
+                with _lock:
+                    _run["activity"] = activity.current
+                    _run["validation_active"] = "validation" in activity.stack
+                    if previous_activity == "sampling" and "sampling" not in activity.stack:
+                        p = _run.get("progress") or {}
+                        if p.get("note") == "Making previews…":
+                            _run["progress"] = {**p, "note": ""}
             _es = early_stop_note(line)
             if _es:
                 with _lock:
@@ -2303,6 +2565,12 @@ def _run_stages(stages, out_dir):
             except Exception:
                 upd = None
             if upd:
+                if stage.name == "Training" and upd.get("kind") in ("epoch_start", "training"):
+                    with _lock:
+                        _run["training_accepted"] = True
+                    _consume_resumed_pause(out_dir)
+                if upd.get("kind") == "preview" and upd.get("phase") == "complete":
+                    push_notifications.emit("preview", _run.get("lora"))
                 with _lock:
                     if upd.get("kind") == "cache":      # a cache stage's count: its own bar and line
                         n, total = upd["n"], upd["total"]
@@ -2329,8 +2597,12 @@ def _run_stages(stages, out_dir):
                             history.feed_loss(_run.get("history_id"), upd.get("epoch"), upd.get("average_loss_text"))
         ret = proc.wait()
         with _lock:
+            activity.reset()
+            _run["activity"] = ""
+            _run["validation_active"] = False
             stopped = _run["state"] == "stopped"
         if stopped:
+            _consume_resumed_pause(out_dir)
             with _lock:
                 _run["proc"] = None              # gone: a stop-and-wait sees it at once
             append_log(f"\n■ Stopped during {stage.name}.\n")
@@ -2346,8 +2618,15 @@ def _run_stages(stages, out_dir):
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
             if kind and _oom_recover(kind, stage.name, mem.plan):
                 return                           # it carries on by itself: the queue waits for that run
-            webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+            push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
+            if not _resume_failed_before_training(out_dir):
+                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
             return
+        if stage.name == "Training":
+            _consume_resumed_pause(out_dir)
+        if "cach" in stage.name.lower():
+            append_log(f"[cache] {stage.name} process finished ({time.monotonic() - stage_started:.2f}s)\n")
+            push_notifications.emit("cache", _run.get("lora"))
     paused = ((os.path.exists(os.path.join(out_dir, ".pause_requested")) or _run["pause"])
               and _run.get("family") != refmod.KEY                   # a RefMod finishes in one go
               and not _run.get("early_stop"))                        # an early stop finished the run
@@ -2363,9 +2642,11 @@ def _run_stages(stages, out_dir):
         # this terminal transition. Never overwrite an acknowledged Stop.
         stopped = _run["state"] == "stopped"
         if stopped:
-            _run.update(proc=None, stage="", resume="", resume_mode="")
+            _run.update(proc=None, stage="", resume="", resume_mode="",
+                        first_stage_pending=False, stop_before_spawn=False)
         else:
-            _run.update(state="paused" if paused else "completed", proc=None, stage="", ended_at=time.time())
+            _run.update(state="paused" if paused else "completed", proc=None, stage="", ended_at=time.time(),
+                        first_stage_pending=False, stop_before_spawn=False)
     if stopped:
         # A Pause's state file may have been written moments before Stop landed.
         # Otherwise restart could incorrectly resurrect the stopped run as paused.
@@ -2378,6 +2659,7 @@ def _run_stages(stages, out_dir):
         append_log("\n■ Stopped at the end of the final stage.\n")
         return
     history.end(_run.get("history_id"), "paused" if paused else "finished", _run.get("progress"))
+    push_notifications.emit("paused" if paused else "finished", _run.get("lora"))
     webqueue.on_run_ended("paused" if paused else "finished", _run.get("lora"), _queue_starter)
     append_log(("\n⏸ Restore point saved and training stopped. Resume continues from it.\n" if _run.get("save_stop")
                 else "\n⏸ Paused. Resume continues from the saved state.\n") if paused else
@@ -2417,13 +2699,19 @@ def _stop_and_wait(timeout=20.0):
     """Stop the run (if one is training) and wait until its record says so - before the server goes away."""
     if not _stop():
         return False
-    t = time.time()
-    while time.time() - t < timeout:
+    deadline = time.monotonic() + timeout
+    while True:
         with _lock:
-            if _run["proc"] is None:
-                break
+            if _run.get("proc") is None and not _stop_pending(_run):
+                return True
+        if time.monotonic() >= deadline:
+            return False
         time.sleep(0.25)
-    return True
+
+
+def _vesper_values(vals):
+    from fizgig.training.vesper import is_candidate
+    return is_candidate((vals or {}).get("OPTIMIZER_TYPE"), (vals or {}).get("OPTIMIZER_ARGS"))
 
 
 def _save_stop(out, stage, fam, vals, saving):
@@ -2431,6 +2719,8 @@ def _save_stop(out, stage, fam, vals, saving):
     current step (`.savestop_now`, as Save now's request) and exits; the run ends paused, so Resume carries on from
     there. A restore point that can't be saved leaves `.savestop_failed` (why): the run trains on and still pauses at
     the epoch's end."""
+    if _vesper_values(vals):
+        return {"error": "Vesper-ME pauses at an epoch boundary; mid-epoch Save & stop is not supported."}
     if saving:
         return {"ok": True}
     if stage != "Training":
@@ -2466,11 +2756,22 @@ def _save_stop_check(r):
     r.update(save_stop=False, save_stop_note=_run["save_stop_note"])
 
 
+def _stop_pending(run):
+    """A claimed Stop is not yet fully acknowledged by the stage watcher."""
+    return run.get("state") == "stopped" and (
+        run.get("proc") is not None or bool(run.get("stop_before_spawn")))
+
+
 def _stop():
     with _lock:
         proc = _run["proc"]
-        if proc is None or _run["state"] not in ("starting", "running"):
+        if _run["state"] not in ("starting", "running"):
             return False
+        if proc is None:
+            if _run["state"] != "starting" and not _run.get("first_stage_pending"):
+                return False
+            _run.update(state="stopped", ended_at=time.time(), stop_before_spawn=True)
+            return True
         # A stage subprocess can exit just before the watcher clears it and
         # starts the next stage. Stop must still claim the run in that gap.
         alive = proc.poll() is None
@@ -2512,7 +2813,7 @@ def _stop_paused():
 UPLOAD_EXTS = (MEDIA - {".gif", ".webm"}) | {".txt", ".caption", ".json", ".zip"}
 UPLOAD_DEFAULT = os.path.join(BASE_DIR, "training_data")     # when Preferences has no input folder set
 UPLOAD_FILES = os.path.join(BASE_DIR, "uploads")              # single files: a context LoRA, a test photo
-UPLOAD_FILE_EXTS = (UPLOAD_EXTS - {".zip"}) | {".safetensors", ".onnx"}      # .onnx: a YOLO face model (Image Prep)
+UPLOAD_FILE_EXTS = (UPLOAD_EXTS - {".zip"}) | {".safetensors", ".onnx", ".pt"}  # single detector files, never dataset media
 
 
 def uploads_root() -> str:
@@ -2544,12 +2845,12 @@ def _upload_name(name, what) -> str:
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 
-_PIC = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif"}
+_PIC = set(_TRAINING_PICTURES)
 _SONG = {".wav", ".mp3", ".flac", ".m4a"}
 
 
 _AUDIO = {".wav", ".mp3", ".flac", ".m4a"}
-_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".avif", ".gif"}
+_IMAGES = _TRAINING_PICTURES | {".gif"}
 
 
 def _audio_seconds(path):
@@ -2609,7 +2910,8 @@ def run_prompts(out_dir, name) -> list:
     for r in history.runs():
         if (r.get("lora") or "") == name and norm(r.get("output_dir")) == norm(out_dir):
             text = str((r.get("values") or {}).get("SAMPLE_PROMPT") or "")
-            return [ln.strip() for ln in text.splitlines() if ln.strip()]
+            from fizgig.families.sample_prompts import prompt_entries
+            return [text for text, _ in prompt_entries(text)]
     return []
 
 
@@ -2831,7 +3133,7 @@ _thumb_prune_lock = threading.Lock()
 
 def _thumb_disk_path(key):
     # Hashed names avoid leaking external image paths into the cache directory.
-    digest = hashlib.sha256(("thumb-v3|" + repr(key)).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(("thumb-v5|" + repr(key)).encode("utf-8")).hexdigest()
     return os.path.join(user_file("thumb_cache"), digest + ".bin")
 
 
@@ -2900,8 +3202,8 @@ def _thumb(path, size=320):
                 if data is None:
                     with Image.open(path) as im:
                         im.draft("RGB", (size * 2, size * 2))
-                        from fizgig.utils.upright import upright
-                        im = upright(im)
+                        from fizgig.utils.upright import thumbnail_display
+                        im = thumbnail_display(im)
                         im.thumbnail((size, size))
                         buf = io.BytesIO()
                         if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info:
@@ -3145,7 +3447,7 @@ def _upload_target(folder, name, single):
     ext = os.path.splitext(name)[1].lower()
     if single:
         if ext not in UPLOAD_FILE_EXTS:
-            raise ValueError(f"{name}: not a LoRA (.safetensors), face model (.onnx), picture, clip or song.")
+            raise ValueError(f"{name}: not a LoRA (.safetensors), detector (.onnx or .pt), picture, clip or song.")
         dest = UPLOAD_FILES
     else:
         # "name/sub/folder": a folder upload that keeps its sub-folders (Include sub-folders)
@@ -3283,7 +3585,7 @@ _fetch = {"proc": None, "state": "idle", "family": "", "file": "", "done": 0, "t
 def _only_downloads(desc, problems):
     """True when everything stopping a Start is this model's files not downloaded yet, all of which Download models
     for me fetches."""
-    labels = [f.label for f in desc.model_files if f.repo and f.path]
+    labels = [f.label for f in desc.model_files if f.repo and f.path and f.bulk_fetch]
     return bool(problems) and all(any(p.startswith((f"{lab} path is empty", f"{lab} file does not exist"))
                                       for lab in labels) for p in problems)
 
@@ -3295,7 +3597,7 @@ def _fetch_then_start(desc, family, values, image_folder, problems):
         going = _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running")
     if going:
         return {"error": "A run is already going. Stop or pause it first."}
-    if any(f.gated and f.repo for f in desc.model_files) and not os.environ.get("HF_TOKEN", "").strip():
+    if any(f.gated and f.repo and f.bulk_fetch for f in desc.model_files) and not os.environ.get("HF_TOKEN", "").strip():
         return {"problems": problems + [f"{desc.display_name}'s files need a Hugging Face token: download them on the "
                                         "Preferences tab (its Download models for me, with the token box there)."]}
     try:
@@ -3317,7 +3619,7 @@ def _fetch_status() -> dict:
     return out
 
 
-def _start_fetch(family, token="", optional=False, choices=None):
+def _start_fetch(family, token="", optional=False, choices=None, *, refined=False):
     """The family's model files plus the helper models, into <repo>/models (a pod links that to its volume), paths
     written to Preferences by the fetcher. A token is passed to that one download only, never written to disk."""
     desc = _files_family(family)
@@ -3325,16 +3627,22 @@ def _start_fetch(family, token="", optional=False, choices=None):
     if desc is None:
         raise ValueError(f"Unknown family: {family}")
     token = (token or "").strip() or os.environ.get("HF_TOKEN", "").strip()
-    if any(f.gated and f.repo for f in desc.model_files) and not token:
+    if refined and family != "krea2":
+        raise ValueError("Refined INT4 is only available for Krea 2.")
+    if not refined and any(f.gated and f.repo and f.bulk_fetch for f in desc.model_files) and not token:
         raise ValueError(f"{desc.display_name}'s files need a Hugging Face token.")
     with _lock:
         if _fetch["proc"] is not None and _fetch["proc"].poll() is None:
             raise ValueError("A model download is already running.")
-    cmd = [sys.executable, "-m", "fizgig.scripts.fetch_models", "--progress", "--family", "tools", "--family", family]
-    if optional or not desc.fetch_optional_label:
-        cmd.append("--include-optional")          # no optional tick on the family: its whole list, as the desktop
+    cmd = [sys.executable, "-m", "fizgig.scripts.fetch_models", "--progress"]
+    if refined:
+        cmd += ["--refined-int4", "--models-dir", user_data.MODELS_DIR]
+    else:
+        cmd += ["--family", "tools", "--family", family]
+        if optional or not desc.fetch_optional_label:
+            cmd.append("--include-optional")
     offered = {f.pref_key for f in desc.model_files if f.fetch_choice}
-    for key, pick in (choices or {}).items():   # the card's pick for a file offered with another build
+    for key, pick in ({} if refined else (choices or {})).items():   # the card's pick for a file offered with another build
         if key in offered and pick in ("main", "alt"):
             cmd += ["--choose", f"{key}={pick}"]
     env = os.environ.copy()
@@ -3346,7 +3654,7 @@ def _start_fetch(family, token="", optional=False, choices=None):
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                             encoding="utf-8", errors="replace", env=env, cwd=BASE_DIR, **kw)
     with _lock:
-        _fetch.update(proc=proc, state="running", family=family, file="", done=0, total=0, lines=[], then_start=None,
+        _fetch.update(proc=proc, state="running", family=family, refined=refined, file="", done=0, total=0, lines=[], then_start=None,
                       rate=0.0, eta=None, said=-1)
     threading.Thread(target=_fetch_watch, args=(proc,), daemon=True).start()
 
@@ -3677,12 +3985,26 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _await_startup(self):
+        """Static assets may arrive early, but backend requests must see restored state."""
+        done = getattr(getattr(self, "server", None), "startup_done", None)
+        if done is None:
+            return True
+        if done.wait(60) and self.server.startup_ok:
+            return True
+        self.json({"error": "Fizgig's backend did not finish starting. Restart Fizgig or check its startup log."}, 503)
+        return False
+
     # -- GET
     def _get(self):
         if not self._host_ok():
             return self.json({"error": "bad host"}, 403)
         u = urlparse(self.path)
         path, qs = u.path, parse_qs(u.query)
+        if path.startswith("/api/") and not self._await_startup():
+            return
+        if path.startswith("/api/") and not path.startswith("/api/app/"):
+            _page_seen[0] = time.time()          # a page is open (it asks for /api/run every 2 s)
         if path in ("/", "/index.html"):
             with open(os.path.join(STATIC_DIR, "index.html"), encoding="utf-8") as f:
                 page = f.read().replace("__FIZGIG_TOKEN__", TOKEN)
@@ -3697,14 +4019,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/app.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
+        if path in ("/app.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
                     "/caption_studio_learning.js",
                     "/caption_studio_selection.js", "/caption_studio_training_picks.js",
                     "/caption_theme.js", "/caption_image_perf.js", "/caption_thumb_rail.js", "/caption_remove_bridge.js", "/mask_stroke_worker.js",
                     "/caption_studio_graph_worker.js", "/caption_studio_index_worker.js",
-                    "/style.css", "/caption_tagbench_theme.css", "/qrcode.js"):
+                    "/style.css", "/caption_tagbench_theme.css", "/qrcode.js", "/startup-pigeon.js", "/startup-pigeon.css"):
             return self._file(os.path.join(STATIC_DIR, path[1:]),
                               "application/javascript; charset=utf-8" if path.endswith(".js") else "text/css")
+        if path == "/pigeon-frames.json":
+            return self._file(os.path.join(STATIC_DIR, "pigeon-frames.json"), "application/json")
         if path == "/icon.png":
             return self._file(os.path.join(STATIC_DIR, "icon.png"))
         if path == "/logo.jpg":
@@ -3715,9 +4039,14 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/") or not self._api_ok(qs):
             return None if path.startswith("/api/") else self.json({"error": "not found"}, 404)
 
+        if path == "/api/notifications":
+            return self.json(push_notifications.status())
         if path == "/api/schema":
-            return self.json({**get_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit"))),
-                              "logged_in": True, "outdated": _code_stamp() > _STARTED_CODE + 1})
+            response = self.json({**initial_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit"))),
+                                  "logged_in": True, "outdated": _code_stamp() > _STARTED_CODE + 1})
+            if startup_profile.enabled():
+                startup_profile.flush_async()
+            return response
         if path == "/api/pod/files_login":          # the sidebar pill: the file manager's login, for whoever is in
             from fizgig.web import pod_stop
             fm, pw = pod_stop.file_manager(), self.password or ""
@@ -3728,6 +4057,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/prefs":
             from fizgig.web import pod_stop
             p = load_prefs()
+            began = time.monotonic()
+            gpus = list_gpus()
+            startup_profile.mark("server.preferences-gpu-probe", duration_ms=(time.monotonic()-began)*1000)
+            if startup_profile.enabled():
+                startup_profile.flush_async()
             return self.json({"models": {k: str(p.get(k) or "") for d in training_families()
                                          for k in form.model_keys(d)},
                               "cache_dir": str(p.get("cache_dir") or ""),
@@ -3750,13 +4084,14 @@ class Handler(BaseHTTPRequestHandler):
                               # the launch tip to turn off CUDA Sysmem Fallback: Windows with an NVIDIA card (nvidia-smi
                               # answers), until Don't show this again
                               "sysmem_tip": sys.platform == "win32" and str(p.get("sysmem_tip_hidden") or "") != "1"
-                              and _has_nvidia(),
+                              and _has_nvidia(gpus),
                               "qt_disable_gpu": __import__("fizgig.web.webview2_performance", fromlist=["gpu_disabled"]).gpu_disabled(p),
                               # the app window's GPU switch: Linux's (Qt WebEngine) and Windows' (WebView2) windows
                               "qt_gpu_option": sys.platform.startswith("linux") or sys.platform == "win32",
+                              "launch_mode": p.get("launch_mode") if p.get("launch_mode") in ("desktop", "browser", "headless") else "desktop",
                               "password_env": bool(os.environ.get("FIZGIG_PASSWORD")) or getattr(self, "password_arg", False),
                               "lan_ip": __import__("fizgig.web.port", fromlist=["x"]).lan_ip(),
-                              "cuda_device": str(p.get("cuda_device") or ""), "gpus": list_gpus(),
+                              "cuda_device": str(p.get("cuda_device") or ""), "gpus": gpus,
                               "pod": {"stop_when_done": str(p.get("runpod_stop_when_done") or "0") == "1",
                                       "key_saved": bool(str(p.get("runpod_api_key") or "").strip()),
                                       "key_env": bool((os.environ.get("RUNPOD_STOP_API_KEY") or "").strip()),
@@ -3769,7 +4104,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             st = load_state()
             for fam_key, vals in (st.get("values") or {}).items():   # an older save's "Default" -> "Model default"
+                vals = _draft_values(vals)
                 form.migrate_values(get_family(fam_key), vals)
+                st["values"][fam_key] = vals
             shared = load_last_used().get("image_folder")
             if shared:                               # the desktop's choice, if it made one since
                 st["image_folder"] = shared
@@ -3827,6 +4164,7 @@ class Handler(BaseHTTPRequestHandler):
             desc = get_family((qs.get("family") or [""])[0])
             return self.json({**captions.options(p, cap if cap and os.path.isfile(cap) else "",
                                                  cap if cap and cap == sec else ""),
+                              "clips": "clip" in getattr(desc, "media", ()),
                               "song_words": getattr(desc, "song_captions", "") if desc is not None else ""})
         if path == "/api/presets":               # a model's presets: the built-in ones, then the ones you saved
             desc = _preset_family((qs.get("family") or [""])[0])
@@ -3983,8 +4321,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json({"setups": _setups()})
         if path == "/api/studio/setup":
             try:
-                with open(_setup_path((qs.get("name") or [""])[0]), encoding="utf-8") as f:
-                    d = json.load(f)
+                d = user_data.read_json(_setup_path((qs.get("name") or [""])[0]))
             except (OSError, ValueError) as e:
                 return self.json({"error": f"Could not read the setup: {e}"}, 404)
             if not isinstance(d, dict) or not d.get("fizgig_repair_setup"):
@@ -4024,6 +4361,9 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 names = []
             return self.json({"user": names})
+        if path == "/api/prep/detector_import_status":
+            from fizgig.dataset import detector_import
+            return self.json(detector_import.status())
         if path == "/api/prep/options":            # Image Prep: its choices, and whether face tools are here
             from fizgig.dataset import prep as _prep
             return self.json({"modes": list(_prep.MODES), "megapixels": _prep.MEGAPIXELS,
@@ -4049,7 +4389,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/masks/info":              # Image Prep's Make masks card: what's there for this folder
-            from fizgig.dataset import automask, charmask
+            from fizgig.dataset import automask, charmask, watermark_install
             folder = (qs.get("folder") or [""])[0]
             pics = automask.pictures(folder) if folder and os.path.isdir(folder) else []
             have = sum(1 for p in pics if mask_for_stem(folder, os.path.splitext(os.path.basename(p))[0]))
@@ -4059,7 +4399,8 @@ class Handler(BaseHTTPRequestHandler):
                               "baselines": bool(prep_jobs.look_baselines(folder)) if folder else False,
                               "faces": prep_jobs.faces_available(), "sam": _sam_info(), "tagger": _tagger_info(),
                               "taggers": _taggers_info(),
-                              "chars": _char_info(), "who": charmask.WHO, "drawn_kinds": charmask.KIND_LABELS_DRAWN})
+                              "chars": _char_info(), "who": charmask.WHO, "drawn_kinds": charmask.KIND_LABELS_DRAWN,
+                              "rmbg": _rmbg_info(), "watermark": watermark_install.info()})
         if path == "/api/prep/summary":            # the What will happen card
             from fizgig.dataset import prep as _prep
             g = lambda k, d="": (qs.get(k) or [d])[0]
@@ -4089,21 +4430,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(captions.status())
         if path == "/api/runs":
             runs = history.runs()[:200]
-            from fizgig.web import image_loss
-            owners = image_loss.owner_runs(runs)
-            from fizgig.training import step_log
-            newest = set()                       # a run's loss file is its name's: only the newest such run owns it
-            for r in runs:
-                key = (os.path.normcase(os.path.abspath(r.get("output_dir") or ".")), (r.get("lora") or "").lower())
-                d = get_family(r.get("family") or "")
-                r["image_loss"] = bool(owners.get(r.get("id")) and d is not None and getattr(d, "loss_watch", False))
-                r["train_maps"] = key not in newest and _maps_has(r.get("output_dir"), r.get("lora"))
-                r["loss_graph"] = key not in newest and os.path.isfile(
-                    step_log.loss_path(r.get("output_dir") or "", r.get("lora") or ""))
-                # Continue: the newest run with its name and folder owns its saves (an older one's are overwritten)
-                r["continue"] = _continue_point(r) if key not in newest else None
-                newest.add(key)
-            return self.json({"runs": runs})
+            if (qs.get("summary") or [""])[0] == "1":
+                return self.json({"runs": [_run_list_summary(r) for r in runs]})
+            if (qs.get("details") or [""])[0] == "1":
+                ids = set((qs.get("id") or [])[:12])
+                return self.json({"runs": _run_list_details(runs, ids)})
+            # Keep the existing API for older clients.
+            return self.json({"runs": _run_list_details(runs)})
         if path == "/api/queue/item":                # a queued run's settings, for Edit
             it = webqueue.get((qs.get("id") or [""])[0])
             if it is None:
@@ -4113,14 +4446,26 @@ class Handler(BaseHTTPRequestHandler):
                               "continues": bool((it.get("values") or {}).get("__continue"))})
         if path == "/api/runs/loss":                 # a run's loss by step (the loss graph); live=1: the run going now
             from fizgig.training import step_log
-            if (qs.get("live") or [""])[0] == "1":
+            live = (qs.get("live") or [""])[0] == "1"
+            if live:
                 with _lock:
                     folder, name = _run["output_dir"], _run["lora"]
+                    best_mode = (_run.get("values") or {}).get("BEST_CHECKPOINT_MODE")
+                    best_run_id = _run.get("history_id")
+                    live_scope = (folder, name, best_run_id, _run.get("started_at"))
             else:
                 rec = history.get((qs.get("id") or [""])[0]) or {}
                 folder, name = rec.get("output_dir") or "", rec.get("lora") or ""
             data = step_log.read(step_log.loss_path(folder, name)) if folder and name else None
-            return self.json(data or {"points": [], "epochs": [], "steps": 0})
+            if live and data:
+                from fizgig.training.best_checkpoint import retained_checkpoint
+                data["best_checkpoint"] = retained_checkpoint(folder, name, best_mode, run_id=best_run_id) if best_run_id else None
+            data = data or {"points": [], "epochs": [], "steps": 0}
+            if live and (qs.get("loss_protocol") or [""])[0] == "1":
+                from fizgig.web.loss_transport import live_loss_transport, encode_response
+                reply = live_loss_transport.response(live_scope, data, (qs.get("revision") or [""])[0])
+                return self._send(200, encode_response(reply), "application/json; charset=utf-8")
+            return self.json(data)
         if path == "/api/runs/image_loss":           # one run's per-image residuals by epoch (the loss watch's)
             from fizgig.web import image_loss
             run = history.get((qs.get("id") or [""])[0])
@@ -4211,6 +4556,10 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 r = {k: v for k, v in _run.items() if k != "proc"}
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
+                # Stop claims the run before taskkill/termination returns.
+                # Keep the UI in its pending state until the stage watcher
+                # acknowledges the process, even if poll() already says exited.
+                r["stopping"] = _stop_pending(_run)
             r["resume"] = r.get("resume") if r["state"] == "paused" else ""
             if r["running"]:
                 _save_stop_check(r)
@@ -4234,6 +4583,17 @@ class Handler(BaseHTTPRequestHandler):
             if not self._local_viewer():
                 return self.json({"unavailable": True})
             return self.json(native_pick.pick((qs.get("path") or [""])[0], (qs.get("dir") or ["1"])[0] == "1"))
+        if path == "/api/sample_safety":
+            from fizgig.web import sample_safety
+            p = (qs.get("path") or [""])[0]
+            # A display-only feature: never scan arbitrary dataset or caption paths.
+            if not load_prefs().get("blur_nsfw_samples") == "1":
+                return self.json({"state": "disabled"})
+            if (os.path.basename(os.path.dirname(os.path.abspath(p))).lower() != "sample"
+                    or not sample_info(os.path.basename(p))
+                    or os.path.splitext(p)[1].lower() not in _PIC or not os.path.isfile(p)):
+                return self.json({"state": "unknown", "reason": "Not a recognized generated image sample."})
+            return self.json(sample_safety.scan(p))
         if path == "/api/samples":
             return self._samples((qs.get("dir") or [""])[0], (qs.get("run") or [""])[0])
         if path == "/api/style":                    # the gallery's Style score (resumes the scorer when on)
@@ -4324,6 +4684,20 @@ class Handler(BaseHTTPRequestHandler):
                 proc = _run.get("proc")
                 active_id = (_run.get("history_id") if proc is not None
                              and proc.poll() is None else None)
+            review_id = (qs.get("run") or [""])[0]
+            if review_id:
+                # Use the recorded dataset, not a browser-supplied path. Full
+                # history is required to avoid assigning a reused log to an older run.
+                runs = history.runs()
+                run = next((r for r in runs if r.get("id") == review_id), None)
+                if not run:
+                    return self.json({"error": "That training run is no longer in history."}, 404)
+                if not os.path.isdir(run.get("image_folder") or ""):
+                    return self.json({"error": "That run’s dataset folder is not available on this machine."}, 404)
+                folder = os.path.normcase(os.path.abspath(run.get("output_dir") or "."))
+                peers = [r for r in runs if os.path.normcase(os.path.abspath(r.get("output_dir") or ".")) == folder]
+                data = caption_learning.review_snapshot(run, peers, get_family, active_run_id=active_id)
+                return self.json(data) if data else self.json({"error": "Loss review is not available for that run."}, 404)
             return self.json(caption_learning.snapshot(
                 (qs.get("folder") or [""])[0], history.runs()[:200],
                 get_family, active_run_id=active_id))
@@ -4513,7 +4887,7 @@ class Handler(BaseHTTPRequestHandler):
         stats.sort(key=lambda x: x[1].st_mtime, reverse=True)
         base = lambda n: (lambda m: m.group(1) if m else n)(_CKPT.match(n[:-len(".safetensors")]))
         out = [{"name": e.name, "path": e.path, "size": st.st_size, "time": st.st_mtime,
-                "kind": _checkpoint_kind(e.path), "run": base(e.name)} for e, st in stats]
+                "kind": _checkpoint_kind(e.path, st), "run": base(e.name)} for e, st in stats]
         from fizgig.web import stars                  # a star on the epoch's own preview (stars.starred_checkpoints)
         starred = stars.starred_checkpoints(folder, out, sample_info)
         for it in out:
@@ -4553,7 +4927,7 @@ class Handler(BaseHTTPRequestHandler):
             if cancel is not None and cancel.is_set():
                 raise InterruptedError("Caption indexing canceled")
             stem, e = os.path.splitext(n)
-            if e.lower() not in MEDIA or not keep(n) or is_mask_file(n):
+            if e.lower() not in (MEDIA - {".gif", ".webm"}) or not keep(n) or is_mask_file(n):
                 continue
             p = os.path.join(folder, n)
             mask = mask_for_stem(folder, stem, lower, sub_names=sub_masks)
@@ -4714,11 +5088,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self.json({"error": "bad host"}, 403)
         path = urlparse(self.path).path
+        if not self._await_startup():
+            return
         if path in ("/api/app/busy", "/api/app/stop_run"):   # the window, closing: is a run training? stop it
             if not self._app_window():
                 return self.json({"error": "no"}, 403)
             with _lock:
-                busy = _run["proc"] is not None and _run["proc"].poll() is None
+                busy = _app_run_busy()
                 lora = _run.get("lora") or ""
             if path == "/api/app/busy":
                 # for the window's question on quitting: where the run is saved, and what waits behind it
@@ -4739,7 +5115,11 @@ class Handler(BaseHTTPRequestHandler):
                         of = int(str(vals.get("MAX_TRAIN_EPOCHS") or "0").strip())
                     except ValueError:
                         of = 0
-                return self.json({"training": busy, "lora": lora, "saved": saved, "of": of, "queued": queued})
+                # page_age: seconds since a page last asked for anything (None: none yet), for a window that gave
+                # way to the browser - it stops the server once the browser is closed and nothing trains (#406)
+                background_busy = _app_background_busy()
+                return self.json({"background_busy": background_busy, "training": busy, "lora": lora, "saved": saved, "of": of, "queued": queued,
+                                  "page_age": round(time.time() - _page_seen[0], 1) if _page_seen[0] else None})
             if busy:                              # cut off by quitting: offered again at the next start
                 with _lock:
                     cut = str(_run.get("history_id") or "")
@@ -4843,6 +5223,14 @@ class Handler(BaseHTTPRequestHandler):
                 if event is not None:
                     event.set()
             return self.json({"canceled": event is not None})
+        if path in ("/api/notifications", "/api/notifications/test"):
+            try:
+                if path.endswith("/test"):
+                    push_notifications.test()
+                    return self.json({"ok": True})
+                return self.json(push_notifications.configure(b))
+            except ValueError as e:
+                return self.json({"error": str(e)}, 400)
         if path.startswith("/api/helper/") or path.startswith("/api/helpers/"):
             from fizgig.web import helpers
             try:
@@ -4915,6 +5303,14 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as e:
                 return self.json({"error": str(e)}, 400)
         try:
+            if path == "/api/form/vram":
+                from fizgig.web import batch_plan
+                with _lock:
+                    busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                            or _run["state"] in ("starting", "running"))
+                if busy:
+                    return self.json({"unavailable": True, "busy": True, "reason": "Memory estimate paused during training. It will refresh when the run ends."})
+                return self.json(batch_plan.poll_preview(str(b.get("token") or "")))
             if path == "/api/form/state":
                 if b.get("family") == refmod.KEY:
                     return self.json(form.refmod_state(b.get("values") or {}, b.get("image_folder") or ""))
@@ -4927,7 +5323,16 @@ class Handler(BaseHTTPRequestHandler):
                 spf = pref_path(prefs, sp.pref_key) if sp is not None and sp.pref_key else ""
                 ck = desc.preview_checkpoint()
                 ckf = pref_path(prefs, ck[0].pref_key) if ck else ""
-                vals = b.get("values") or {}
+                try:
+                    vals, model_inputs, migrated_precision = _form_model_inputs(
+                        desc, b.get("values"), b.get("queue_id"), prefs, run_context=b.get("run_context") is True)
+                except ValueError as exc:
+                    # Keep the existing form usable while the user corrects a rejected pin.
+                    vals = _draft_values(b.get("values"))
+                    model_inputs, migrated_precision = {}, False
+                    pin_error = str(exc)
+                else:
+                    pin_error = ""
                 lk = desc.preview_look()
                 lkf = launch.look_path(desc, {"models": {lk.pref_key: pref_path(prefs, lk.pref_key)}}) if lk else ""
                 dit = next((f.pref_key for f in desc.model_files if f.role == "dit"), "")
@@ -4935,10 +5340,18 @@ class Handler(BaseHTTPRequestHandler):
                                 captioner=cap if cap and os.path.isfile(cap) else "",
                                 recaption_with=recaption_with(cap if cap and os.path.isfile(cap) else ""),
                                 speed_file=bool(spf and os.path.isfile(spf)),
+                                speed_missing=spf if spf and not os.path.isfile(spf) else "",
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
-                                base_file=pref_path(prefs, dit) if dit else "",
+                                base_file=model_inputs.get(dit, "") if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
                                 look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                if migrated_precision:
+                    st["force"]["FAMILY_PRECISION"] = vals["FAMILY_PRECISION"]
+                    st["force"]["__legacy_nf4_migrated"] = True
+                if migrated_precision or (not b.get("queue_id") and vals.get("__legacy_nf4_migrated")
+                                           and launch.precision_key(desc, vals.get("FAMILY_PRECISION")) == "auto"):
+                    from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE
+                    st["notes"]["FAMILY_PRECISION"] = LEGACY_NF4_NOTICE
                 if getattr(desc, "preview_small_card_option", 0):   # Faster, smaller previews: cards under 20 GB
                     vt = _stats["vram"][1]
                     if vt and vt / 1e9 >= 20.0 and "FAMILY_PREVIEW_SMALL" not in st["hidden"]:
@@ -4952,24 +5365,56 @@ class Handler(BaseHTTPRequestHandler):
                                               bool(vals.get("FAMILY_MULTI_PERSON")))
                     st["placeholders"] = mpn.pop("__placeholders", {})
                     st["notes"].update(mpn)
-                if desc.batch_training and "BATCH_SIZE" not in st["disabled"]:   # what the batch needs on this card
+                # Start still needs authoritative forced values and visibility.
+                # Only the initial hidden view can omit the display estimates.
+                if b.get("defer_preview") is True:
+                    st["preview_deferred"] = True
+                    st["vram_plan"] = {"pending": True}
+                    return self.json(st)
+                from fizgig.web import batch_plan
+                with _lock:
+                    busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                        or _run["state"] in ("starting", "running"))
+                    cache_epoch = _run.get("started_at")
+                if pin_error:
+                    st["vram_plan"], vpending = {"unavailable": True, "reason": pin_error}, False
+                else:
+                    st["vram_plan"], vpending = batch_plan.preview(
+                        desc, {**vals, **st.get("force", {}), "image_folder": b.get("image_folder") or "",
+                               "cache_root": pref_path(prefs, "cache_dir"),
+                               "vram_reclaim": {k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
+                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs),
+                        busy=busy, files=batch_plan.models(desc, model_inputs.get),
+                        margin_gb=prefs.get("vram_margin_gb"), cache_epoch=cache_epoch)
+                # The memory panel has a dedicated, fast result channel.
+                st["vram_pending"] = vpending
+                if desc.batch_training and desc.key != "krea2" and "BATCH_SIZE" not in st["disabled"]:   # Krea 2 uses the resolved memory graph instead
                     from fizgig.web import batch_plan
                     with _lock:
-                        busy = _run["proc"] is not None and _run["proc"].poll() is None
-                    bn, bpend = batch_plan.line(desc, vals, gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
+                        busy = (_run["proc"] is not None and _run["proc"].poll() is None
+                                or _run["state"] in ("starting", "running"))
+                        cache_epoch = _run.get("started_at")
+                    bn, bpend = batch_plan.line(desc, {**vals, "vram_reclaim": {
+                        k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()}},
+                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(
                         BASE_DIR, "src")), prefs), busy=busy,
-                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)))
+                        files=batch_plan.models(desc, lambda k: pref_path(prefs, k)), margin_gb=prefs.get("vram_margin_gb"),
+                        cache_epoch=cache_epoch)
                     if bn:
                         st["notes"]["BATCH_SIZE"] = bn
                     st["pending"] = st.get("pending") or bpend
                     if str(vals.get("BATCH_SIZE") or "").strip().lower() == "auto":   # Auto: what it does on this card
                         st["notes"]["BATCH_SIZE"] = launch.batch_auto_note(
                             desc, vals.get("DATASET_MEGAPIXELS") or 1.0, _card_total_gb(prefs))
+                if desc.key == "krea2" and desc.batch_training and "BATCH_SIZE" not in st["disabled"] and str(vals.get("BATCH_SIZE") or "").strip().lower() == "auto":
+                    st["notes"]["BATCH_SIZE"] = launch.batch_auto_note(
+                        desc, vals.get("DATASET_MEGAPIXELS") or 1.0, _card_total_gb(prefs))
                 if st["kind"] == "finetune" and desc.finetune:      # the fine-tune card's plan line (the desktop's)
                     from fizgig.web import ft_plan
-                    st["notes"]["FAMILY_FT_ROTATIONS"], st["pending"] = ft_plan.line(
+                    st["notes"]["FAMILY_FT_ROTATIONS"], ft_pending = ft_plan.line(
                         desc, vals, pref_path(prefs, desc.pref_for("dit")),
-                        gpu_env(dict(os.environ, PYTHONPATH=os.path.join(BASE_DIR, "src")), prefs))
+                        result=st["vram_plan"])
+                    st["pending"] = st.get("pending") or ft_pending
                 return self.json(st)
             if path == "/api/captions/write_all":     # Edit / Slider pairs: one line as every photo's caption
                 return self.json(write_all_captions(str(b.get("text") or "").strip(), str(b.get("folder") or ""),
@@ -4987,11 +5432,10 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.exists(path_) and not b.get("overwrite"):
                     return self.json({"exists": True})
                 os.makedirs(d, exist_ok=True)
-                with open(path_, "w", encoding="utf-8") as f:
-                    vals = b.get("values") or {}
-                    json.dump(form.to_preset(desc, vals) if desc is not _RefModPresets else
-                              {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
-                              f, indent=4)
+                vals = b.get("values") or {}
+                user_data.write_json(path_, form.to_preset(desc, vals) if desc is not _RefModPresets else
+                                     {k: v for k, v in vals.items() if not str(k).startswith("__") and k != "H3_TRAIN_BASE"},
+                                     indent=4)
                 return self.json({"ok": True, "user": user_presets(desc)})
             if path in ("/api/prompt_set", "/api/prompt_set/save", "/api/prompt_set/delete"):
                 try:
@@ -5023,8 +5467,9 @@ class Handler(BaseHTTPRequestHandler):
                 preset = dict(desc.presets or ()).get(b.get("name")) if desc else None
                 if preset is None and desc is not None and b.get("name") in user_presets(desc):
                     try:                             # one you saved, in either app
-                        with open(os.path.join(PRESETS_DIR, desc.gui_label, b["name"] + ".json"), encoding="utf-8") as f:
-                            preset = json.load(f)
+                        preset = user_data.read_json(os.path.join(PRESETS_DIR, desc.gui_label, b["name"] + ".json"))
+                        if preset is None:
+                            raise ValueError("Invalid preset")
                     except (OSError, ValueError):
                         return self.json({"error": "That preset's file can't be read."}, 400)
                 if preset is None:
@@ -5045,12 +5490,28 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
-                if path == "/api/queue/update" and webqueue.get(editing) is None:
+                existing = webqueue.get(editing) if editing else None
+                if path == "/api/queue/update" and existing is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
+                from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY, preserve_edit_pin
+                was = (existing or {}).get("values") or {}
+                if not editing:
+                    vals = _draft_values(vals)
+                    if _fresh_precision(fam, vals):
+                        vals["__legacy_nf4_migrated"] = True
+                rec = history.get(was["__continue"]) if was.get("__continue") else None
+                vals = {**vals, "__continue": was["__continue"]} if was.get("__continue") else {
+                    k: v for k, v in vals.items() if k != "__continue"}
+                try:
+                    vals = preserve_edit_pin(fam, vals, was, history_values=(rec or {}).get("values"))
+                except ValueError as exc:
+                    return self.json({"error": str(exc)}, 400)
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
+                if fam == "krea2":
+                    vals = pin_launch(vals, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
                 out_dir, lora = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
                 was_cont = bool(editing and ((webqueue.get(editing) or {}).get("values") or {}).get("__continue"))
                 taken = "" if was_cont else name_taken(vals, inputs)
@@ -5087,6 +5548,9 @@ class Handler(BaseHTTPRequestHandler):
                         if pt["kind"] == "state" and to <= pt["done"]:
                             return self.json({"error": f"It's saved at epoch {pt['done']}: set Max Train Epochs above "
                                                        f"{pt['done']} for it to train on."}, 400)
+                        saved_pin = (rec.get("values") or {}).get(PIN_KEY)
+                        if saved_pin is not None and vals.get(PIN_KEY) != saved_pin:
+                            return self.json({"error": "Keep the continued run's pinned Refined INT4 base."}, 400)
                         vals = {**vals, "__continue": was["__continue"]}
                     if not webqueue.update(editing, fam, vals, folder, lora, out_dir):
                         return self.json({"error": "That run has left the queue - add this as a new one instead."},
@@ -5146,12 +5610,17 @@ class Handler(BaseHTTPRequestHandler):
                 r = _run_form(history.get(str(b.get("id") or "")))
                 return self.json(r, 400 if r.get("error") else 200)
             if path == "/api/plan":
-                desc, inputs, plan = _plan(b.get("family", ""), b.get("values") or {}, b.get("image_folder") or "")
-                taken = name_taken(b.get("values") or {}, inputs) if desc is not None and not plan.problems else ""
+                vals = _draft_values(b.get("values"))
+                migrated_precision = _fresh_precision(b.get("family", ""), vals)
+                desc, inputs, plan = _plan(b.get("family", ""), vals, b.get("image_folder") or "")
+                taken = name_taken(vals, inputs) if desc is not None and not plan.problems else ""
                 if taken:
                     plan.problems.append(taken)
-                warn = []
-                if desc is not None and isinstance(inputs, dict) and inputs.get("VALIDATION_LOSS") \
+                warn = list(getattr(plan, "warnings", ()))
+                if migrated_precision:
+                    from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE
+                    warn.append(LEGACY_NF4_NOTICE)
+                if desc is not None and isinstance(inputs, dict) and not launch.holdout_on(inputs) and inputs.get("VALIDATION_LOSS") \
                         and str(inputs.get("VALIDATION_LOSS")).lower() not in ("false", "0", "off"):
                     w = launch.stale_validation_picks(desc, inputs)
                     warn += [w] if w else []
@@ -5164,7 +5633,11 @@ class Handler(BaseHTTPRequestHandler):
                                                                          for s in plan.stages],
                                   "dataset_toml": plan.dataset_toml})
             if path == "/api/start":
-                fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""
+                # Start is always a fresh launch, even when copying an old run.
+                # _start_one pins the newly validated selection; internal queue
+                # and resume calls retain their original server-owned pins.
+                fam, vals, folder = b.get("family", ""), _draft_values(b.get("values")), b.get("image_folder") or ""
+                migrated_precision = _fresh_precision(fam, vals)
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
                 if taken:                        # a name already used in that output folder: never a second run of it
@@ -5172,8 +5645,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not b.get("anyway"):          # the Start checks first: warnings come back, nothing starts
                     desc, inputs, plan = _d0, _in0, _p0
                     fetch = desc is not None and _only_downloads(desc, plan.problems)
-                    warn = launch.start_checks(desc, inputs, folder) \
+                    warn = list(getattr(plan, "warnings", ())) + launch.start_checks(desc, inputs, folder) \
                         if desc is not None and (not plan.problems or fetch) else []
+                    if migrated_precision and (not plan.problems or fetch):
+                        from fizgig.krea2.refined_int4_archive import LEGACY_NF4_NOTICE
+                        warn = [LEGACY_NF4_NOTICE, *warn]
                     if warn:
                         return self.json({"warnings": warn})
                     if fetch:
@@ -5190,6 +5666,18 @@ class Handler(BaseHTTPRequestHandler):
                 if last["state"] != "paused" or not last["resume"]:
                     return self.json({"error": "No paused run to resume."}, 400)
                 last["values"] = dict(last["values"] or {})
+                vesper_resume = _vesper_values(last["values"])
+                samples = b.get("samples") if isinstance(b.get("samples"), dict) else {}
+                if vesper_resume:
+                    for key, value in [(k, b.get(k)) for k in _SIZE_KEYS] + [("LEARNING_RATE", samples.get("LEARNING_RATE"))]:
+                        if value is None or not str(value).strip():
+                            continue
+                        try:
+                            same = float(value) == float(last["values"].get(key))
+                        except (ValueError, TypeError):
+                            same = str(value) == str(last["values"].get(key))
+                        if not same:
+                            return self.json({"error": "Vesper-ME requires the original learning rate and dataset resolution on resume."}, 400)
                 for k in _SIZE_KEYS:                     # Resume at the size the form has now: caches again first
                     if str(b.get(k) or "").strip():
                         last["values"][k] = str(b[k]).strip()
@@ -5320,12 +5808,13 @@ class Handler(BaseHTTPRequestHandler):
                 _d = get_family(fam)
                 _ft = _d is not None and vals and form._kind(_d, vals) == "finetune"
                 append_log("\n⏸ Pause requested: the run stops cleanly at the end of this epoch."
-                           + ("" if _ft else " Press Save & stop to stop sooner, after the current step, with a "
+                           + ("" if _ft or _vesper_values(vals) else " Press Save & stop to stop sooner, after the current step, with a "
                                              "restore point.") + "\n")
                 return self.json({"ok": True})
             if path == "/api/fetch":
                 _start_fetch(b.get("family", ""), b.get("token", ""), bool(b.get("optional")),
-                             b.get("choices") if isinstance(b.get("choices"), dict) else None)
+                             b.get("choices") if isinstance(b.get("choices"), dict) else None,
+                             refined=b.get("refined") is True)
                 return self.json({"ok": True})
             if path == "/api/fetch/cancel":
                 return self.json({"ok": _cancel_fetch()})
@@ -5356,7 +5845,7 @@ class Handler(BaseHTTPRequestHandler):
                                                                   if k in SETTING_PREFS}}
                 if "inference_int8" in ch:
                     ch["inference_int8"] = "1" if ch["inference_int8"] in (True, "1", 1) else "0"
-                for k in ("lan_discovery", "update_check", "qt_disable_gpu", "inference_sageattention"):
+                for k in ("lan_discovery", "update_check", "qt_disable_gpu", "inference_sageattention", "blur_nsfw_samples"):
                     if k in ch:
                         ch[k] = "1" if ch[k] in (True, "1", 1) else "0"
                 ch = launch.clean_reclaim_prefs(ch)     # Training memory: "1"/"0", numbers above 0, blank = default
@@ -5370,6 +5859,10 @@ class Handler(BaseHTTPRequestHandler):
                     upd["runpod_stop_when_done"] = "1" if ch["runpod_stop_when_done"] in (True, "1", 1) else "0"
                 if "runpod_api_key" in ch:
                     upd["runpod_api_key"] = str(ch["runpod_api_key"] or "").strip()
+                if "launch_mode" in ch:
+                    if ch["launch_mode"] not in ("desktop", "browser", "headless"):
+                        raise ValueError("Invalid launch mode.")
+                    upd["launch_mode"] = ch["launch_mode"]
                 if "web_port" in ch:
                     port = int(ch["web_port"])
                     if not 1024 <= port <= 65535:
@@ -5385,14 +5878,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True})
             if path == "/api/state":
                 one = b.get("model_values")
-                if isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict):
-                    with _lock:                         # one model's settings, merged into the saved ones
+                changes = {k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")}
+                model_change = isinstance(one, dict) and one.get("family") and isinstance(one.get("values"), dict)
+                if model_change or changes:
+                    # Commit the entire autosave together: no partial state or
+                    # extra backup rotation between model settings and its folder.
+                    with _lock:
                         st = load_state()
-                        vals = st.get("values") if isinstance(st.get("values"), dict) else {}
-                        vals[str(one["family"])] = one["values"]
-                        st["values"] = vals
+                        if model_change:
+                            vals = st.get("values") if isinstance(st.get("values"), dict) else {}
+                            vals[str(one["family"])] = _draft_values(one["values"])
+                            st["values"] = vals
+                        st.update(changes)
                         _write_json(STATE_FILE, st)
-                save_state({k: v for k, v in b.items() if k in ("family", "image_folder", "tab", "captions", "prep")})
                 if isinstance(b.get("image_folder"), str) and b["image_folder"].strip():
                     update_last_used({"image_folder": b["image_folder"].strip()})     # the desktop shows it too
                     remember_folder(b["image_folder"])
@@ -5417,7 +5915,7 @@ class Handler(BaseHTTPRequestHandler):
                     leave_out=str(b.get("leave_out") or ""), underscores=bool(b.get("underscores")),
                     append=bool(b.get("append")), output_format=str(b.get("output_format") or ""),
                     system_prompt=str(b.get("system_prompt") or ""), delimiter=str(b.get("delimiter") or ","),
-                    existing_formats=b.get("existing_formats")))
+                    existing_formats=b.get("existing_formats"), clip_frames=b.get("clip_frames")))
             if path.startswith("/api/studio/"):
                 try:
                     return self.json(_studio_post(path[len("/api/studio/"):], b))
@@ -5473,15 +5971,13 @@ class Handler(BaseHTTPRequestHandler):
                 update_prefs({"web_password": pwd})
                 return self.json({"ok": True, "saved": bool(pwd)})
             if path == "/api/captions/reveal_file":
-                # OS file-manager actions belong on the machine running Fizgig,
-                # never on a remote browser or GPU pod.
                 if on_pod() or not self._local_viewer():
                     return self.json({"error": "Open File Location is available only on the local computer running Fizgig."}, 403)
                 from fizgig.web.file_location import reveal_file
                 try:
                     return self.json(reveal_file(b.get("path"), b.get("folder"), b.get("name")))
-                except ValueError as e:
-                    return self.json({"error": str(e)}, 400)
+                except ValueError as exc:
+                    return self.json({"error": str(exc)}, 400)
             if path == "/api/gizmo/open":           # Gizmo, the clip / voice / music prep app, on this computer
                 if on_pod() or not self._local_viewer():
                     return self.json({"error": "Gizmo opens on the computer running Fizgig - use it there."}, 400)
@@ -5558,6 +6054,25 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.dataset import taggers
                 taggers.get(b.get("tagger")).download(user_data.MODELS_DIR)
                 return self.json({"ok": True, "tagger": _tagger_info(), "taggers": _taggers_info()})
+            if path == "/api/masks/watermark_fetch":
+                from fizgig.dataset import watermark_install, detector_import
+                import ipaddress
+                token = str(b.get("token") or "")
+                try:
+                    if token and not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                        raise ValueError("Enter the API key on the Fizgig computer itself, or set CIVITAI_API_TOKEN on the host.")
+                    if prep_jobs.busy() or detector_import.status()["state"] == "running":
+                        raise ValueError("Wait for the current Image Prep or detector conversion job to finish.")
+                    def activate(key, new):
+                        with _lock:
+                            p = load_prefs()
+                            p["detector_off"] = [x for x in (p.get("detector_off") or []) if x != key]
+                            if new:
+                                p["detector_" + key] = ""  # use the newly installed default file
+                            _write_json(PREFS_FILE, p)
+                    return self.json({"ok": True, "fetch": watermark_install.start(token, b.get("confirmed"), activate)})
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
             if path == "/api/masks/sam_fetch":      # SAM 3.1 into the models folder (1.75 GB, once)
                 from fizgig.dataset import sammask
                 sammask.download(user_data.MODELS_DIR)
@@ -5566,6 +6081,41 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.dataset import charmask
                 charmask.download(user_data.MODELS_DIR)
                 return self.json({"ok": True, "chars": _char_info()})
+            if path == "/api/masks/rmbg_fetch":     # RMBG-3.0 + Fibo 2.0's text encoder and autoencoder (once)
+                from fizgig.dataset import rmbgmask
+                try:
+                    rmbgmask.download(user_data.MODELS_DIR, str(b.get("variant") or rmbgmask.VARIANT_DEFAULT))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
+                return self.json({"ok": True, "rmbg": _rmbg_info()})
+            if path == "/api/masks/rmbg_preview":   # RMBG-3.0 on two random pictures, nothing written
+                from fizgig.dataset import rmbgmask
+                import base64
+                import io
+                folder = str(b.get("folder") or "")
+                if not folder or not os.path.isdir(folder):
+                    return self.json({"error": "Choose the training folder on the Start tab first."}, 400)
+                captions.unload()
+                try:
+                    shots, fresh = rmbgmask.preview(folder, user_data.MODELS_DIR,
+                                                    variant=str(b.get("variant") or rmbgmask.VARIANT_DEFAULT),
+                                                    shown=b.get("shown") or [], kind=str(b.get("kind") or "subject"),
+                                                    threshold=b.get("threshold"), grow=b.get("grow") or 0,
+                                                    feather=b.get("feather") or 0,
+                                                    megapixels=float(b.get("megapixels") or rmbgmask.MEGAPIXELS))
+                except ValueError as e:
+                    return self.json({"error": str(e)}, 400)
+                except Exception as e:
+                    logger.exception("RMBG-3.0 preview")
+                    return self.json({"error": f"RMBG-3.0 couldn't run: {type(e).__name__}: {e}"}, 400)
+                pics = []
+                for name, pic, cover, found_by, note in shots:
+                    buf = io.BytesIO()
+                    pic.save(buf, "JPEG", quality=88)
+                    pics.append({"name": name, "cover": round(cover, 3), "by": found_by, "note": note,
+                                 "src": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()})
+                from fizgig.dataset import sammask
+                return self.json({"ok": True, "pictures": pics, "fresh": fresh, "of": len(sammask.pictures(folder))})
             if path == "/api/masks/stop":          # Make masks' Stop (asked twice on the page)
                 return self.json(prep_jobs.stop_masks())
             if path in ("/api/masks/quick_preview", "/api/masks/make") and b.get("wm_score") is not None:
@@ -5738,9 +6288,16 @@ class Handler(BaseHTTPRequestHandler):
                             from fizgig.dataset import sammask
                             sam = {"path": _sam_info()["path"], "include": sammask.split_words(b.get("include")),
                                    "exclude": sammask.split_words(b.get("exclude")), "drawn": bool(b.get("drawn"))}
+                        rmbg = None
+                        if b.get("rmbg") and not b.get("wm_only"):
+                            rmbg = {"variant": str(b.get("variant") or "fp8"),
+                                    "kind": str(b.get("rmbg_kind") or "subject"), "threshold": b.get("threshold"),
+                                    "grow": b.get("grow") or 0, "feather": b.get("feather") or 0,
+                                    "megapixels": b.get("megapixels") or 1.0, "refinish": bool(b.get("refinish"))}
+                            sam = None
                         return self.json(prep_jobs.start_masks(folder, str(b.get("kind") or ""),
                                                                bool(b.get("subject_only")), bool(b.get("overwrite")),
-                                                               sam=sam, who=str(b.get("who") or "photo"),
+                                                               sam=sam, who=str(b.get("who") or "photo"), rmbg=rmbg,
                                                                watermarks=bool(b.get("watermarks")),
                                                                wm_only=bool(b.get("wm_only")),
                                                                wm_trace=_sam_info()["path"] if b.get("wm_trace") else ""))
@@ -5755,9 +6312,41 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"path": p, **prep_jobs.face_settings()})
                 except Exception as e:
                     return self.json({"error": f"Download failed: {e}"}, 400)
+            if path == "/api/prep/detector_import":
+                from fizgig.dataset import detector_import, watermark_install
+                try:
+                    # Restrict executable .pt conversion to the host's local UI.
+                    host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
+                    if (host not in LOCAL_HOSTS or not self._local_viewer()
+                            or on_runpod() or on_vast()):
+                        raise ValueError("Convert .pt files from Fizgig on the host computer. Remote browsers can use ONNX files.")
+                    if prep_jobs.busy() or watermark_install.status()["state"] == "running":
+                        raise ValueError("Wait for the current Image Prep or detector installation job.")
+                    def register(changes):
+                        with _lock:
+                            p = load_prefs()
+                            p.update(prep_jobs.save_face_settings(changes))
+                            _write_json(PREFS_FILE, p)
+                    return self.json(detector_import.start(b.get("path"), b.get("target"), register))
+                except ValueError as ex:
+                    return self.json({"error": str(ex)}, 400)
             if path == "/api/prep/face_settings":     # the face finder / YOLO model / look match (prefs.json face_*)
                 try:
-                    update_prefs(prep_jobs.save_face_settings(b))
+                    from fizgig.dataset import detectors
+                    with _lock:
+                        ch = prep_jobs.save_face_settings(b)
+                        for key, path in ch.items():
+                            if key.startswith("detector_") and key[9:] in detectors.MODELS and path and not detectors.usable(path):
+                                raise ValueError("The selected ONNX detector could not be loaded.")
+                            if key == "face_yolo_model" and path and not detectors.usable(os.path.join(BASE_DIR, path), face=True):
+                                raise ValueError("The selected ONNX face model could not be loaded.")
+                        if isinstance(b.get("detector_add"), dict):
+                            path = detectors.resolve_model_file(b["detector_add"].get("path"))
+                            if not detectors.usable(path):
+                                raise ValueError("The selected ONNX detector could not be loaded.")
+                        p = load_prefs()
+                        p.update(ch)
+                        _write_json(PREFS_FILE, p)
                     return self.json(prep_jobs.face_settings())
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)
@@ -5798,7 +6387,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(r, 400 if r.get("error") else 200)
             if path == "/api/captions/caption_tokens":
                 from fizgig.families.trigger_check import count_caption_tokens
-                count = count_caption_tokens(str(b.get("family") or ""), b.get("caption"))
+                try:
+                    count = count_caption_tokens(str(b.get("family") or ""), b.get("caption"))
+                except Exception as exc:
+                    return self.json({"error": str(exc)}, 400)
                 return self.json({"tokens": count})
             if path == "/api/captions/tag_tokens":
                 from fizgig.families.trigger_check import count_tag_tokens
@@ -5897,12 +6489,12 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Enter at least one prompt - each line becomes a row of the sheet.")
                     sheet_mode = str(b.get("sheet_mode") or "Without / with LoRA")
                     if sheet_mode == "Every epoch":
-                        cols = [[l, pth] for l, pth, _png in rendered if os.path.isfile(pth)]
-                        if not cols:
-                            raise ValueError('"Every epoch" reuses the epochs from the render at the top of this tab: '
-                                             'pick the training folder and Render epochs first (or use "Without / '
-                                             'with LoRA", which needs no epoch render).')
-                        cols = royale.pick_columns(cols, b.get("epochs"))
+                        folder = str(b.get("folder") or "").strip()
+                        run_items = (royale.scan(folder)["items"] if not single and folder and os.path.isdir(folder)
+                                     else [])
+                        cols = [list(c) for c in royale.sheet_columns(
+                            [[l, pth] for l, pth, _png in rendered if os.path.isfile(pth)],
+                            [[l, pth] for l, pth in run_items if os.path.isfile(pth)], b.get("epochs"))]
                     else:
                         if not lpath or not os.path.isfile(lpath):
                             raise ValueError("Pick a LoRA file (Single LoRA), or render epochs and slide to the one "
@@ -6279,29 +6871,74 @@ def _bind(host, start, walk):
     sys.exit(f"Port {start} is in use{f' ({last})' if last else ''}; pick another with --port.")
 
 
+def _parent_status(psutil, pid, identity=None):
+    """Only confirmed death (or PID reuse), never a transient probe error."""
+    try:
+        proc = psutil.Process(pid)
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return False, identity
+        created = proc.create_time()
+        return identity is None or identity == created, created
+    except psutil.NoSuchProcess:
+        return False, identity
+    except Exception:
+        return None, identity
+
+
+def _app_run_busy():
+    return (_run["proc"] is not None and _run["proc"].poll() is None
+            or _run["state"] in ("starting", "running"))
+
+
+def _app_background_busy():
+    try:
+        st = studio.status()
+        return bool(_side_extras()["jobs"] or st.get("rendering") or st.get("primary_busy")
+                    or st.get("frank_saving") or st.get("state") == "loading"
+                    or studio.royale_status().get("state") == "rendering"
+                    or studio.refmod_status().get("state") == "rendering"
+                    or any(t.get("state") == "rendering" for t in studio.travel_status().values())
+                    or studio.map_status().get("state") == "rendering")
+    except Exception:
+        return True
+
+
+def _orphan_idle(now, idle_since, page_seen, work_busy, grace=180):
+    if work_busy or (page_seen and now - page_seen < grace):
+        return None, False
+    idle_since = now if idle_since is None else idle_since
+    return idle_since, now - idle_since >= grace
+
+
 def _follow_parent(pid):
-    """Started for the Fizgig app window: stop when that window's process is gone (closed, crashed or killed), so no
-    web UI is left running with nobody's window on it. Studio's worker goes too."""
+    """A desktop crash detaches the interface, not the original session."""
     try:
         import psutil
     except ImportError:
         return
+    identity, dead, idle_since = None, False, None
     while True:
+        if not dead:
+            alive, identity = _parent_status(psutil, pid, identity)
+            dead = alive is False
+            if dead:
+                print("[app] Desktop host disappeared; preserving the existing session.", flush=True)
+        if dead:
+            try:
+                with _lock:
+                    busy = _app_run_busy()
+                busy = busy or bool(webqueue.status()["items"]) or _app_background_busy()
+            except Exception:
+                busy = True
+            idle_since, finished = _orphan_idle(time.time(), idle_since, _page_seen[0], busy)
+            if finished:
+                try:
+                    studio.stop_worker()
+                except Exception:
+                    pass
+                # Recovery must never call the run-stop endpoint.
+                os._exit(0)
         time.sleep(5)
-        try:
-            alive = psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-        except Exception:
-            alive = False
-        if not alive:
-            try:
-                _stop_and_wait()                  # a run doesn't train on, orphaned, with no server to stop it
-            except Exception:
-                pass
-            try:
-                studio.stop_worker()
-            except Exception:
-                pass
-            os._exit(0)
 
 
 _LAN_PORT = [0]          # the port other computers are told, when this Fizgig can be found at all (a password, not local)
@@ -6352,38 +6989,11 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
         if str(load_prefs().get("web_port") or "") != str(port):
             update_prefs({"web_port": str(port)})
     _SRV[0] = srv
-    if history.close_orphans():                        # a run left "running" by a stopped or crashed server
-        logger.info("A run from before was still recorded as running: it is recorded as stopped now")
-        if history.last_orphan[0]:
-            save_state({"interrupted": history.last_orphan[0]})
-    webqueue.load()                                    # held if it holds anything: a restart never launches a run
-    _startup["offer"] = _startup_offer()               # the run that was cut off: the page asks what to do
-    _restore_pause()                                   # a run paused before the restart can still be resumed
-    __import__("fizgig.web.helpers", fromlist=["x"]).ensure_home()   # pods' checkpoints still coming home
-    __import__("fizgig.web.helpers", fromlist=["x"]).local_restore()  # this computer's other GPU, as a helper
-    __import__("fizgig.web.helpers", fromlist=["x"]).ensure_auto()    # your RunPod pods, as helpers by themselves
-    if os.environ.get("FIZGIG_PARENT_PID"):          # this is that second Fizgig: it goes when the first does
-        threading.Thread(target=_follow_first, daemon=True).start()
-    if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
-        __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
-    threading.Thread(target=_poll_stats_loop, daemon=True).start()
-    # the page's first ask is the schema, and its first build imports torch (block maps, the optimizer list): seconds,
-    # more on a slow disk. Built now, while the window or browser opens, the page has it sooner (#249)
-    def _warm():
-        try:
-            get_schema(ref_dit_set=False)
-        except Exception:                      # the page's own ask says what's wrong
-            pass
-    threading.Thread(target=_warm, daemon=True).start()
-    if password and not on_pod() and host not in ("127.0.0.1", "localhost", "::1"):
-        _LAN_PORT[0] = port                    # Preferences > Network can switch the answering on and off
-        if __import__("fizgig.web.lan", fromlist=["x"]).enabled(load_prefs()):
-            _lan_announce(port)                # other computers' Pods tabs find this one by themselves
-    shown = "localhost" if host in ("127.0.0.1", "::1") else host
-    logger.info(f"Fizgig web UI on http://{shown}:{port}/" + (" (password required)" if password else ""))
-    if open_browser:                           # Fizgig in browser: the page, once this is listening
-        import webbrowser
-        threading.Timer(0.5, webbrowser.open, args=(f"http://127.0.0.1:{port}/",)).start()
+    startup_profile.mark("server.socket-bound")
+    arm_startup_schema()
+    # Early static serving is limited to Windows launches by the desktop app.
+    early = os.name == "nt" and parent.isdigit() and bool(os.environ.get("FIZGIG_APP_KEY"))
+    serving = None
     def _term(*_a):                            # a service manager's stop: end the run with it, as Ctrl+C does
         raise KeyboardInterrupt
     try:
@@ -6391,10 +7001,81 @@ def run_server(host, port=None, password=None, password_arg=False, open_browser=
     except (ValueError, OSError):
         pass
     try:
-        srv.serve_forever()
+        if early:
+            srv.startup_done = threading.Event()
+            srv.startup_ok = False
+            serving = threading.Thread(target=srv.serve_forever, daemon=True, name="fizgig-http")
+            serving.start()
+        if history.close_orphans():                        # a run left "running" by a stopped or crashed server
+            logger.info("A run from before was still recorded as running: it is recorded as stopped now")
+            if history.last_orphan[0]:
+                save_state({"interrupted": history.last_orphan[0]})
+        webqueue.load()                                    # held if it holds anything: a restart never launches a run
+        startup_profile.mark("server.queue-restored")
+        _startup["offer"] = _startup_offer()               # the run that was cut off: the page asks what to do
+        _restore_pause()                                   # a run paused before the restart can still be resumed
+        startup_profile.mark("server.pause-restored")
+        __import__("fizgig.web.helpers", fromlist=["x"]).ensure_home()   # pods' checkpoints still coming home
+        __import__("fizgig.web.helpers", fromlist=["x"]).local_restore()  # this computer's other GPU, as a helper
+        __import__("fizgig.web.helpers", fromlist=["x"]).ensure_auto()    # your RunPod pods, as helpers by themselves
+        if os.environ.get("FIZGIG_PARENT_PID"):          # this is that second Fizgig: it goes when the first does
+            threading.Thread(target=_follow_first, daemon=True).start()
+        if str(load_prefs().get("update_check", "1")) != "0":     # Preferences > Network: Check for new releases
+            __import__("fizgig.web.update_check", fromlist=["x"]).start()   # a newer release? (the About button says)
+        threading.Thread(target=_poll_stats_loop, daemon=True).start()
+        if os.name == "nt":
+            threading.Thread(target=_poll_shared_gpu_loop, daemon=True, name="fizgig-wddm-memory").start()
+        # Prepare family descriptions while the window opens. Keep discovery free of tensor imports.
+        def _warm():
+            try:
+                warm_startup_schema(ref_dit_set=bool(pref_path(load_prefs(), "minimax_ref_dit")))
+            except Exception:                      # the page's own ask says what's wrong
+                pass
+        threading.Thread(target=_warm, daemon=True).start()
+        if password and not on_pod() and host not in ("127.0.0.1", "localhost", "::1"):
+            _LAN_PORT[0] = port                    # Preferences > Network can switch the answering on and off
+            if __import__("fizgig.web.lan", fromlist=["x"]).enabled(load_prefs()):
+                _lan_announce(port)                # other computers' Pods tabs find this one by themselves
+        shown = "localhost" if host in ("127.0.0.1", "::1") else host
+        logger.info(f"Fizgig web UI on http://{shown}:{port}/" + (" (password required)" if password else ""))
+        if open_browser:                           # Fizgig in browser: the page, once this is listening
+            import webbrowser
+            def open_when_ready():
+                from fizgig.web.startup_ready import ready
+                try:
+                    webbrowser.open(f"http://127.0.0.1:{port}/")
+                finally:
+                    ready()
+            threading.Timer(0.5, open_when_ready).start()
+        startup_profile.mark("server.backend-ready")
+        if early:
+            srv.startup_ok = True
+            srv.startup_done.set()
+        if startup_profile.enabled():
+            startup_profile.flush_async()
+    except BaseException:
+        startup_profile.mark("server.restore-failed")
+        startup_profile.flush()
+        if early:
+            # Release waiters without exposing a partially restored backend.
+            srv.startup_done.set()
+            if serving is not None and serving.is_alive():
+                srv.shutdown()
+            srv.server_close()
+        raise
+    try:
+        if serving is None:
+            srv.serve_forever()
+        else:
+            # Keep signal handling and normal cleanup on the main thread.
+            while serving.is_alive():
+                serving.join(0.25)
     except KeyboardInterrupt:
         pass
     finally:
+        if serving is not None and serving.is_alive():
+            srv.shutdown()
+            serving.join()
         _stop()
         captions.unload()
         srv.server_close()
@@ -6413,6 +7094,7 @@ def _maps_has(output_dir, lora):
 _RESTART = [False]
 _SWITCH = [False]
 _SRV = [None]
+_page_seen = [0.0]                  # when a page last asked for anything (0: none yet); /api/app/busy's page_age
 
 
 def shutdown_for_switch():
@@ -6523,6 +7205,8 @@ def main(argv=None):
             import webbrowser
             print(f"Fizgig is already running on port {running}: opening it.")
             webbrowser.open(f"http://127.0.0.1:{running}/")
+            from fizgig.web.startup_ready import ready
+            ready()
             return
     run_server(host, a.port, password=pwd, password_arg=bool(a.password), open_browser=a.open and not on_pod())
 

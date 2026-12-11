@@ -30,6 +30,286 @@ const el = (tag, attrs = {}, ...kids) => {
   return e;
 };
 
+// Adapted from Dataset Preflight's proximity.js: sample the local pointer
+// neighborhood, not the whole document. Native fields use layered backgrounds
+// rather than ::after (which is not reliable on replaced form controls).
+function installFieldProximityBorders(doc) {
+  const win=doc.defaultView;
+  const metricSelector='#tab-training :is(.run-tile,.lg-metric)';
+  const actionSelector='#tab-training .training-live-actions :is(#btnQueue,#btnSampleNow,#btnSaveNow,#btnReclaimNow,#btnMove)';
+  const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea,'+metricSelector+','+actionSelector;
+  // Caption Workbench and its portaled dialogs retain their own field styling.
+  const excludedScope="#tab-captions,.caption-settings-backdrop,.caption-removal-backdrop,[inert]";
+  const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
+  const active=new Set();
+  let frame=0, point=null;
+  const props=["--fg-near-x","--fg-near-y","--fg-near-alpha","--fg-near-fill","--fg-near-image","--fg-near-size","--fg-near-position","--fg-near-repeat","--fg-near-origin","--fg-near-base"];
+  function reset(field) {
+    field.classList.remove("fg-field-proximity");
+    for(const prop of props) field.style.removeProperty(prop);
+    active.delete(field);
+  }
+  function clear(){for(const field of active)reset(field);}
+  function update(){
+    frame=0;if(!point)return;
+    const {x,y}=point, found=new Set();
+    for(const dx of offsets)for(const dy of offsets){
+      const px=x+dx,py=y+dy;
+      if(px<0||py<0||px>=win.innerWidth||py>=win.innerHeight)continue;
+      const field=doc.elementFromPoint(px,py)?.closest(selector);
+      if(field&&!field.matches(":disabled,[readonly],[aria-disabled=true],:focus")&&!field.closest(excludedScope)&&field.getClientRects().length)found.add(field);
+    }
+    const next=new Set(), pending=[];
+    // Read layout and styles first, then write, avoiding interleaved reflows.
+    for(const field of found){
+      const r=field.getBoundingClientRect();
+      const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));
+      if(d>=range)continue;
+      let style=null;
+      if(!active.has(field)){
+        const s=win.getComputedStyle(field);
+        if(s.backgroundColor==="transparent"||s.backgroundColor==="rgba(0, 0, 0, 0)"||parseFloat(s.borderTopWidth)<=0)continue;
+        const base=s.borderLeftColor!==s.borderTopColor
+          ? "linear-gradient(to right,"+s.borderLeftColor+" 0 "+s.borderLeftWidth+","+s.borderTopColor+" "+s.borderLeftWidth+" 100%)"
+          : "linear-gradient("+s.borderTopColor+","+s.borderTopColor+")";
+        style=[s.backgroundColor,s.backgroundImage==="none"?"linear-gradient(transparent,transparent)":s.backgroundImage,s.backgroundSize,s.backgroundPosition,s.backgroundRepeat,s.backgroundOrigin,base];
+      }
+      next.add(field);pending.push({field,r,d,style});
+    }
+    for(const field of active)if(!next.has(field))reset(field);
+    for(const {field,r,d,style} of pending){
+      if(style){
+        for(let i=0;i<style.length;i++)field.style.setProperty(props[i+3],style[i]);
+        field.classList.add("fg-field-proximity");
+      }
+      field.style.setProperty(props[0],(x-r.left)+"px");
+      field.style.setProperty(props[1],(y-r.top)+"px");
+      // Read-only training metrics use the same pointer-local effect at half strength.
+      field.style.setProperty(props[2],((field.matches(metricSelector)?50:100)*Math.max(0,1-d/range))+"%");
+      active.add(field);
+    }
+  }
+  function leave(){point=null;if(frame)win.cancelAnimationFrame(frame);frame=0;clear();}
+  function move(e){
+    if(e.pointerType==="touch"||!win.matchMedia("(hover: hover)").matches||win.matchMedia("(prefers-reduced-motion: reduce)").matches){leave();return;}
+    point={x:e.clientX,y:e.clientY};if(!frame)frame=win.requestAnimationFrame(update);
+  }
+  doc.addEventListener("pointermove",move,{passive:true});
+  doc.addEventListener("pointerout",e=>{if(!e.relatedTarget)leave();},{passive:true});
+  doc.addEventListener("focusin",e=>{if(active.has(e.target))reset(e.target);});
+  doc.addEventListener("scroll",leave,{capture:true,passive:true});
+  win.addEventListener("blur",leave);
+  win.addEventListener("resize",leave);
+}
+installFieldProximityBorders(document);
+
+// Shared choice picker. Keep the original select as the visible and focusable
+// control so native values, IDs, form layout, and existing change handlers stay
+// intact. Captions (including its dialogs) deliberately retain their native UI.
+let choicePicker = null, closingChoicePanel = null, choicePickerSerial = 0;
+const choicePickerDescriptions = {
+  adamw8bit:"Default · 8-bit optimizer state", adamw:"Full-precision optimizer state",
+  muon:"Orthogonalized momentum", muon_me:"Memory-efficient Muon",
+  polora:"Joint LoRA factor updates", polaris_me:"Memory-efficient PoLoRA",
+  lora_tsd:"Spectral updates on the LoRA tangent space", vesper_me:"Applies the staged training recipe",
+  puresoap:"Bounded SOAP preconditioning", adamw_me:"Experimental bounded execution",
+  lion_me:"Experimental bounded Lion", ademamix_me:"Experimental bounded AdEMAMix",
+  pagedadamw8bit:"Pages optimizer state to system RAM", pagedademamix8bit:"Pages optimizer state to system RAM"
+};
+const choicePickerAliases = {
+  adamw8bit:"adamw 8 bit bitsandbytes bnb", pagedadamw8bit:"paged adamw 8 bit bnb",
+  polaris_me:"polora memory efficient", vesper_me:"lora tsd round 13", muon_me:"memory efficient muon",
+  puresoap:"soap 512", ademamix8bit:"ademamix 8 bit", lion8bit:"lion 8 bit"
+};
+const choicePickerNormalize = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g,"");
+function choicePickerEligible(s) {
+  return s instanceof HTMLSelectElement && !s.multiple && s.size<=1 && !s.matches(":disabled") &&
+    !s.closest("#tab-captions,[inert],[data-native-select]") &&
+    !document.querySelector("#tab-captions.active") &&
+    !matchMedia("(forced-colors: active)").matches &&
+    s.getClientRects().length>0;
+}
+function choicePickerLabel(s) {
+  return s.getAttribute("aria-label") || s.labels?.[0]?.textContent?.trim() ||
+    s.closest(".form-row")?.querySelector(".compact-setting-label-text,.field-label")?.textContent?.trim().replace(/:$/,"") ||
+    s.parentElement?.querySelector(".field-label,label")?.textContent?.trim().replace(/:$/,"") ||
+    (s.id==="presets"?"Presets":s.id==="f_OPTIMIZER_TYPE"?"Optimizer":s.id==="f_KREA2_TRAINING_METHOD"?"Training method":"Choose an option");
+}
+function choicePickerOptions(s) {
+  return Array.from(s.options).map((o,index)=>({index,value:o.value,label:o.text,group:o.parentElement?.tagName==="OPTGROUP"?o.parentElement.label:"",
+    disabled:o.disabled||o.hidden||!!o.closest("optgroup:disabled"),hidden:o.hidden||!!o.closest("optgroup[hidden]"),tip:o.title}));
+}
+function choicePickerSignature(s) {
+  return JSON.stringify([s.selectedIndex,s.disabled,choicePickerOptions(s)]);
+}
+function closeChoicePicker({restore=false,immediate=false}={}) {
+  if(immediate&&closingChoicePanel){closingChoicePanel.remove();closingChoicePanel=null;}
+  const p=choicePicker;if(!p)return;choicePicker=null;
+  p.select.classList.remove("fg-choice-open");
+  for(const [key,value] of p.savedAttrs) {
+    if(value===null)p.select.removeAttribute(key);else p.select.setAttribute(key,value);
+  }
+  p.observer?.disconnect();
+  if(restore&&p.select.isConnected&&!p.select.disabled&&!p.select.closest("[inert]"))p.select.focus({preventScroll:true});
+  p.panel.setAttribute("aria-hidden","true");p.panel.inert=true;
+  function remove(){
+    if(p.topLayer&&p.panel.isConnected){try{p.panel.hidePopover();}catch{/* already dismissed */}}
+    p.panel.remove();if(closingChoicePanel===p.panel)closingChoicePanel=null;
+  }
+  if(immediate||matchMedia("(prefers-reduced-motion: reduce)").matches){remove();return;}
+  closingChoicePanel=p.panel;p.panel.classList.add("fg-choice-closing");setTimeout(remove,105);
+}
+function syncChoicePicker() {
+  const p=choicePicker;if(!p)return;
+  if(!p.select.isConnected||!choicePickerEligible(p.select)||choicePickerSignature(p.select)!==p.signature)
+    closeChoicePicker({restore:p.panel.contains(document.activeElement),immediate:true});
+}
+function positionChoicePicker(p) {
+  const r=p.select.getBoundingClientRect(),vw=document.documentElement.clientWidth,vh=window.innerHeight,edge=8,gap=5;
+  p.panel.style.maxHeight="400px";
+  const below=vh-r.bottom-edge-gap,above=r.top-edge-gap;
+  const width=Math.min(vw-2*edge,Math.max(r.width,p.search?270:0));
+  p.panel.style.width=width+"px";
+  p.panel.style.left=Math.max(edge,Math.min(r.left,vw-width-edge))+"px";
+  const up=below<Math.min(p.panel.scrollHeight,260)&&above>below;
+  p.panel.dataset.side=up?"up":"down";
+  p.panel.style.maxHeight=Math.max(0,Math.min(400,up?above:below))+"px";
+  p.panel.style.top=up?Math.max(edge,r.top-gap-p.panel.offsetHeight)+"px":r.bottom+gap+"px";
+}
+function choicePickerScrollTarget(p) {
+  const row=p.rows[p.index];if(!row)return;
+  const r=row.getBoundingClientRect(),list=p.list.getBoundingClientRect();
+  // Scroll the option list only, never the layered page or its owning modal.
+  if(r.top<list.top)p.list.scrollTop+=r.top-list.top;
+  else if(r.bottom>list.bottom)p.list.scrollTop+=r.bottom-list.bottom;
+}
+function choicePickerHighlight(p,index,scroll=true) {
+  p.index=index;
+  for(const [i,row] of p.rows.entries())row.classList.toggle("fg-choice-target",i===index);
+  const row=p.rows[index],focus=p.search||p.select;
+  if(row){focus.setAttribute("aria-activedescendant",row.id);if(scroll)choicePickerScrollTarget(p);}
+  else focus.removeAttribute("aria-activedescendant");
+}
+function choicePickerCommit(p,index) {
+  const item=p.items[index];
+  if(choicePicker!==p||!item||item.disabled||p.select.disabled)return;
+  const s=p.select,changed=s.selectedIndex!==item.index;
+  closeChoicePicker({restore:true});
+  if(changed&&s.isConnected){s.selectedIndex=item.index;s.dispatchEvent(new Event("input",{bubbles:true}));s.dispatchEvent(new Event("change",{bubbles:true}));}
+}
+function choicePickerRender(p,query="") {
+  const tokens=query.trim().split(/\s+/).filter(Boolean).map(choicePickerNormalize).filter(Boolean);
+  p.items=choicePickerOptions(p.select).filter(o=>!o.hidden&&tokens.every(t=>choicePickerNormalize(o.label+" "+o.value+" "+(p.optimizer?choicePickerAliases[o.value]||"":"")).includes(t)));
+  p.list.replaceChildren();p.rows=[];
+  let group="";
+  p.items.forEach((item,i)=>{
+    if(item.group&&item.group!==group)p.list.append(el("div",{class:"fg-choice-group",role:"presentation",text:item.group}));
+    group=item.group;
+    const selected=item.index===p.select.selectedIndex,desc=p.optimizer?choicePickerDescriptions[item.value]:"";
+    const row=el("div",{id:p.id+"-option-"+i,class:"fg-choice-option",role:"option","aria-selected":String(selected),"aria-disabled":String(item.disabled),
+      title:item.tip||null},el("span",{class:"fg-choice-copy"},el("span",{class:"fg-choice-label",text:item.label}),
+      desc?el("small",{class:"fg-choice-description",text:desc}):null),
+      el("span",{class:"fg-choice-check","aria-hidden":"true",text:selected?"✓":""}));
+    row.addEventListener("pointermove",e=>{
+      if(e.pointerType==="touch")return;
+      const r=row.getBoundingClientRect();row.style.setProperty("--fg-choice-x",e.clientX-r.left+"px");
+    });
+    row.addEventListener("mousedown",e=>e.preventDefault());
+    row.addEventListener("click",()=>choicePickerCommit(p,i));
+    p.rows.push(row);p.list.append(row);
+  });
+  if(!p.items.length)p.list.append(el("div",{class:"fg-choice-empty",role:"presentation",text:"No matching options"}));
+  if(p.status)p.status.textContent=p.items.length?p.items.length+" options":"No matching options";
+  const selected=p.items.findIndex(o=>o.index===p.select.selectedIndex&&!o.disabled);
+  choicePickerHighlight(p,selected>=0?selected:p.items.findIndex(o=>!o.disabled),false);
+  p.list.scrollTop=0;
+  positionChoicePicker(p);
+  choicePickerScrollTarget(p);
+}
+function openChoicePicker(s,{keyboard=false,initial=""}={}) {
+  if(!choicePickerEligible(s))return false;
+  if(choicePicker?.select===s){closeChoicePicker({restore:true});return true;}
+  closeChoicePicker({immediate:true});
+  if(closingChoicePanel){closingChoicePanel.remove();closingChoicePanel=null;}
+  const optimizer=s.id==="f_OPTIMIZER_TYPE",searchable=optimizer||s.options.length>=12;
+  const id="fg-choice-"+(++choicePickerSerial),label=choicePickerLabel(s);
+  const panel=el("div",{class:"fg-choice-panel"+(keyboard?" fg-choice-keyboard":""),id:id});
+  const list=el("div",{class:"fg-choice-list",id:id+"-list",role:"listbox","aria-label":label});
+  const savedAttrs=["aria-expanded","aria-controls","aria-activedescendant","aria-haspopup","aria-hidden","tabindex"].map(k=>[k,s.getAttribute(k)]);
+  const p={select:s,panel,list,id,optimizer,savedAttrs,signature:choicePickerSignature(s),items:[],rows:[],index:-1,typeahead:"",typedAt:0};
+  if(searchable){
+    const placeholder=optimizer?"Search optimizers":"Search options";
+    p.search=el("input",{type:"search",class:"fg-choice-search",role:"combobox","aria-label":placeholder,"aria-autocomplete":"list","aria-expanded":"true","aria-controls":list.id,placeholder,autocomplete:"off",spellcheck:"false"});
+    p.status=el("span",{class:"fg-choice-sr",role:"status","aria-live":"polite"});
+    panel.append(el("div",{class:"fg-choice-search-wrap"},el("span",{class:"fg-choice-search-icon","aria-hidden":"true",text:"⌕"}),p.search),p.status);
+    p.search.addEventListener("input",()=>choicePickerRender(p,p.search.value));
+    p.search.value=initial;
+  }
+  panel.append(list);
+  // Manual popovers use the browser top layer when available, including inside
+  // a modal. Older webviews fall back to a fixed overlay in the owning dialog.
+  const owner=s.closest("dialog[open]")||document.body;
+  owner.append(panel);
+  if(typeof panel.showPopover==="function"){panel.setAttribute("popover","manual");try{panel.showPopover();p.topLayer=true;}catch{panel.removeAttribute("popover");}}
+  choicePicker=p;s.classList.add("fg-choice-open");s.setAttribute("aria-expanded","true");s.setAttribute("aria-controls",list.id);s.setAttribute("aria-haspopup","listbox");
+  choicePickerRender(p,p.search?initial:"");
+  if(p.search){p.search.focus({preventScroll:true});s.setAttribute("tabindex","-1");s.setAttribute("aria-hidden","true");s.removeAttribute("aria-activedescendant");}
+  else{s.focus({preventScroll:true});if(initial)choicePickerTypeahead(p,initial);}
+  p.observer=new MutationObserver(syncChoicePicker);
+  p.observer.observe(s,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["disabled","hidden","selected","label","value"]});
+  return true;
+}
+function choicePickerTypeahead(p,key) {
+  const now=performance.now();p.typeahead=now-p.typedAt>650?key:p.typeahead+key;p.typedAt=now;
+  const q=choicePickerNormalize(p.typeahead);if(!q)return;
+  let i=p.items.findIndex(o=>!o.disabled&&choicePickerNormalize(o.label).startsWith(q));
+  if(i<0){p.typeahead=key;i=p.items.findIndex(o=>!o.disabled&&choicePickerNormalize(o.label).startsWith(choicePickerNormalize(key)));}
+  if(i>=0)choicePickerHighlight(p,i);
+}
+function wireChoicePickers() {
+  // Delegated handlers also cover options rebuilt by schema, presets and dialogs.
+  document.addEventListener("pointerdown",e=>{
+    const s=e.target.closest?.("select");
+    if(choicePicker&&(!choicePicker.panel.contains(e.target)&&s!==choicePicker.select))closeChoicePicker({immediate:true});
+    if(e.button!==0||!choicePickerEligible(s))return;
+    e.preventDefault();e.stopPropagation();openChoicePicker(s);
+  },true);
+  // Suppress the subsequent native click, including browser-specific select
+  // opening. Assistive-technology clicks (detail 0) can open the picker.
+  document.addEventListener("click",e=>{
+    const s=e.target.closest?.("select");if(!choicePickerEligible(s))return;
+    e.preventDefault();e.stopPropagation();
+    if(e.detail===0&&!choicePicker)openChoicePicker(s,{keyboard:true});
+  },true);
+  document.addEventListener("keydown",e=>{
+    const p=choicePicker;
+    if(p&&(e.target===p.select||p.panel.contains(e.target))){
+      if(e.key==="Tab"){closeChoicePicker({restore:true,immediate:true});e.stopPropagation();return;}
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();closeChoicePicker({restore:true});return;}
+      const nav=["ArrowDown","ArrowUp","Home","End","PageDown","PageUp"].includes(e.key)&&(!p.search||!["Home","End"].includes(e.key));
+      if(nav){
+        e.preventDefault();e.stopPropagation();const valid=p.items.map((o,i)=>o.disabled?-1:i).filter(i=>i>=0);
+        if(!valid.length)return;const at=valid.indexOf(p.index),d=e.key==="ArrowDown"?1:e.key==="ArrowUp"?-1:e.key==="PageDown"?8:-8;
+        choicePickerHighlight(p,e.key==="Home"?valid[0]:e.key==="End"?valid[valid.length-1]:valid[Math.max(0,Math.min(valid.length-1,at<0?(d>0?0:valid.length-1):at+d))]);return;
+      }
+      if(e.key==="Enter"||(!p.search&&e.key===" ")){e.preventDefault();e.stopPropagation();choicePickerCommit(p,p.index);return;}
+      if(!p.search&&e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();choicePickerTypeahead(p,e.key);}
+      e.stopPropagation();return;
+    }
+    const s=e.target;if(!choicePickerEligible(s)||e.ctrlKey||e.metaKey||e.isComposing)return;
+    const printable=e.key.length===1&&e.key!==" "&&!e.altKey;
+    if(printable||[" ","Enter","ArrowDown","ArrowUp","Home","End","F4"].includes(e.key)){
+      e.preventDefault();e.stopPropagation();openChoicePicker(s,{keyboard:true,initial:printable?e.key:""});
+    }
+  },true);
+  document.addEventListener("focusin",e=>{const p=choicePicker;if(p&&e.target!==p.select&&!p.panel.contains(e.target))closeChoicePicker({immediate:true});},true);
+  document.addEventListener("change",e=>{if(e.target===choicePicker?.select)syncChoicePicker();},true);
+  document.addEventListener("scroll",e=>{if(choicePicker&&!choicePicker.panel.contains(e.target))closeChoicePicker({restore:choicePicker.panel.contains(document.activeElement),immediate:true});},{capture:true,passive:true});
+  window.addEventListener("resize",()=>{if(choicePicker)positionChoicePicker(choicePicker);});
+  window.addEventListener("blur",()=>closeChoicePicker({immediate:true}));
+}
+wireChoicePickers();
+
 const S = {
   schema: null, fam: null, family: "", values: {}, all: {}, imageFolder: "", prefs: {},
   state: {hidden: [], disabled: [], notes: {}}, run: {}, logSince: 0, inputs: {},
@@ -64,13 +344,56 @@ document.addEventListener("error", (e) => {
 }, true);
 
 // ---- start-up ----------------------------------------------------------------------------------------------
-async function boot() {
+let startupTimings = {}, startupBoot = null;
+function startupClock() { return typeof performance !== "undefined" ? performance.now() : 0; }
+async function startupTimed(name, action) {
+  const began = startupClock();
+  try { return await action(); }
+  finally { if (startupBoot) startupTimings[name] = startupClock() - began; }
+}
+function startupRender(name, action) {
+  const began = startupClock();
+  try { return action(); }
+  finally { if (startupBoot) startupTimings[name] = startupClock() - began; }
+}
+function boot() {
+  if (startupBoot) return startupBoot;
+  startupBoot = bootOnce().finally(() => { startupBoot = null; });
+  return startupBoot;
+}
+async function bootOnce() {
+  startupTimings = {};
+  const began = startupClock();
+  let phase = began;
   try { S.schema = await api("/api/schema"); } catch (e) { if (e.message === "login") return; throw e; }
+  startupTimings.schema = startupClock() - phase;
+  const recovery = readDesktopRecoveryState(S.schema.order);
+  prepareTriggerRecovery();
+  phase = startupClock();
   // Fizgig was updated while this web UI kept running the old server: some new parts won't work until it restarts
   $("outdatedBanner").style.display = S.schema.outdated ? "" : "none";
-  const st = await api("/api/state");
-  S.uploadRoot = await api("/api/upload/root").catch(() => null);   // before the forms: where Choose… starts
-  const pr = await api("/api/prefs");
+  // Schema is the authentication gate. Once it succeeds, these independent reads
+  // can overlap (prefs can include hardware discovery). Keep all required data
+  // available before rendering any controls.
+  const [st, uploadRoot, pr] = await Promise.all([
+    startupTimed("state-request", () => api("/api/state")).then(async st => {
+      // Folder is known before hardware discovery/preferences finish.
+      if (recovery.draft) {
+        const d = recovery.draft;
+        st.family = d.family;
+        st.image_folder = d.image_folder;
+        st.values = {...(st.values || {}), [d.family]: {...(st.values?.[d.family] || {}), ...d.values}};
+      }
+      S.imageFolder = st.image_folder || "";
+      await startupTimed("trigger-request", loadTrigger);
+      return st;
+    }),
+    startupTimed("upload-root", () => api("/api/upload/root")).catch(() => null),
+    startupTimed("prefs-request", () => api("/api/prefs")),
+  ]);
+  startupTimings.settings = startupClock() - phase;
+  phase = startupClock();
+  S.uploadRoot = uploadRoot;   // before the forms: where Choose… starts
   S.prefs = pr.models || {};
   S.captioner = pr.captioner;              // the secondary captioning model's row
   S.captioning = pr.captioning;            // the Captioning models card: the main model, the other captioners
@@ -82,32 +405,29 @@ async function boot() {
   S.passwordOn = pr.password_on;
   S.portFixed = pr.port_fixed;
   S.pw = {saved: pr.password_saved, env: pr.password_env, lan: pr.lan_ip || ""};
+  S.launchMode = pr.launch_mode || "desktop";
   S.qtGpu = pr.qt_gpu_option ? {saved: !!pr.qt_disable_gpu, changed: false} : null;   // Linux's and Windows' app window
   S.pod = pr.pod;
   S.outputDefault = pr.output_default || "";
   S.outputPref = pr.lora_output_dir || "";
-  S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option;
+  S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
   S.gpu = {chosen: pr.cuda_device || "", list: pr.gpus || [], envLocked: pr.gpu_env_locked};
   S.all = st.values || {};
-  S.imageFolder = st.image_folder || "";
   S.capSaved = st.captions || {};
   S.prepSaved = st.prep || {};
   $("imageFolder").value = S.imageFolder;
-  await loadTrigger();
   for (const sel of document.querySelectorAll(".family-pick")) {     // Start's, Samples' and Training's: one choice
     sel.innerHTML = "";
     for (const f of S.schema.families) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
   }
-  await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0]);
-  showTab("start");                // Fizgig always opens on Start (its News card), never the last tab used
-  // the forms are there: the page is usable. The cover stays at least 3.5 s from the page opening, so its tip can be
-  // read - once a window: switching it between this computer and a pod (window.name stays across the switch, whatever
-  // the address) shows the cover only while the page loads
-  const switched = window.name === "fizgig-window";
+  await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0], false, st);
+  startupTimings.family = startupClock() - phase;
+  phase = startupClock();
+  showTab("start");                // Normal launches always open on Start; recovery may restore the previous view.
   window.name = "fizgig-window";
-  setTimeout(() => $("bootCover").classList.add("done"), switched ? 0 : Math.max(0, 3500 - performance.now()));
   newsCard();
   wire();
+  if (recovery.view) restoreDesktopRecoveryView(recovery.view);
   $("podsTabBtn").style.display = S.onPod ? "none" : "";      // on a pod there's nothing to connect to
   $("sideDeploy").style.display = S.onPod ? "none" : "";      // ...nor a pod to deploy
   $("sideDeploy").addEventListener("click", (e) => {          // to Rent a pod: its disk steps come before Deploy
@@ -118,11 +438,15 @@ async function boot() {
   fileManagerLinks(pr.file_manager);
   phoneCard();
   podLocalInit();                                             // in the app window on a pod: this computer's folders
+  // Backend and UI are ready: reveal immediately, without waiting for the mascot.
+  $("bootCover").classList.add("done");
   welcomeShow(pr);
   sysmemTipShow(pr);
-  pollRun(); pollStats(); followLog();
-  setInterval(pollRun, 2000); setInterval(pollStats, 2000);
-  // Sample thumbnails are expensive to fetch and rebuild; refresh only while the Samples view is open.
+  const runTick = nonOverlappingPoll(pollRun), statsTick = nonOverlappingPoll(pollStats);
+  runTick(); statsTick(); followLog();
+  setInterval(runTick, 2000); setInterval(statsTick, 2000);
+  // Sample thumbnails are expensive to fetch and rebuild; refresh only while their view is open.
+  setInterval(() => { if (!document.hidden && activeTab() === "training" && !$("trainingPreviewsDetail").hidden) loadTrainingLatestPreviews(true); }, 15000);
   setInterval(() => { if (activeTab() === "samples" && !document.hidden) galleryRefresh(); }, 15000);
   // F5 / Ctrl+R reload the page in the app window as in a browser (the window has no reload of its own)
   document.addEventListener("keydown", (e) => {
@@ -130,15 +454,20 @@ async function boot() {
       e.preventDefault(); location.reload(); }
   });
   // Checkpoint directory scans and DOM rebuilds are only needed on the visible Training view.
-  setInterval(() => { if (activeTab() === "training" && !document.hidden) loadCheckpoints(); }, 15000);
+  setInterval(() => { if (activeTab() === "training" && !document.hidden) loadCheckpoints(true); }, 15000);
+  startupTimings.wiring = startupClock() - phase;
+  startupTimings.boot = startupClock() - began;
+  reportStartup("menu-ready", startupTimings);
+  notifyStartupVisible(true);
+  requestAnimationFrame(() => requestAnimationFrame(prepareStartupViews));
 }
 
 // fresh (you picked another model at the top): the model's first preset goes over its saved values, so no setting
 // from earlier (an optimizer this model doesn't offer, say) carries over; paths and prompts the preset doesn't set stay.
 // Back on the model a run is training or paused on: that run's own settings instead
-async function chooseFamily(key, fresh = false) {
-  try {                                     // the latest saved, in case another open page changed it
-    const st = await api("/api/state");
+async function chooseFamily(key, fresh = false, startupState = null) {
+  try {                                     // boot already has this snapshot; later switches still read the latest saved state
+    const st = startupState || await api("/api/state");
     if (st && st.values && st.values[key]) S.all[key] = st.values[key];
   } catch (e) { /* keep what this page has */ }
   S.family = key;
@@ -162,23 +491,113 @@ async function chooseFamily(key, fresh = false) {
   // on whenever a form loads: a change made here while a run trains goes to its next previews (only a change is
   // sent, so a run started from the queue keeps its own prompts until you change something)
   S.values.__SAMPLE_LIVE = true;
-  renderAll();
-  await refreshState();
+  renderAll(!!startupState);
+  await startupTimed("form-request", () => reconcileForm(!!startupState));
   saveState();
 }
 
 // the trigger word is the training folder's (both apps keep one per folder): the Captions tab's box and the
 // Training tab's auto-recaption box show it; typing in either keeps it for this folder
+let triggerReadRevision=0;
+const triggerEdits=new Map();
+let triggerSaved=null;
+const RECOVERY_TRIGGER_KEY="fizgig.recovery.triggers.v1";
+const RECOVERY_TRIGGER_MAX_AGE=10*60*1000;
+function prepareTriggerRecovery() {
+  // An ordinary launch or refresh is not recovery. Do not carry an old
+  // uncommitted edit into a later recovery after the user has started over.
+  if (!new URLSearchParams(window.location.search).has("_fizgig_recovery")) {
+    try { window.sessionStorage.removeItem(RECOVERY_TRIGGER_KEY); } catch (_) {}
+  }
+}
+function desktopTriggerStore() {
+  return typeof window !== "undefined" && !!window.pywebview?.api;
+}
+function triggerRecoveryEntries() {
+  if (!desktopTriggerStore()) return [];
+  const rows = recoveryStorageRead(RECOVERY_TRIGGER_KEY);
+  return Array.isArray(rows) ? rows.filter(r => r && typeof r.folder === "string" &&
+    typeof r.word === "string" && typeof r.id === "string" && typeof r.base === "string" &&
+    Number.isFinite(r.at) && Date.now()-r.at >= 0 && Date.now()-r.at < RECOVERY_TRIGGER_MAX_AGE) : [];
+}
+function rememberTriggerEdit(folder, entry) {
+  if (!desktopTriggerStore() || typeof entry.base !== "string") return;
+  const rows=triggerRecoveryEntries().filter(r=>r.folder!==folder);
+  rows.push({folder,word:entry.word,id:entry.id,base:entry.base,inFlight:entry.inFlight,at:Date.now()});
+  recoveryStorageWrite(RECOVERY_TRIGGER_KEY,rows.slice(-16));
+}
+function forgetTriggerEdit(folder,id) {
+  if (!desktopTriggerStore()) return;
+  const rows=triggerRecoveryEntries();
+  if (rows.some(r=>r.folder===folder && r.id===id)) {
+    recoveryStorageWrite(RECOVERY_TRIGGER_KEY,rows.filter(r=>r.folder!==folder || r.id!==id));
+  }
+}
 async function loadTrigger() {
-  const r = await api("/api/trigger?folder=" + encodeURIComponent(S.imageFolder || "")).catch(() => ({word: ""}));
-  showTrigger(r.word || "");
+  const folder=S.imageFolder||"", revision=++triggerReadRevision;
+  const pending=triggerEdits.get(folder);
+  if(pending){showTrigger(pending.word);return;}
+  const r=await api("/api/trigger?folder="+encodeURIComponent(folder)).catch(()=>null);
+  if(revision!==triggerReadRevision || (S.imageFolder||"")!==folder)return;
+  const word=r?.word||"";
+  triggerSaved=typeof r?.word==="string" ? {folder,word} : null;
+  const recovered=triggerSaved && desktopTriggerStore() &&
+    new URLSearchParams(window.location.search).has("_fizgig_recovery") &&
+    triggerRecoveryEntries().find(row=>row.folder===folder);
+  if (recovered) {
+    if (recovered.word!==word && (recovered.base===word || recovered.inFlight===word)) {
+      // Use the recovered value before the family form overwrites its field
+      // with the folder trigger. Retrying writes follows the normal debounce.
+      showTrigger(recovered.word);
+      saveTriggerSoon(recovered.word);
+      return;
+    }
+    // Already saved, or superseded by a newer edit from another client.
+    forgetTriggerEdit(folder,recovered.id);
+  }
+  showTrigger(word);
 }
 function showTrigger(word) {
   S.trigger = word.replace(/,+$/, "").trim();
   $("capTrigger").value = word;
   if (S.values) { S.values.CAPTION_TRIGGER_WORD = S.trigger; syncInputs(["CAPTION_TRIGGER_WORD"]); }
 }
-const saveTriggerSoon = debounce((word) => api("/api/trigger", {folder: S.imageFolder || "", word}).catch(() => {}), 500);
+// Bind an edit to its original folder; a later folder switch must not send
+// the old word to the new dataset. Serialize writes within a folder, keeping
+// the existing debounce and independent edits for different folders.
+async function flushTriggerEdit(folder,entry) {
+  if(entry.sending || entry.timer!==null)return;
+  const word=entry.word, revision=entry.revision, id=entry.id;
+  entry.sending=true;
+  entry.inFlight=word;
+  rememberTriggerEdit(folder,entry);
+  try{
+    await api("/api/trigger",{folder,word});
+    if((S.imageFolder||"")===folder)triggerSaved={folder,word};
+    entry.base=word;
+    if (entry.id===id) forgetTriggerEdit(folder,id);
+    else rememberTriggerEdit(folder,entry);
+  }catch(e){/* Leave the latest desktop recovery copy pending. */}
+  finally{
+    entry.sending=false;
+    if(entry.revision===revision && entry.timer===null)triggerEdits.delete(folder);
+    else if(entry.timer===null)void flushTriggerEdit(folder,entry);
+  }
+}
+function saveTriggerSoon(word) {
+  const folder=S.imageFolder||"";
+  triggerReadRevision++;
+  let entry=triggerEdits.get(folder);
+  if(!entry){
+    entry={word,revision:0,timer:null,sending:false,base:triggerSaved?.folder===folder ? triggerSaved.word : null};
+    triggerEdits.set(folder,entry);
+  }
+  entry.word=word;entry.revision++;
+  entry.id=Date.now()+"-"+Math.random();
+  rememberTriggerEdit(folder,entry);
+  if(entry.timer!==null)clearTimeout(entry.timer);
+  entry.timer=setTimeout(()=>{entry.timer=null;void flushTriggerEdit(folder,entry);},500);
+}
 
 function defaults() {
   const v = {};
@@ -189,17 +608,63 @@ function defaults() {
   return v;
 }
 
-function renderAll() {
+// Only the first Start view defers generated controls. Any ordinary rebuild
+// (preset, job context or family change) supersedes its pending work.
+const pendingForms = new Set();
+function ensureStartupForm(tab) {
+  if (!pendingForms.has(tab)) return;
+  const began = startupClock();
+  renderSections(tab, $(tab + "Form"));
+  applyFormDisplay();
+  reportStartup("render-" + tab, {["render-" + tab]: startupClock() - began});
+}
+function prepareStartupViews() {
+  const tasks = ["samples", "training"];
+  const step = () => {
+    if (document.hidden) {
+      // A minimized/background window may consume its idle callback before
+      // becoming visible. Keep this queue alive without spinning in the background.
+      const resume = () => {
+        if (document.hidden) return;
+        document.removeEventListener("visibilitychange", resume);
+        schedule();
+      };
+      document.addEventListener("visibilitychange", resume);
+      return; // first access still builds synchronously
+    }
+    ensureStartupForm(tasks.shift());
+    if (tasks.length) schedule();
+    else if (S.state.preview_deferred) refreshState();
+  };
+  const schedule = () => window.requestIdleCallback ? window.requestIdleCallback(step) : setTimeout(step, 0);
+  schedule();
+}
+function renderAll(deferForms = false) {
+  normalizeBucketModes();
   $("familyNotes").textContent = S.fam.model_note || "";
   for (const st of document.querySelectorAll(".family-status")) {    // the model's status line (description status_note)
     st.textContent = S.fam.status_note || "";
     st.style.display = S.fam.status_note ? "" : "none";
   }
-  renderSections("samples", $("samplesForm"));
-  renderSections("training", $("trainingForm"));
-  renderPlaced("start_folder", $("folderOptions"));
-  renderPresets();
-  renderPrefs();
+  if (deferForms) {
+    // Legacy choice names must be canonical before the first save even
+    // when the corresponding select has never been mounted.
+    for (const section of S.fam.form.sections) {
+      for (const row of section.rows) {
+        if (row?.kind !== "choice") continue;
+        const value = S.values[row.key];
+        const canonical = canonicalChoice(row, value);
+        if (canonical) S.values[row.key] = canonical;
+      }
+    }
+    pendingForms.add("samples");
+    pendingForms.add("training");
+  } else {
+    renderSections("samples", $("samplesForm"));
+    renderSections("training", $("trainingForm"));
+  }
+  startupRender("render-start", () => { renderPlaced("start_folder", $("folderOptions")); renderPresets(); });
+  startupRender("render-preferences", renderPrefs);
   watchFetch();
   checkModels();
   if (activeTab() === "samples" && !document.hidden) loadGallery();
@@ -270,12 +735,1017 @@ function triggerCheckBlock() {
   return d;
 }
 
+
+/* TRAINING_LEAF_BEGIN
+ * Two persistent surfaces over the original schema-driven form. No form values,
+ * run data, or trainer API behavior belong to this presentation layer.
+ */
+
+/* TRAINING_MOTION_BEGIN
+ * Presentation only. Animate once per page visit on real exposure, never on each poll.
+ * The underlying chart data and accessible values always stay authoritative.
+ */
+function trainingMotionAllowed(node) {
+  if (!node?.isConnected || document.hidden || typeof node.animate !== "function" ||
+      typeof window.matchMedia !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+  const leaf = node.closest(".training-leaf");
+  return !!leaf && !leaf.inert && $("tab-training")?.classList.contains("active") &&
+    !!node.getClientRects().length;
+}
+function trainingAnimate(node, frames, options) {
+  if (!trainingMotionAllowed(node)) return;
+  // An update interrupts the previous value transition rather than stacking animations.
+  node._trainingAnimation?.cancel();
+  node._trainingAnimation = node.animate(frames,{duration:420,easing:"cubic-bezier(.22,.75,.22,1)",...options});
+}
+// Animate an SVG geometry attribute, not a transform on clipPath content (WebView2 can
+// paint those transforms inconsistently). Keep the timeline on the plot, not its replaceable SVG.
+function trainingLossClip(svg) {
+  if(svg._fgRevealRect)return svg._fgRevealRect;
+  const series=[...svg.children].filter(n=>n.matches(".lg-raw,.lg-smooth,.lg-ravg,.lg-emean,.lg-emean-dot,.lg-val,.lg-val-dot,.lg-vg,.lg-vg-dot,.lg-lr,.lg-lr-now,.lg-pf,.lg-best,.lg-stop-best,.lg-steps-fit,.fg-category-series"));
+  if(!series.length || !svg.viewBox?.baseVal)return null;
+  const {width,height}=svg.viewBox.baseVal, ns="http://www.w3.org/2000/svg";
+  const clip=document.createElementNS(ns,"clipPath"), rect=document.createElementNS(ns,"rect"), group=document.createElementNS(ns,"g");
+  const id="training-reveal-"+(++lgClipN);
+  clip.setAttribute("id",id);
+  rect.setAttribute("width",width); rect.setAttribute("height",height);
+  svg._fgRevealRect=rect;
+  clip.append(rect); svg.append(clip);
+  group.setAttribute("clip-path","url(#"+id+")");
+  svg.insertBefore(group,series[0]);
+  series.forEach(n=>group.append(n));
+  return rect;
+}
+function trainingLossRevealFraction(elapsed) {
+  const t=Math.max(0,Math.min(1,(elapsed-45)/480));
+  return t*t*(3-2*t);
+}
+function trainingLossRevealPaint(node, now) {
+  const state=node._trainingReveal;
+  if(!state)return false;
+  const svg=node.querySelector("svg");
+  const rect=svg && trainingLossClip(svg);
+  if(rect){
+    if(state.svg!==svg){
+      svg.classList.remove("fg-series-reveal");
+      void svg.getBoundingClientRect();
+      svg.classList.add("fg-series-reveal");
+      state.svg=svg;
+    }
+    rect.setAttribute("width",svg.viewBox.baseVal.width*trainingLossRevealFraction(now-state.start));
+  }
+  return now-state.start<525;
+}
+function trainingLossRevealStop(node) {
+  const state=node._trainingReveal;
+  if(!state)return;
+  if(state.frame != null)cancelAnimationFrame(state.frame);
+  const svg=node.querySelector("svg");
+  if(svg?._fgRevealRect)svg._fgRevealRect.setAttribute("width",svg.viewBox.baseVal.width);
+  node._trainingReveal=null;
+}
+function trainingLossRevealStart(node) {
+  trainingLossRevealStop(node);
+  const state=node._trainingReveal={start:performance.now(),svg:null,frame:null};
+  trainingLossRevealPaint(node,state.start);
+  const tick=now=>{
+    if(node._trainingReveal!==state)return;
+    if(!trainingMotionAllowed(node)||!trainingLossRevealPaint(node,now)){trainingLossRevealStop(node);return;}
+    state.frame=requestAnimationFrame(tick);
+  };
+  state.frame=requestAnimationFrame(tick);
+}
+function trainingMotionEntrance(node, kind) {
+  if (!trainingMotionAllowed(node) || node._trainingEntered) return false;
+  const r = node.getBoundingClientRect();
+  if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false;
+  // Avoid an empty entrance before a graph or run has received valid data.
+  if (kind==="timestep" && !node.querySelector('.tm-bar[height]:not([height="0"])')) return false;
+  if (kind==="memory" && !node._valid) return false;
+  if (kind==="loss" && !node.querySelector("svg")) return false;
+  if (kind==="progress" && !node.dataset.percent) return false;
+  if (kind==="tiles" && !node.children.length) return false;
+  node._trainingEntered = true;
+  if (kind==="timestep") {
+    [...node.querySelectorAll(".tm-bar")].forEach((bar,i)=>trainingAnimate(bar,
+      [{transform:"scaleY(0)"},{transform:"scaleY(1)"}],{duration:380,delay:Math.min(i,19)*12,fill:"backwards"}));
+  } else if (kind==="memory") {
+    // Reveal only colored segments. Black headroom, capacity boundary and overflow remain truthful.
+    [...node.querySelectorAll(".total-vram-segment:not(.vram-color-headroom)")].filter(n=>parseFloat(n.style.width)>0)
+      .sort((a,b)=>parseFloat(a.style.left)-parseFloat(b.style.left)).forEach((segment,i)=>trainingAnimate(segment,
+        [{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:400,delay:Math.min(i,8)*18,fill:"backwards"}));
+  } else if (kind==="loss") {
+    trainingLossRevealStart(node);
+  } else if (kind==="progress") {
+    const fill = node.querySelector("#runBar");
+    if (fill) trainingAnimate(fill,[{transform:"scaleX(0)"},{transform:"scaleX(1)"}],{duration:480});
+  } else if (kind==="tiles") {
+    [...node.children].forEach((tile,i)=>trainingAnimate(tile,[{opacity:.25,transform:"translateY(7px)"},{opacity:1,transform:"translateY(0)"}],
+      {duration:360,delay:Math.min(i,7)*45,fill:"backwards"}));
+  } else {
+    trainingAnimate(node,[{opacity:.45,transform:"translateY(8px)"},{opacity:1,transform:"translateY(0)"}],{duration:420});
+  }
+  return true;
+}
+let trainingMotionObserver;
+function trainingMotionWatch(node, kind) {
+  if (!node?.isConnected || node._trainingEntered) return;
+  node.dataset.trainingMotion = kind;
+  if (trainingMotionEntrance(node,kind)) { trainingMotionObserver?.unobserve(node); return; }
+  if (typeof IntersectionObserver !== "function") return;
+  if (!trainingMotionObserver) trainingMotionObserver = new IntersectionObserver(entries=>{
+    for (const entry of entries) if (!entry.target.isConnected ||
+      (entry.isIntersecting && trainingMotionEntrance(entry.target,entry.target.dataset.trainingMotion)))
+      trainingMotionObserver.unobserve(entry.target);
+  },{threshold:.05});
+  // Hidden leaves are still mounted and may geometrically intersect. Explicitly
+  // rescan when they come forward; no animation is consumed while inactive.
+  trainingMotionObserver.observe(node);
+}
+const TRAINING_MOTION_TARGETS="[data-training-motion], .timestep-map, .total-vram-bar, #trainingFlatProgress, .loss-graph-plot, #runTiles, #runSummary, .training-log-card, .training-core-card, .training-model-preset, .training-more-settings";
+function trainingMotionReset(front) {
+  if(!front)return;
+  for(const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)){
+    trainingLossRevealStop(node);
+    node._trainingEntered=false;
+    trainingMotionObserver?.unobserve(node);
+  }
+  // The dashboard also remembers plots replaced by ordinary live refreshes.
+  const loss=front.querySelector("#runLoss");
+  if(loss){
+    loss._lossRevealed=false;
+    loss._categoryState?.seen.clear();
+  }
+}
+function trainingMotionVisit() {
+  const leaf=$("trainingLeaves")?.dataset.leaf;
+  const front=$(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+  trainingMotionReset(front);
+}
+function trainingMotionScan() {
+  const leaf = $("trainingLeaves")?.dataset.leaf;
+  const front = $(leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+  if (!front || !$("tab-training").classList.contains("active")) return;
+  for (const node of front.querySelectorAll(TRAINING_MOTION_TARGETS)) {
+    const kind = node.dataset.trainingMotion || (node.matches(".timestep-map")?"timestep":node.matches(".total-vram-bar")?"memory":
+      node.matches(".loss-graph-plot")?"loss":node.id==="trainingFlatProgress"?"progress":node.id==="runTiles"?"tiles":"card");
+    trainingMotionWatch(node,kind);
+  }
+}
+function trainingValue(node,value) {
+  const next = String(value);
+  if (node.textContent===next) return false;
+  // Keep live readouts stable: only changed text is written, never animated.
+  node.textContent = next;
+  return true;
+}
+function trainingKeyedTiles(host, rows) {
+  const cache = host._trainingTiles || (host._trainingTiles = new Map());
+  const wanted = new Set(rows.map(r=>r[0]));
+  for(const [key,node] of cache) if(!wanted.has(key)){node.remove();cache.delete(key);}
+  rows.forEach(([key,value,title],i)=>{
+    let node = cache.get(key);
+    if(!node){node=el("div",{class:"run-tile"},el("span",{text:key}),el("b",{text:String(value)}));cache.set(key,node);}
+    node.title=title||"";
+    trainingValue(node.lastElementChild,value);
+    if(host.children[i]!==node) host.insertBefore(node,host.children[i]||null);
+  });
+  trainingMotionWatch(host,"tiles");
+}
+/* TRAINING_MOTION_END */
+
+function trainingLeaf(page, {focus = false, restore = true} = {}) {
+  if(page!=="settings")closeChoicePicker({immediate:true});
+  const stage = $("trainingLeaves");
+  if (!stage || !["settings", "training"].includes(page)) return;
+  const old = stage.dataset.leaf, settings = page === "settings";
+  const pane = document.querySelector(".notebook-pane");
+  const visible = $("tab-training").classList.contains("active");
+  const positions = S.trainingLeafScroll || (S.trainingLeafScroll = {});
+  if (old !== page && visible && restore) positions[old] = [pane?.scrollTop || 0, window.scrollY];
+  if (!settings) { $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); }
+  stage.dataset.leaf = page;
+  const front = $(settings ? "trainingSettingsLeaf" : "trainingMonitorLeaf");
+  const back = $(settings ? "trainingMonitorLeaf" : "trainingSettingsLeaf");
+  front.inert = false; front.removeAttribute("aria-hidden");
+  // Move keyboard focus before the formerly active surface becomes inert.
+  if (back.contains(document.activeElement) || focus)
+    $("trainingLeafEdge").focus({preventScroll:true});
+  back.inert = true; back.setAttribute("aria-hidden","true");
+  $("trainingEdgeLabel").textContent = settings ? "Training" : "Setup";
+  const edge = $("trainingLeafEdge");
+  edge.setAttribute("aria-controls", back.id);
+  edge.setAttribute("aria-label", settings ? "Bring Training forward" : "Bring Setup forward");
+  edge.querySelector(".training-edge-arrow").textContent = settings ? "›" : "‹";
+  $("trainingEdgeProgress").hidden = !settings;
+  if (old !== page && visible) {
+    const [py, wy] = restore ? positions[page] || [0,0] : [0,0];
+    if (pane) pane.scrollTop = py;
+    window.scrollTo(0,wy);
+    if (typeof trainingMotionVisit === "function") trainingMotionVisit();
+    if (typeof trainingMotionScan === "function") requestAnimationFrame(trainingMotionScan);
+    if (!settings && typeof trainingOpenLog === "function" && $("trainingMonitorSecondary")?.dataset.openDetail==="trainingLogDetail") trainingOpenLog(false);
+  }
+  if (typeof captureDesktopRecoveryView === "function") captureDesktopRecoveryView();
+}
+function trainingReveal(node, target = null) {
+  if (!node?.isConnected || node.closest("#trainingForm[inert]")) return;
+  const folder=node.closest(".training-more-folder");
+  if(folder?.dataset.folder==="training"){
+    if(!openTrainingModelDialog())return;
+  }else if(folder?.dataset.folder==="data"){
+    if(!openTrainingDataDialog())return;
+  }else if(folder){
+    S.trainingMoreFolder=folder.dataset.folder;
+    trainingSettingsLinks();
+  }
+  const card = node.closest(".section-card[data-section]");
+  if (card?.querySelector(":scope > .card-content.collapsed"))
+    card.querySelector(":scope > .collapsible-header")?.click();
+  for (let n = node.parentElement; n && n.id !== "trainingForm"; n = n.parentElement) {
+    if (n.matches("details")) n.open = true;
+    if (n.matches(".row-advanced[hidden]")) n.parentElement.querySelector(":scope > .adv-toggle")?.click();
+  }
+  node.scrollIntoView({block:"center",behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
+  target = target || (node.matches(".section-card[data-section]") ? node.querySelector(":scope > .collapsible-header") :
+    node.querySelector("input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),button:not([disabled])"));
+  if (target && !target.disabled && target.getClientRects().length) target.focus({preventScroll:true});
+  else { node.tabIndex = -1; node.focus({preventScroll:true}); }
+  node.classList.remove("training-search-hit");
+  void node.offsetWidth;
+  node.classList.add("training-search-hit");
+  clearTimeout(node._trainingHitTimer);
+  node._trainingHitTimer=setTimeout(()=>node.classList.remove("training-search-hit"),1900);
+}
+function openTrainingModelDialog() {
+  const dialog=$("trainingModelDialog"), button=$("trainingModelOpen");
+  if(!dialog||!button||button.hidden||button.disabled||$("trainingForm").inert||
+      $("trainingSettingsLeaf").inert||!$("tab-training").classList.contains("active"))return false;
+  if(!dialog.open){
+    dialog.showModal();
+    button.setAttribute("aria-expanded","true");
+    $("trainingModelClose").focus({preventScroll:true});
+  }
+  return true;
+}
+function openTrainingDataDialog() {
+  const dialog=$("trainingDataDialog"), button=$("trainingDataOpen");
+  if(!dialog||!button||button.hidden||button.disabled||$("trainingForm").inert||
+      $("trainingSettingsLeaf").inert||!$("tab-training").classList.contains("active"))return false;
+  if(!dialog.open){
+    dialog.showModal();
+    button.setAttribute("aria-expanded","true");
+    $("trainingDataClose").focus({preventScroll:true});
+  }
+  return true;
+}
+function trainingSettingsLinks() {
+  const tabs=$("trainingSectionLinks"), more=$("trainingMoreSettings");
+  if(!tabs||!more)return;
+  const folders=[...more.querySelectorAll(".training-more-folder")];
+  const available=folders.filter(folder=>[...folder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible));
+  const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder);
+  S.trainingMoreFolder=selected?.dataset.folder||"";
+  const locked=$("trainingForm").inert;
+  const modelFolder=$("training-more-training"), modelButton=$("trainingModelOpen");
+  const modelCards=modelFolder?[...modelFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
+  const modelCount=modelCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
+  const modelAvailable=modelCount>0;
+  if(modelButton){
+    modelButton.hidden=!modelAvailable;
+    modelButton.disabled=locked;
+    const count=modelButton.querySelector(".training-model-count");
+    if(count)count.textContent=modelCount+" additional "+(modelCount===1?"setting":"settings");
+    if(modelAvailable&&modelButton.closest(".training-core-card"))
+      modelButton.closest(".training-core-card").hidden=false;
+  }
+  const modelDialog=$("trainingModelDialog");
+  if(modelDialog?.open&&(locked||!modelAvailable))modelDialog.close();
+  const dataFolder=$("training-more-data"), dataButton=$("trainingDataOpen");
+  const dataCards=dataFolder?[...dataFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
+  const dataAvailable=dataCards.length>0;
+  const masksOnly=dataCards.length===1&&dataCards[0].id==="sec-masks";
+  if(dataButton){
+    dataButton.hidden=!dataAvailable;
+    dataButton.disabled=locked;
+    const title=masksOnly?"Masked training":"Data & captions";
+    dataButton.querySelector("strong").textContent=title;
+    dataButton.title=masksOnly?"Configure masked training":"Open data, captions and mask settings";
+    $("trainingDataDialogTitle").textContent=title;
+    const count=dataButton.querySelector(".training-model-count");
+    const maskRow=dataFolder?.querySelector('.form-row[data-key="MASKED_TRAINING"] input[type="checkbox"]');
+    const settingCount=dataCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
+    count.textContent=masksOnly&&maskRow?(maskRow.checked?"Enabled":"Off"):settingCount+" "+(settingCount===1?"setting":"settings");
+    if(dataAvailable&&dataButton.closest(".training-core-card"))dataButton.closest(".training-core-card").hidden=false;
+  }
+  const dataDialog=$("trainingDataDialog");
+  if(dataDialog?.open&&(locked||!dataAvailable))dataDialog.close();
+  for(const folder of folders)folder.hidden=folder!==selected;
+  for(const folder of [...folders,...(modelFolder?[modelFolder]:[]),...(dataFolder?[dataFolder]:[])]){
+    for(const card of folder.querySelectorAll(".section-card[data-section]"))
+      card.classList.toggle("training-more-empty",!trainingMoreCardVisible(card));
+  }
+  tabs.hidden=!available.length;
+  more.hidden=!available.length;
+  more.querySelector(".training-more-panels").hidden=!selected;
+  more.classList.toggle("folder-open",!!selected);
+  const signature=JSON.stringify([locked,S.trainingMoreFolder,available.map(p=>p.dataset.folder)]);
+  if(tabs.dataset.signature===signature)return;
+  tabs.dataset.signature=signature;
+  tabs.replaceChildren(...available.map(folder=>el("button",{
+    type:"button",class:"training-monitor-tab",disabled:locked,
+    "aria-controls":folder.id,"aria-expanded":String(folder===selected),text:folder.dataset.title,
+    onclick:()=>{
+      S.trainingMoreFolder=S.trainingMoreFolder===folder.dataset.folder?"":folder.dataset.folder;
+      trainingSettingsLinks();
+      [...tabs.children].find(b=>b.getAttribute("aria-controls")===folder.id)?.focus({preventScroll:true});
+      if(S.trainingMoreFolder){
+        trainingMotionReset(folder);
+        requestAnimationFrame(trainingMotionScan);
+      }
+    }
+  })));
+}
+// Prefer the actual field over its containing section or incidental help matches.
+function trainingSearchRank(candidate, words) {
+  const phrase=words.join(" "), label=candidate.label.trim().toLowerCase();
+  const key=String(candidate.key||"").toLowerCase();
+  if(phrase==="optimizer"&&key==="optimizer_type")return -1;
+  const match=label===phrase?0:label.startsWith(phrase)?1:label.includes(phrase)?2:
+    words.every(w=>label.includes(w))?3:4;
+  return match*4+(candidate.key?(candidate.primary?0:1):2);
+}
+function trainingSearch() {
+  const input = $("trainingSettingSearch"), host = $("trainingSearchResults");
+  if (!input || !host) return;
+  const q = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  host.replaceChildren(); host.hidden = !q.length;
+  if (!q.length) return;
+  if ($("trainingForm").inert) {
+    host.append(el("div",{class:"field-hint",text:"This run's settings are read-only. Switch to your setup to edit them."})); return;
+  }
+  const candidates = [];
+  for (const sec of trainingUiSections(S.fam?.form?.sections || []).filter(s=>s.tab==="training")) {
+    const card = $("sec-"+sec.id);
+    if (!card || card.style.display==="none") continue;
+    if(sec.id!=="output"||card.querySelector(".form-row[data-key]"))
+      candidates.push({label:sec.title,section:"Settings section",node:card,terms:sec.title});
+    for (const r of sec.rows) {
+      if (!r || !r.label || r.kind==="heading" || r.kind==="note") continue;
+      let row = [...$("trainingForm").querySelectorAll(".form-row[data-key]")].find(x=>x.dataset.key===r.key &&
+        (card.contains(x)||x.closest(".training-core-slot")?.dataset.trainingOrigin===card.id));
+      // Placed controls (such as best checkpoint mode) live inside their owner.
+      const placedControl = r.place ? (r.key==="BEST_CHECKPOINT_MODE" ? $("f_best_checkpoint_enabled") : $("f_"+r.key)) : null;
+      if (!row && r.place) row = placedControl?.closest(".form-row") ||
+        [...card.querySelectorAll("[data-part]")].find(x=>x.dataset.part===r.key)?.closest(".form-row");
+      if (row && !card.contains(row) && row.closest(".training-core-slot")?.dataset.trainingOrigin!==card.id) continue;
+      if (!row || row.style.display==="none") continue;
+      let hidden = false;
+      for(let n=row.parentElement;n && n!==$("trainingForm");n=n.parentElement)
+        if(n.style.display==="none"||n.matches(".training-core-slot[hidden],.training-core-card[hidden]")){hidden=true;break;}
+      if (hidden) continue;
+      const core=row.closest(".training-core-card");
+      const control=$("f_"+r.key);
+      candidates.push({label:(S.state?.labels||{})[r.key]||r.label,key:r.key,primary:!!core,
+        section:core?.querySelector(":scope > .card-title")?.textContent||sec.title,node:row,
+        target:placedControl||(control&&row.contains(control)?control:null),
+        terms:r.key+" "+sec.title+" "+(r.hint||"")+" "+(r.tip||"")+" "+(r.key==="FAMILY_PRECISION"?"vram quantization int4 int8 bf16":r.key==="BLOCKS_SWAP"?"vram offload ram memory":r.key==="DATASET_MEGAPIXELS"?"resolution image size":r.key==="NETWORK_DIM"?"rank lora":"")});
+    }
+  }
+  for (const [label,node] of [["Model",$("trainingSettingsLeaf").querySelector(".family-pick")?.closest(".section-card")],["Presets",$("presets")?.closest(".section-card")]])
+    if(node)candidates.push({label,section:"Model & presets",node,terms:label});
+  const matches = candidates.filter(x=>q.every(w=>(x.label+" "+x.terms).toLowerCase().includes(w)))
+    .sort((a,b)=>trainingSearchRank(a,q)-trainingSearchRank(b,q));
+  const count = Math.min(matches.length,16);
+  host.append(el("div",{class:"training-search-count",text:matches.length ? count+" of "+matches.length+" matching settings" : "No matching settings for this model and configuration."}));
+  for(const m of matches.slice(0,count))host.append(el("button",{type:"button",class:"training-search-result",onclick:()=>{
+    input.value="";trainingSearch();trainingReveal(m.node,m.target);
+  }},el("span",{text:m.label}),el("small",{text:m.section})));
+}
+/* TRAINING_STARTUP_BEGIN */
+function trainingGraphKey(r) {
+  return JSON.stringify([r?.history_id || "",r?.lora || "",r?.started_at || ""]);
+}
+function trainingHasLoss(d) {
+  return (d?.points || []).filter(p=>p[2]!=null&&Number.isFinite(Number(p[2]))).length >= 2;
+}
+function trainingStartupInfo(r, d) {
+  const live=!!(r?.running || ["starting","running","pausing"].includes(r?.state));
+  if(!r?.lora&&!live&&(!r?.state||r.state==="idle"))return {idle:true,live:false,failed:false,title:"Ready to train",note:"",status:"Awaiting training",detail:"Start a training run to populate the graphs."};
+  const note=String(r?.progress?.note || "").trim(), stage=String(r?.stage || "").trim();
+  const failed=r?.state==="failed", paused=r?.state==="paused";
+  const title=failed?"Training could not start":paused?"Training paused":!live?"No training data recorded":
+    stage==="Training"?"Waiting for training data":stage || "Preparing training";
+  return {live,failed,title,note:note&&note!==title?note:"",
+    status:live?"Awaiting training data":failed?"Run failed":paused?"Paused":"No data",
+    detail:live?"Graphs appear as recorded training steps become available.":"The log contains this run’s last reported activity."};
+}
+// Decorative ASCII fields: CSS-only motion, independent of real training data.
+const TRAINING_SIGNAL_STYLES=["matrix-breathing","signal-field","digital-waterfall","digital-waveform"];
+function trainingSignalStyles(random=Math.random) {
+  // Shuffle once per run so all four smaller panels get a different style.
+  const styles=[...TRAINING_SIGNAL_STYLES];
+  for(let i=styles.length-1;i>0;i--){
+    const j=Math.floor(random()*(i+1));
+    [styles[i],styles[j]]=[styles[j],styles[i]];
+  }
+  return Object.fromEntries(["Validation loss","Epoch & running averages","Training loss","Learning rate"].map((title,i)=>[title,styles[i]]));
+}
+function trainingSignalField(live=false,variant="signal-field") {
+  if(!TRAINING_SIGNAL_STYLES.includes(variant))variant="signal-field";
+  const field=el("div",{class:"fg-signal-field"+(live?" is-live":""),"data-signal-style":variant,"aria-hidden":"true"});
+  const tau=2*Math.PI;
+  for(let col=0;col<29;col++){
+    const column=el("span",{class:"fg-signal-column"});
+    const waveHeight=1+Math.round(6*(.5+.5*Math.sin(col*.42)+.12*Math.sin(col*1.7)));
+    column.style.setProperty("--wave-delay",(-col*.42/tau*19.33)+"s");
+    for(let row=0;row<9;row++){
+      const chars=variant==="digital-waveform"?"▪":variant==="digital-waterfall"?"01:¦":variant==="matrix-breathing"?"01":"01·+";
+      const glyph=el("span",{text:chars[(col*13+row*7)%chars.length]});
+      let delay=0,level=.08;
+      if(variant==="matrix-breathing"){
+        const phase=col*.26+row*.46;
+        delay=-phase/tau*24.43;
+        level=.12+.65*Math.pow(.5+.5*Math.sin(phase),3);
+      }else if(variant==="digital-waterfall"){
+        const phase=(row+Math.floor(9*Math.sin(col*1.9))+9000)%9;
+        delay=-phase*(4.2/9);
+        level=Math.max(.06,1-phase*.19);
+        glyph.style.setProperty("--waterfall-strength",String(.5+.5*Math.sin(col*.76)**2));
+      }else if(variant==="digital-waveform"){
+        level=row>=9-waveHeight?.65:.06;
+      }else{
+        delay=-col*.28/tau*24.43;
+        level=Math.max(.07,.9-Math.abs(row-4-3*Math.sin(col*.28))*.28);
+      }
+      glyph.style.setProperty("--signal-delay",delay+"s");
+      glyph.style.setProperty("--signal-level",String(level));
+      glyph.style.setProperty("--signal-row",String(row));
+      column.append(glyph);
+    }
+    field.append(column);
+  }
+  return field;
+}
+// Render the original coloured ASCII frames, not a raster GIF. Render once
+// per mount; CSS switches frames without a polling timer or a background loop.
+let trainingPigeonFrames;
+// Keep the mug in its own ASCII columns, on the pigeon's foot row.
+// The two steam wisps rise and fade over the existing eight-frame clock.
+const PIGEON_COFFEE_COLS=16;
+function trainingCoffeeGlyphs(frame,rows) {
+  const cup=[" .-------."," |~~~~~~~|_"," |       | )"," |  #1   | )"," |       |_)"," '-------'"];
+  const rim=rows-cup.length, glyphs=[];
+  for(let y=0;y<cup.length;y++)for(let x=0;x<cup[y].length;x++){
+    let ch=cup[y][x];
+    if(ch===" ")continue;
+    if(ch==="~" && (x+frame)%4===0)ch="-";
+    glyphs.push({x:x+1,y:rim+y,ch,color:ch==="#"||ch==="1"?"#e8e8e8":y===1&&"~-".includes(ch)?"#eaa258":"#b78491"});
+  }
+  const steamColors=["#b78491","#a478a2","#8a68ab","#7358b6","#604b9c","#5040a6","#4e3fa9","#392a29"];
+  for(let w=0;w<2;w++)for(let p=0;p<3;p++){
+    const age=(frame+w*4+p*2)%8;
+    const x=4+w*4+Math.round(Math.sin(age*Math.PI/3));
+    glyphs.push({x,y:rim-1-age,ch:["(","s",")","~","(",")",".","."][age],color:steamColors[age]});
+  }
+  return glyphs;
+}
+function trainingAsciiPigeon() {
+  const node=el("div",{class:"fg-wait-pigeon","aria-hidden":"true"});
+  const fallback=el("pre",{class:"fg-pigeon-fallback",text:"     (       \n      )         __\n .-------.   <(o )___\n |  #1   |_)  ( ._> /\n '-------'     `---'"});
+  node.append(fallback);
+  if(!trainingPigeonFrames)trainingPigeonFrames=fetch("/pigeon-frames.json")
+    .then(r=>{if(!r.ok)throw Error("ASCII frames unavailable");return r.json();})
+    .catch(e=>{trainingPigeonFrames=null;throw e;});
+  trainingPigeonFrames.then(data=>{
+    if(!node.isConnected)return;
+    const {cols,rows,palette,frames,duration_ms}=data;
+    if(!Array.isArray(frames)||frames.length!==8||cols!==51||rows!==39)return;
+    const canvases=frames.map((frame,i)=>{
+      const canvas=el("canvas",{class:"fg-pigeon-frame",width:(cols+PIGEON_COFFEE_COLS)*12,height:rows*18});
+      const ctx=canvas.getContext("2d");
+      if(!ctx)throw Error("Canvas unavailable");
+      ctx.font="18px monospace";ctx.textBaseline="middle";ctx.textAlign="center";
+      for(let y=0;y<rows;y++)for(let x=0;x<cols;x++){
+        const ch=frame.text[y][x];
+        if(!ch||ch===" ")continue;
+        ctx.fillStyle=palette[frame.colors[y][x]];
+        ctx.fillText(ch,(x+PIGEON_COFFEE_COLS)*12+6,y*18+9);
+      }
+      for(const glyph of trainingCoffeeGlyphs(i,rows)){
+        ctx.fillStyle=glyph.color;
+        ctx.fillText(glyph.ch,glyph.x*12+6,glyph.y*18+9);
+      }
+      canvas.style.setProperty("--pigeon-period",frames.length*duration_ms+"ms");
+      canvas.style.setProperty("--pigeon-delay",-((frames.length-i)%frames.length)*duration_ms+"ms");
+      return canvas;
+    });
+    node.replaceChildren(...canvases);
+  }).catch(()=>{}); // keep a small ASCII fallback if the local asset is unavailable
+  return node;
+}
+function trainingWaitingContent(message, mascot=false, live=false, scan=false) {
+  return el("div",{class:"fg-wait-content"},...(mascot?[
+    trainingAsciiPigeon()]:scan?[trainingSignalField(live,typeof scan==="string"?scan:"signal-field")]:[]),
+    el("span",{class:"fg-wait-message",text:message}));
+}
+function trainingWaitingPlot(message, mascot=false, live=false, scan=false) {
+  return el("div",{class:"loss-graph-plot fg-wait-plot"},trainingWaitingContent(message,mascot,live,scan));
+}
+function trainingMetricSlots(rows=[]) {
+  const specs=[["Latest step loss","raw"],["Smoothed loss","smooth"],["Best epoch mean","best"],["Validation loss","val"],["Learning rate","lr"]];
+  return specs.map(([label,tone])=>{
+    const row=rows.find(r=>r[3]===tone);
+    return el("div",{class:"lg-metric lg-metric-"+tone},
+      el("span",{text:label}),el("b",{text:row?.[1]??""}),el("small",{text:row?.[2]??""}));
+  });
+}
+function trainingShellKey(label,cls) {
+  return el("span",{class:"lg-key"},el("i",{class:"lg-sw "+cls}),label);
+}
+function trainingStartupPlaceholder(info,signalStyles=trainingSignalStyles()) {
+  const root=el("div",{class:"fg-training-dashboard fg-training-placeholder"});
+  const legend=el("div",{class:"lg-legend"});
+  for(const [label,cls] of [["Smoothed","lg-sw-smooth"],["Epoch avg","lg-sw-emean"],["Running avg","lg-sw-ravg"],["Validation","lg-sw-val"],["LR","lg-sw-lr"],["Val. groups","lg-sw-val"]])
+    legend.append(el("button",{class:"lg-series-button",type:"button",disabled:true,"aria-pressed":"true"},el("i",{class:"lg-sw "+cls}),el("span",{text:label})));
+  legend.append(el("span",{class:"lg-static-key"},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+  const settings=el("div",{class:"lg-settings"},el("button",{class:"lg-settings-trigger",type:"button",disabled:true},
+    el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"));
+  const plot=trainingWaitingPlot(info.live?"Waiting for training data":info.title,info.live,info.live);
+  root.append(el("div",{class:"loss-graph training-loss-compact fg-startup-combined"},
+    el("div",{class:"lg-compact-header"},legend,el("div",{class:"field-hint loss-graph-read lg-header-inspector"}),settings),plot,
+    el("div",{class:"lg-metrics"},...trainingMetricSlots()),
+    el("div",{class:"lg-summary-row",hidden:true})));
+  const grid=el("div",{class:"fg-category-grid"});
+  const waiting=title=>trainingWaitingPlot("Awaiting data",false,info.live,signalStyles[title]);
+  const expand=()=>el("button",{class:"btn btn-sm fg-graph-expand",type:"button",disabled:true,text:"↗","aria-label":"Expand graph (waiting for data)"});
+  const footer=(keys)=>[el("div",{class:"lg-legend"},...keys.map(([name,cls])=>trainingShellKey(name,cls))),
+    el("div",{class:"field-hint loss-graph-read"})];
+  const toolbar=el("div",{class:"fg-segmented"},el("span",{class:"fg-segment-indicator","aria-hidden":"true"}),
+    ...["All","Avg. validation","Groups"].map((label,i)=>el("button",{class:"btn btn-sm",type:"button",disabled:true,"aria-pressed":String(i===0),text:label})));
+  grid.append(el("div",{class:"fg-validation-card"},
+    el("div",{class:"fg-card-heading fg-validation-heading"},el("span",{text:"Validation loss"}),toolbar,expand()),
+    el("div",{class:"fg-validation-body"},el("div",{class:"fg-dashboard-card fg-category-card fg-category-no-heading"},
+      waiting("Validation loss"),...footer([["Average","lg-sw-val"]])))));
+  for(const [title,keys] of [
+    ["Epoch & running averages",[["Epoch average","lg-sw-emean"],["Running average","lg-sw-ravg"]]],
+    ["Training loss",[["Step loss","lg-sw-raw"],["Smoothed","lg-sw-smooth"]]],
+    ["Learning rate",[["Learning rate","lg-sw-lr"]]]])
+    grid.append(el("div",{class:"fg-dashboard-card fg-category-card"},
+      el("div",{class:"fg-card-heading"},el("span",{text:title}),expand()),waiting(title),...footer(keys)));
+  root.append(el("div",{class:"fg-category-area"},grid));
+  return root;
+}
+function trainingLogVisible() {
+  return activeTab()==="training" && $("trainingLeaves")?.dataset.leaf==="training" &&
+    !$("trainingLogDetail")?.hidden && !document.hidden;
+}
+function trainingLogAtEnd(out) {
+  return out.scrollTop+out.clientHeight>=out.scrollHeight-30;
+}
+function trainingLogStatus() {
+  const visible=trainingLogVisible(), live=!!(S.run?.running || ["starting","running","pausing"].includes(S.run?.state));
+  const badge=$("trainingLogBadge"), status=$("trainingLogFollowStatus"), jump=$("trainingLogLatest");
+  const failed=S.run?.state==="failed";
+  if(badge){
+    badge.hidden=!(failed||live||S.logUnread);
+    badge.dataset.state=failed?"failed":live?"live":"unread";
+    badge.textContent=failed?"Check log":S.logUnread&&(!visible||S.logFollowing===false)?"New output":live?"Live":"New output";
+  }
+  if(status)status.textContent=S.logFollowing===false?"Follow paused":live?"Following output":"Latest output";
+  if(jump)jump.hidden=S.logFollowing!==false;
+}
+function trainingLogJump() {
+  const out=$("console");
+  S.logFollowing=true;S.logUnread=false;
+  if(out&&trainingLogVisible())out.scrollTop=out.scrollHeight;
+  trainingLogStatus();
+}
+function trainingOpenLog(scroll=false) {
+  const host=$("trainingMonitorSecondary");
+  if(!host)return;
+  if(host.dataset.openDetail!=="trainingLogDetail")trainingMonitorSelect(host,"trainingLogDetail");
+  requestAnimationFrame(()=>{
+    if(!trainingLogVisible())return;
+    if(S.logFollowing!==false)trainingLogJump();
+    else {S.logUnread=false;trainingLogStatus();}
+    if(scroll)$("trainingLogDetail")?.scrollIntoView({block:"nearest",behavior:"auto"});
+  });
+}
+function trainingStartupRun(r) {
+  const key=trainingGraphKey(r), live=!!(r?.running || ["starting","running","pausing"].includes(r?.state));
+  if(live&&S.trainingStartupKey!==key) {
+    S.trainingStartupKey=key;
+    S.logFollowing=true;S.logUnread=false;
+    const imageLoss=$("runImageLoss");
+    if(imageLoss){imageLoss._imageLossRequest=null;imageLoss.style.display="none";imageLoss.replaceChildren();}
+    // New run only; a recovered view for this same run already chose its detail.
+    if (S.recoveredViewRunKey !== key) trainingOpenLog(false);
+    S.recoveredViewRunKey = null;
+  }
+  trainingLogStatus();
+}
+/* TRAINING_STARTUP_END */
+
+// The file-folder headers never move; only their shared content area changes.
+function trainingMonitorSelect(host,id) {
+  const panel=host.querySelector(".training-monitor-panel");
+  const buttons=[...host.querySelectorAll(".training-monitor-tab")];
+  const details=[...panel.querySelectorAll(".training-monitor-detail")];
+  const next=buttons.some(b=>b.getAttribute("aria-controls")===id) && host.dataset.openDetail!==id ? id : "";
+  host.dataset.openDetail=next;
+  for(const b of buttons)b.setAttribute("aria-expanded",String(b.getAttribute("aria-controls")===next));
+  for(const detail of details)detail.hidden=detail.id!==next;
+  panel.hidden=!next;
+  return next;
+}
+/* TRAINING_LEAF_RESIZE_BEGIN */
+// Presentation-only resize. The existing navigation strip and both leaves stay mounted.
+function wireTrainingLeafResize() {
+  const tab=$("tab-training"), leaves=$("trainingLeaves");
+  if(!tab || !leaves || leaves.querySelector(".training-leaf-resize"))return;
+  const key="fizgig.training.leafPeek.v1";
+  const grip=document.createElement("div");
+  grip.className="training-leaf-resize";
+  grip.setAttribute("aria-hidden","true");
+  leaves.append(grip);
+  let drag=null, frame=null;
+  const getSaved=()=>{
+    try {
+      const value=Number(localStorage.getItem(key));
+      return Number.isFinite(value)&&value>0&&value<=40?value:null;
+    }catch{return null;}
+  };
+  const setPeek=value=>{
+    if(value==null)leaves.style.removeProperty("--leaf-user-peek");
+    else leaves.style.setProperty("--leaf-user-peek",value+"cqw");
+  };
+  const save=value=>{
+    try{
+      if(value==null)localStorage.removeItem(key);
+      else localStorage.setItem(key,String(value));
+    }catch{/* Resizing works even if storage is unavailable. */}
+  };
+  setPeek(getSaved());
+  const bounds=()=>{
+    const style=getComputedStyle(tab);
+    const width=tab.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+    const normal=Math.max(84,Math.min(160,width*.12));
+    // Leave room for the existing 42px navigation tab; keep at least 700px
+    // of foreground content whenever the normal desktop layout allows it.
+    return {width,min:64,max:Math.max(normal,Math.min(width*.4,width-716))};
+  };
+  const currentPeek=()=>{
+    const front=$(leaves.dataset.leaf==="training"?"trainingMonitorLeaf":"trainingSettingsLeaf");
+    const style=getComputedStyle(leaves);
+    return leaves.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)-front.offsetWidth;
+  };
+  const active=()=>tab.classList.contains("active")&&getComputedStyle(grip).display!=="none";
+  const paint=()=>{
+    frame=null;
+    if(!drag || drag.next==null)return;
+    setPeek(drag.next);
+  };
+  const finish=commit=>{
+    if(!drag)return;
+    const state=drag;
+    if(frame!=null){cancelAnimationFrame(frame);frame=null;}
+    if(commit && state.next!=null && state.page===leaves.dataset.leaf && active()){
+      setPeek(state.next);
+      save(state.next);
+    }else if(state.next!=null)setPeek(state.before);
+    drag=null;
+    leaves.removeAttribute("data-leaf-resizing");
+    if(grip.hasPointerCapture(state.id))grip.releasePointerCapture(state.id);
+  };
+  grip.addEventListener("pointerdown",e=>{
+    if(drag||e.button!==0||!e.isPrimary||!active())return;
+    const limit=bounds();
+    if(!Number.isFinite(limit.width)||limit.width<=0)return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    const before=parseFloat(leaves.style.getPropertyValue("--leaf-user-peek"));
+    drag={id:e.pointerId,page:leaves.dataset.leaf,x:e.clientX,start:currentPeek(),
+      before:Number.isFinite(before)?before:null,limit,next:null};
+    leaves.setAttribute("data-leaf-resizing","");
+  });
+  grip.addEventListener("pointermove",e=>{
+    if(!drag||e.pointerId!==drag.id)return;
+    if(drag.page!==leaves.dataset.leaf||!active()){finish(false);return;}
+    const delta=(e.clientX-drag.x)*(drag.page==="training"?1:-1);
+    if(drag.next==null&&Math.abs(delta)<2)return;
+    const {width,min,max}=drag.limit;
+    drag.next=Math.max(min,Math.min(max,drag.start+delta))/width*100;
+    if(frame==null)frame=requestAnimationFrame(paint);
+  });
+  grip.addEventListener("pointerup",e=>{if(drag?.id===e.pointerId)finish(true);});
+  grip.addEventListener("pointercancel",e=>{if(drag?.id===e.pointerId)finish(false);});
+  grip.addEventListener("lostpointercapture",e=>{if(drag?.id===e.pointerId)finish(false);});
+  grip.addEventListener("dblclick",e=>{
+    if(!active())return;
+    e.preventDefault();finish(false);setPeek(null);save(null);
+  });
+  window.addEventListener("blur",()=>finish(false));
+  document.addEventListener("keydown",e=>{
+    if(drag&&e.key==="Escape"){e.preventDefault();finish(false);}
+  });
+  // A run can automatically bring Training forward while a drag is in progress.
+  const observer=new MutationObserver(()=>{
+    if(drag&&(drag.page!==leaves.dataset.leaf||!active()))finish(false);
+  });
+  observer.observe(leaves,{attributes:true,attributeFilter:["data-leaf"]});
+  observer.observe(tab,{attributes:true,attributeFilter:["class"]});
+}
+/* TRAINING_LEAF_RESIZE_END */
+
+function wireTrainingWorkspace() {
+  wireTrainingLeafResize();
+  $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
+  const secondary=$("trainingMonitorSecondary");
+  const tabs=[...secondary.querySelectorAll(".training-monitor-tab")];
+  $("trainingLogLatest").addEventListener("click",trainingLogJump);
+  $("console").addEventListener("scroll",()=>{
+    if(!trainingLogVisible())return;
+    S.logFollowing=trainingLogAtEnd($("console"));
+    if(S.logFollowing)S.logUnread=false;
+    trainingLogStatus();
+  },{passive:true});
+  for(const [i,tab] of tabs.entries()){
+    tab.addEventListener("click",()=>{
+      const next=trainingMonitorSelect(secondary,tab.getAttribute("aria-controls"));
+      if(next)requestAnimationFrame(trainingMotionScan);
+      if(next==="trainingLogDetail")trainingOpenLog(false);
+      if(next==="trainingPreviewsDetail")loadTrainingLatestPreviews();
+      trainingLogStatus();
+      captureDesktopRecoveryView();
+    });
+    tab.addEventListener("keydown",e=>{
+      const next=e.key==="ArrowRight"?(i+1)%tabs.length:e.key==="ArrowLeft"?(i+tabs.length-1)%tabs.length:e.key==="Home"?0:e.key==="End"?tabs.length-1:null;
+      if(next!==null){e.preventDefault();tabs[next].focus();}
+    });
+  }
+  const input = $("trainingSettingSearch");
+  input.addEventListener("input",trainingSearch);
+  input.addEventListener("keydown",e=>{
+    if(e.key==="ArrowDown"){const first=$("trainingSearchResults").querySelector("button");if(first){e.preventDefault();first.focus();}}
+    if(e.key==="Enter"){const first=$("trainingSearchResults").querySelector("button");if(first){e.preventDefault();first.click();}}
+    if(e.key==="Escape"){input.value="";trainingSearch();e.stopPropagation();}
+  });
+  $("trainingSearchResults").addEventListener("keydown",e=>{
+    const buttons=[...$("trainingSearchResults").querySelectorAll("button")],i=buttons.indexOf(document.activeElement);
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();const next=i+(e.key==="ArrowDown"?1:-1);if(next<0)input.focus();else buttons[Math.min(next,buttons.length-1)]?.focus();}
+    if(e.key==="Escape"){input.value="";trainingSearch();input.focus();e.stopPropagation();}
+  });
+  document.addEventListener("keydown",e=>{
+    if ((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"&&$("tab-training").classList.contains("active") &&
+        !document.querySelector(".modal.active, dialog[open]") && $("lightbox").style.display==="none") {
+      e.preventDefault(); trainingLeaf("settings"); input.focus(); input.select();
+    }
+  });
+}
+/* TRAINING_LEAF_END */
+
+
+/* TRAINING_BENTO_BEGIN */
+const TRAINING_MORE_FOLDERS=[
+  {id:"training",title:"Training & model",sections:["model","params","edit","slider","finetune","refmod","optimizer","memory"]},
+  {id:"data",title:"Data & captions",sections:["subjects","masks","captions"]},
+  {id:"files",title:"Files & metadata",sections:["checkpoint-state","other","output"]}
+];
+// Web layout only: checkpoint controls are file operations, not model precision settings.
+const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
+function trainingUiSections(sections) {
+  const compensation=sections.find(sec=>sec.tab==="training"&&sec.id==="other")?.rows.find(r=>r?.key==="KREA2_SELECTIVE_COMPENSATION");
+  const hasOptimizer=sections.some(sec=>sec.tab==="training"&&sec.id==="optimizer");
+  return sections.flatMap(sec=>{
+    if(sec.tab==="training" && sec.id==="optimizer")return [compensation?{...sec,title:"Advanced optimization",rows:[...sec.rows,{
+      ...compensation,hint:"Advanced override for built-in Muon (match_rms_adamw). New Selective configurations enable it automatically when supported. Restored runs retain their saved choice. Active updates receive a bounded square-root multiplier; full probes and decay are unchanged."
+    }]}:{...sec,title:"Advanced optimization"}];
+    if(sec.tab==="training" && sec.id==="other"){
+      if(compensation&&hasOptimizer)sec={...sec,rows:sec.rows.filter(r=>r?.key!=="KREA2_SELECTIVE_COMPENSATION")};
+      const cache=sec.rows.find(r=>r?.key==="ENABLE_CACHE");
+      const bucket=sec.rows.find(r=>r?.key==="BUCKET_NO_UPSCALE");
+      if(cache && bucket){
+        const rows=sec.rows.filter(r=>r?.key!=="ENABLE_CACHE");
+        rows.splice(rows.indexOf(bucket)+1,0,{...cache,group:"buckets",group_label:"Buckets"});
+        return [{...sec,rows}];
+      }
+    }
+    if(sec.tab!=="training" || sec.id!=="memory")return [sec];
+    const checkpointRows=sec.rows.filter(r=>r && TRAINING_CHECKPOINT_KEYS.has(r.key));
+    if(!checkpointRows.length)return [sec];
+    return [{...sec,rows:sec.rows.filter(r=>!r || !TRAINING_CHECKPOINT_KEYS.has(r.key))},
+      {id:"checkpoint-state",title:"Checkpoints & resume",tab:"training",rows:checkpointRows}];
+  });
+}
+function trainingMoreFolderFor(section) {
+  return TRAINING_MORE_FOLDERS.find(f=>f.sections.includes(section))?.id||"training";
+}
+function trainingMoreCardVisible(card) {
+  if(card.style.display==="none")return false;
+  // Core settings keep their original schema owner even when all its controls moved out.
+  return [...card.querySelectorAll(".form-row[data-key]")].some(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read");
+}
+const TRAINING_CORE_CARDS = [
+  {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
+  {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
+];
+function trainingCoreSlot(host,key,body) {
+  const row=[...host.querySelectorAll(".section-card[data-section] .form-row[data-key]")].find(n=>n.dataset.key===key);
+  if(!row)return false;
+  const owner=row.closest(".section-card[data-section]");
+  if(!owner||row.closest(".row-advanced,.form-fold"))return false;
+  const node=row.parentElement.classList.contains("timestep-map-row")?row.parentElement:row;
+  const slot=el("div",{class:"training-core-slot","data-training-origin":owner.id,"data-training-key":key});
+  slot.append(node);body.append(slot);
+  return true;
+}
+function trainingCoreSync(host=$("trainingForm")) {
+  if(!host)return;
+  for(const slot of host.querySelectorAll(".training-core-slot[data-training-origin]")){
+    const owner=$(slot.dataset.trainingOrigin),row=slot.querySelector(".form-row[data-key]");
+    slot.hidden=!!(owner?.style.display==="none"||!row||row.style.display==="none"||slot.firstElementChild?.hidden);
+  }
+  for(const card of host.querySelectorAll(".training-core-card")){
+    const slots=[...card.querySelectorAll(":scope > .card-content > .training-core-slot")];
+    const planner=card.querySelector(".optimizer-vram");
+    card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
+  }
+}
+// Frequency-based order for the remaining settings in the Training & model dialog.
+// The original schema, groups, input elements, visibility and saved values stay intact.
+function orderTrainingModelDialog(folder) {
+  const sections=["params","optimizer","memory","model","edit","slider","finetune","refmod"];
+  const rank=(order,key)=>{const i=order.indexOf(key);return i<0?order.length:i;};
+  const cards=[...folder.children].filter(n=>n.matches(".section-card[data-section]"));
+  cards.sort((a,b)=>rank(sections,a.dataset.section)-rank(sections,b.dataset.section));
+  for(const card of cards)folder.append(card);
+  const body=folder.querySelector("#sec-params > .card-content");
+  if(!body)return;
+  const priority=node=>{
+    // Keep complete groups, cadence widgets, and their subordinate controls together.
+    if(node.matches(".sec-video")||node.dataset.key==="_when_read")return 0;
+    if(node.dataset.key==="SAVE_EVERY_N_EPOCHS")return 10;
+    if(node.dataset.group==="size")return 20;
+    if(["KREA2_LOSS_WATCH","TRAINING_MAPS","FAMILY_TRAINING_ADAPTER"].includes(node.dataset.key))return 30;
+    if(node.dataset.group==="context")return 60;
+    if(node.dataset.group==="length")return 70; // only the seed remains after core extraction
+    if(node.dataset.group==="elementboost")return 80;
+    return 40; // retain relative order of all other family-specific settings
+  };
+  const children=[...body.children];
+  children.sort((a,b)=>priority(a)-priority(b));
+  for(const node of children)body.append(node);
+  // The group only contains Seed now; the epoch count is on the main page.
+  const length=body.querySelector('.form-group[data-group="length"]');
+  if(length&&length.querySelectorAll(".form-row[data-key]").length===1&&length.querySelector('[data-key="SEED"]')){
+    const title=length.querySelector(".form-group-head > span");
+    if(title)title.textContent="Reproducibility";
+  }
+}
+
+function buildTrainingBento(host,strip,links) {
+  const originals=[...host.children];
+  if(strip){
+    strip.querySelector(".training-identity-output")?.remove();
+    const output=el("div",{class:"training-identity-output section-card"},el("div",{class:"card-content"}));
+    if(trainingCoreSlot(host,"LORA_NAME",output.querySelector(".card-content"))){
+      const presetCard=strip.querySelector("#presets")?.closest(".section-card");
+      strip.insertBefore(output,presetCard || null);
+    }
+    host.prepend(strip);
+  }
+  let after=strip;
+  for(const def of TRAINING_CORE_CARDS){
+    const body=el("div",{class:"card-content"});
+    const card=el("div",{class:"section-card training-core-card",id:"sec-core-"+def.id,"data-training-core":def.id},
+      el("div",{class:"card-title",text:def.title}),body);
+    for(const key of def.keys)trainingCoreSlot(host,key,body);
+    if(def.id==="parameters"){
+      body.append(el("button",{type:"button",id:"trainingDataOpen",
+        class:"btn training-model-open training-data-open",hidden:true,
+        "aria-haspopup":"dialog","aria-controls":"trainingDataDialog","aria-expanded":"false",
+        title:"Open data and captions settings",onclick:openTrainingDataDialog},
+        el("span",{class:"training-model-open-icon","aria-hidden":"true",text:"◐"}),
+        el("span",{class:"training-model-open-copy"},
+          el("strong",{text:"Data & captions"}),
+          el("span",{class:"training-model-count"})),
+        el("span",{class:"training-model-open-arrow","aria-hidden":"true",text:"›"})));
+    }
+    if(def.id==="memory"){
+      // Always mount the real visualizer in the core card. Optimizer Args may
+      // be hidden, folded, grouped or absent for the selected model.
+      body.append(buildVramVisualizer());
+    }
+    if(def.id==="learning"){
+      body.prepend(el("button",{type:"button",id:"trainingModelOpen",
+        class:"btn training-model-open",hidden:true,
+        "aria-haspopup":"dialog","aria-controls":"trainingModelDialog","aria-expanded":"false",
+        title:"Open additional training and model settings",onclick:openTrainingModelDialog},
+        el("span",{class:"training-model-open-icon","aria-hidden":"true",text:"⚙"}),
+        el("span",{class:"training-model-open-copy"},
+          el("strong",{text:"Training & model settings"}),
+          el("span",{class:"training-model-count"})),
+        el("span",{class:"training-model-open-arrow","aria-hidden":"true",text:"›"})));
+    }
+    if(!body.children.length&&def.id!=="memory"&&def.id!=="learning")continue;
+    if(after)after.after(card);else host.prepend(card);
+    after=card;
+  }
+  for(const group of host.querySelectorAll(".section-card[data-section] .form-group")){
+    if(!group.querySelector(".form-row[data-key]"))group.remove();
+  }
+  const more=el("div",{class:"training-more-settings",id:"trainingMoreSettings"},
+    el("div",{class:"training-more-body"}));
+  const body=more.lastElementChild;
+  if(links){
+    links.classList.add("training-more-tabs");
+    links.setAttribute("aria-label","Additional settings categories");
+    body.append(links);
+  }
+  const panels=el("div",{class:"training-more-panels",hidden:true});
+  const folders=new Map(TRAINING_MORE_FOLDERS.map(f=>[f.id,el("div",{
+    class:"training-more-folder",id:"training-more-"+f.id,"data-folder":f.id,"data-title":f.title,
+    role:"region","aria-label":f.title,hidden:true})]));
+  const modelFolder=folders.get("training");
+  modelFolder.hidden=false;
+  const close=el("button",{type:"button",class:"btn btn-sm",id:"trainingModelClose",text:"Done"});
+  const dialog=el("dialog",{id:"trainingModelDialog",class:"training-model-dialog",
+    "aria-labelledby":"trainingModelDialogTitle"},
+    el("div",{class:"training-model-dialog-head"},
+      el("strong",{id:"trainingModelDialogTitle",text:"Training & model"}),close),
+    el("div",{class:"training-model-dialog-body"},modelFolder));
+  close.addEventListener("click",()=>dialog.close());
+  dialog.addEventListener("click",e=>{
+    if(e.target!==dialog)return;
+    const r=dialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();
+  });
+  dialog.addEventListener("close",()=>{
+    if(!dialog.isConnected)return;
+    const button=$("trainingModelOpen");
+    button?.setAttribute("aria-expanded","false");
+    if(button&&!button.hidden&&!button.disabled&&!$("trainingSettingsLeaf").inert&&
+        $("tab-training").classList.contains("active"))button.focus({preventScroll:true});
+  });
+  const dataFolder=folders.get("data");
+  dataFolder.hidden=false;
+  const dataClose=el("button",{type:"button",class:"btn btn-sm",id:"trainingDataClose",text:"Done"});
+  const dataDialog=el("dialog",{id:"trainingDataDialog",class:"training-model-dialog training-data-dialog",
+    "aria-labelledby":"trainingDataDialogTitle"},
+    el("div",{class:"training-model-dialog-head"},
+      el("strong",{id:"trainingDataDialogTitle",text:"Data & captions"}),dataClose),
+    el("div",{class:"training-model-dialog-body"},dataFolder));
+  dataClose.addEventListener("click",()=>dataDialog.close());
+  dataDialog.addEventListener("click",e=>{
+    if(e.target!==dataDialog)return;
+    const r=dataDialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dataDialog.close();
+  });
+  dataDialog.addEventListener("close",()=>{
+    if(!dataDialog.isConnected)return;
+    const button=$("trainingDataOpen");
+    button?.setAttribute("aria-expanded","false");
+    if(button&&!button.hidden&&!button.disabled&&!$("trainingSettingsLeaf").inert&&
+        $("tab-training").classList.contains("active"))button.focus({preventScroll:true});
+  });
+  for(const [id,folder] of folders)if(id!=="training"&&id!=="data")panels.append(folder);
+  for(const n of originals){
+    if(n.matches(".section-card[data-section]")){
+      const folder=folders.get(trainingMoreFolderFor(n.dataset.section));
+      folder.append(n);
+      // These are subsections of a folder, not a second layer of closed tabs.
+      const content=n.querySelector(":scope > .card-content");
+      if(content?.classList.contains("collapsed") && !S.secShut?.["training:"+n.dataset.section])
+        n.querySelector(":scope > .collapsible-header")?.click();
+    }else{
+      // Keep schema-owned non-card nodes, but the folder headers replace decorative extras dividers.
+      n.hidden=true;panels.append(n);
+    }
+  }
+  orderTrainingModelDialog(modelFolder);
+  body.append(panels);
+  host.append(more,dialog,dataDialog);
+  trainingCoreSync(host);
+}
+/* TRAINING_BENTO_END */
+
 function renderSections(tab, host) {
+  if(choicePicker&&host.contains(choicePicker.select))closeChoicePicker({immediate:true});
+  const identity=tab==="training"?$("trainingSettingsLeaf")?.querySelector(".training-model-preset"):null;
+  const links=tab==="training"?$("trainingSectionLinks"):null;
+  // Preserve existing model/preset DOM and listeners through form redraws.
+  if(identity&&host.contains(identity))host.before(identity);
+  if(links&&host.contains(links))host.before(links);
+  if(tab==="training"){ $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); S.outputDirectoryRow?.remove(); S.outputDirectoryRow=null; }
   host.innerHTML = "";
   if (!S.secShut) S.secShut = {};
-  for (const sec of S.fam.form.sections.filter((s) => s.tab === tab)) {
+  for (const sec of trainingUiSections(S.fam.form.sections).filter((s) => s.tab === tab)) {
     // open or closed as the form says, or as you left it this session (a family switch redraws the cards)
-    const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] : !!sec.collapsed;
+    const key = tab + ":" + sec.id, shut = key in S.secShut ? S.secShut[key] :
+      tab === "training" ? !["edit","slider","finetune"].includes(sec.id) : !!sec.collapsed;
     const body = el("div", {class: "card-content" + (shut ? " collapsed" : "")});
     const label = el("span");
     const head = el("div", {class: "card-title collapsible-header"}, label);
@@ -285,8 +1755,16 @@ function renderSections(tab, host) {
       card.classList.toggle("sec-open", !c);
     };
     head.onclick = () => { body.classList.toggle("collapsed"); S.secShut[key] = body.classList.contains("collapsed"); show(); };
+    if (tab === "training") {
+      head.setAttribute("role","button"); head.tabIndex = 0;
+      head.setAttribute("aria-expanded",String(!shut));
+      const toggle = head.onclick;
+      head.onclick = () => { toggle(); head.setAttribute("aria-expanded",String(!body.classList.contains("collapsed"))); };
+      head.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();head.click();}});
+    }
     if (sec.help) {         // the card's video, a link across the top of the card
-      body.append(el("a", {class: "sec-video", href: sec.help.href, target: "_blank", rel: "noopener"},
+      const compactVideo = tab === "training" && sec.id === "subjects";
+      body.append(el("a", {class: "sec-video" + (compactVideo ? " sec-video-compact" : ""), href: sec.help.href, target: "_blank", rel: "noopener", title:sec.help.text + " · " + (sec.help.sub || "Watch on YouTube")},
         el("span", {class: "sec-video-play", text: "▶"}),
         el("span", {class: "sec-video-text"}, el("b", {text: sec.help.text}),
           el("span", {class: "sec-video-sub", text: sec.help.sub || "Watch on YouTube"}))));
@@ -295,7 +1773,11 @@ function renderSections(tab, host) {
     const groups = {}, folds = {};
     for (const r of sec.rows) {
       if (r && r.place) continue;                     // a placed row is drawn elsewhere
-      const row = renderRow(r);
+      const row = renderRow(r, tab === "training" && COMPACT_TRAINING_SECTIONS.has(sec.id));
+      if (r && r.timestep_map) {
+        body.append(el("div", {class: "timestep-map-row"}, row, buildTimestepMap(r.timestep_map)));
+        continue;
+      }
       if (r && r.advanced_of && advancedInto(body, r.advanced_of, row)) continue;
       if (r && r.fold) {                 // a fold of its own at the card's end, closed unless its tick is on
         let f = folds[r.fold];
@@ -312,7 +1794,10 @@ function renderSections(tab, host) {
         f.inner.append(row);
         continue;
       }
-      if (!r || !r.group) { body.append(row); continue; }
+      if (!r || !r.group) {
+        body.append(row);
+        continue;
+      }
       let g = groups[r.group];
       if (!g) {
         const inner = el("div", {class: "form-group-rows"}), help = el("div", {class: "form-group-help"});
@@ -324,7 +1809,7 @@ function renderSections(tab, host) {
         body.append(box);
       }
       g.inner.append(row);
-      if (r.hint) g.help.append(el("div", {}, el("b", {text: r.label.replace(/:$/, "") + ": "}), r.hint));
+      if (r.hint && !row._compactHelp) g.help.append(el("div", {}, el("b", {text: r.label.replace(/:$/, "") + ": "}), r.hint));
     }
     for (const g of Object.values(groups)) if (!g.help.children.length) g.q.remove();
     // Check a trigger word: after the card's rows, above any fold of its own (the Regularisation dataset)
@@ -337,8 +1822,228 @@ function renderSections(tab, host) {
     if (sec.extras) host.append(el("div", {class: "extras-divider", "data-extras": "1"}, el("span", {text: "✦ Extras ✦"})));
     if (sec.extras) card.classList.add("sec-extra");
     else if (host.querySelector(".extras-divider")) card.classList.add("sec-extra");
+    if (tab === "training") card.dataset.sectionTitle = sec.title;
     host.append(card);
   }
+  if (tab === "training") {
+    buildTrainingBento(host,identity,links);
+    // Preserve the original field and its handlers; only its UI home changes.
+    S.outputDirectoryRow=host.querySelector('.form-row[data-key="LORA_OUTPUT_DIR"]');
+    if(S.outputDirectoryRow){
+      S.outputDirectoryRow.remove();
+      $("prefsModelOutput")?.append(S.outputDirectoryRow);
+    }
+    if ($("trainingSectionLinks")) {
+      $("trainingSectionLinks").dataset.signature = "";
+      trainingSettingsLinks(); trainingSearch();
+      trainingMotionScan();
+    }
+  }
+  pendingForms.delete(tab);
+}
+
+// ---- Timestep Map: probability of a training draw, not loss/quality or an inference schedule ----
+// TIMESTEP_MAP_MATH_BEGIN
+const timestepMapKeys = ["TIMESTEP_SPREAD", "MIN_TIMESTEP", "MAX_TIMESTEP", "DATASET_MEGAPIXELS",
+  "STAGE_MP", "FAMILY_KIND"];
+function timestepMapDistribution(spec, values) {
+  const bins = 20;
+  let preset = String(values.TIMESTEP_SPREAD || "default").trim().toLowerCase().split(/\s+/)[0];
+  if (preset === "model") preset = "default";
+  if (!Object.prototype.hasOwnProperty.call(spec.shift, preset) ||
+      (spec.kind === "ddpm" && preset === "balanced")) return {error: "Choose a supported timestep focus."};
+  const full = !spec.window || ["finetune", spec.finetune_label].filter(Boolean).includes(values.FAMILY_KIND);
+  const number = (v, fallback) => v == null || String(v).trim() === "" ? fallback : Number(v);
+  const lo = full ? 0 : number(values.MIN_TIMESTEP, 0);
+  const hi = full ? 1000 : number(values.MAX_TIMESTEP, 1000);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo < 0 || hi > 1000 || lo >= hi)
+    return {error: "Enter a timestep range with 0 ≤ Min < Max ≤ 1000."};
+  let mu = Math.log(spec.native_shift || 1), size = null;
+  if (spec.dynamic) {
+    const mp = number(values.DATASET_MEGAPIXELS, .25);
+    if (!Number.isFinite(mp) || mp <= 0) return {error: "Enter a valid target megapixel size."};
+    const step = spec.bucket_step;
+    size = Math.max(step, Math.floor(Math.sqrt(mp * 1e6) / step) * step);
+    const d = spec.dynamic, tokens = (size / d.pixels_per_token_side) ** 2;
+    mu = d.base_mu + (d.max_mu - d.base_mu) * (tokens - d.base_tokens) / (d.max_tokens - d.base_tokens);
+    if (!Number.isFinite(mu)) return {error: "Target size is outside the preview range."};
+  }
+  // Standard normal CDF (Abramowitz-Stegun 7.1.26, absolute error < 8e-8).
+  const normal = z => {
+    if (z <= -9) return 0;
+    if (z >= 9) return 1;
+    const x = Math.abs(z) / Math.SQRT2, t = 1 / (1 + .3275911 * x);
+    const erf = 1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+      - .284496736) * t + .254829592) * t) * Math.exp(-x * x);
+    return .5 * (1 + (z < 0 ? -erf : erf));
+  };
+  const roundEven = n => { const f = Math.floor(n); return n - f === .5 ? f + f % 2 : Math.round(n); };
+  const histogram = mode => {
+    const result = Array(bins).fill(0), shift = spec.shift[mode];
+    const cdf = u => {
+      if (u <= 0) return 0;
+      if (u >= 1) return 1;
+      if (spec.kind === "ddpm") return u / (shift + (1 - shift) * u);
+      return normal((Math.log(u / (1 - u)) - mu - Math.log(shift)) / spec.width[mode]);
+    };
+    if (spec.kind === "ddpm") {
+      // SDXL draws an integer in the inclusive window on its 0..999 grid.
+      const first = roundEven(lo / 1000 * 999), end = Math.min(1000, Math.max(first + 1, roundEven(hi / 1000 * 999) + 1));
+      for (let j = first; j < end; j++) {
+        const n = end - first, bin = Math.min(bins - 1, Math.floor(j / 999 * bins));
+        result[bin] += Math.max(0, cdf((j - first + 1) / n) - cdf((j - first) / n));
+      }
+    } else {
+      for (let i = 0; i < bins; i++) {
+        const a = (1000 * i / bins - lo) / (hi - lo);
+        const b = (1000 * (i + 1) / bins - lo) / (hi - lo);
+        result[i] = Math.max(0, cdf(b) - cdf(a));
+      }
+    }
+    return result;
+  };
+  const selected = histogram(preset), baseline = histogram("default");
+  const shares = [selected.slice(0, 7), selected.slice(7, 13), selected.slice(13)]
+    .map(a => a.reduce((sum, v) => sum + v, 0));
+  return {selected, baseline, shares, lo, hi, size, preset};
+}
+// TIMESTEP_MAP_MATH_END
+
+function buildTimestepMap(spec) {
+  const root = el("section", {class: "timestep-map", "aria-label": "Training Step Distribution Graph"});
+  const title = el("div", {class: "timestep-map-title"}, el("b", {text: "Training Step Distribution Graph"}));
+  const status = el("div", {class: "timestep-map-status", text: "Move across the chart to explore the noise levels."});
+  const ns = "http://www.w3.org/2000/svg";
+  const svgNode = (tag, attrs = {}, text = "") => {
+    const n = document.createElementNS(ns, tag);
+    Object.entries(attrs).forEach(([k, v]) => n.setAttribute(k, v));
+    if (text) n.textContent = text;
+    return n;
+  };
+  const svg = svgNode("svg", {viewBox: "0 0 420 229", class: "timestep-map-plot", tabindex: "0",
+    role: "group", "aria-label": "Timestep probability chart. Use left and right arrows to explore bins; Enter pins, Escape clears."});
+  const x = 29, y = 35, w = 381, h = 175, n = 20, bw = w / n;
+  const stageIndex = i => i < 7 ? 0 : i < 13 ? 1 : 2;
+  const stages = [
+    {name:"Detail (Clean)", range:"0–350", start:0, end:350},
+    {name:"Structure (Mid)", range:"350–650", start:350, end:650},
+    {name:"Composition (Noisy)", range:"650–1000", start:650, end:1000}
+  ];
+  stages.forEach((stage,i) => {
+    const left=x+w*stage.start/1000, width=w*(stage.end-stage.start)/1000, center=left+width/2;
+    const group=svgNode("g", {"data-tm-stage":i, "aria-hidden":"true"});
+    group.append(svgNode("rect", {x:left,y:3,width,height:y+h-3,class:"tm-stage-band"}),
+      svgNode("text", {x:center,y:14,"text-anchor":"middle",class:"tm-stage-name"},stage.name),
+      svgNode("text", {x:center,y:25,"text-anchor":"middle",class:"tm-stage-range"},stage.range));
+    svg.append(group);
+  });
+  const window = svgNode("rect", {x, y, width: w, height: h, class: "tm-window"});
+  svg.append(window);
+  for (const frac of [0, .5, 1]) svg.append(svgNode("line", {x1: x, x2: x+w, y1: y+h*(1-frac), y2: y+h*(1-frac), class: "tm-grid"}));
+  const ticks = [0, .5, 1].map(f => svgNode("text", {x: x-5, y: y+h*(1-f)+3, "text-anchor":"end", class:"tm-tick"}));
+  svg.append(...ticks);
+  const bars = Array.from({length:n}, (_,i) => svgNode("rect", {x: x+i*bw+1, y:y+h, width:bw-2, height:0, rx:2, class:"tm-bar","data-tm-stage":stageIndex(i)}));
+  svg.append(...bars);
+  for (const [i,t] of [[0,350],[1,650]]) {
+    const at=x+w*t/1000;
+    svg.append(svgNode("line", {x1:at,x2:at,y1:3,y2:y+h,class:"tm-stage-divider","data-tm-stage":i,"aria-hidden":"true"}));
+  }
+  const baseline = svgNode("path", {class:"tm-baseline", fill:"none"});
+  const marker = svgNode("rect", {x, y, width:bw, height:h, class:"tm-marker", visibility:"hidden"});
+  svg.append(baseline, marker);
+  for (const t of [0,250,500,750,1000]) svg.append(svgNode("text", {x:x+w*t/1000, y:y+h+13,
+    "text-anchor": t === 0 ? "start" : t === 1000 ? "end" : "middle", class:"tm-tick"}, String(t)));
+  const legend = el("div", {class:"timestep-map-legend"},
+    el("span", {class:"tm-selected-key", text:"Selected focus"}),
+    el("span", {class:"tm-default-key", text:"Model default · same range"}));
+  const zoneData = [
+    ["Detail", "Clean · 0–350", "Lower noise tends to emphasize texture, edges, linework and faces."],
+    ["Structure", "Mid · 350–650", "Intermediate noise tends to emphasize forms, materials and relationships."],
+    ["Composition", "Noisy · 650–1000", "Higher noise tends to emphasize pose, framing and overall layout."]
+  ];
+  const shares = [], zones = el("div", {class:"timestep-map-zones"});
+  zoneData.forEach(([name, range, explanation], i) => {
+    const share = el("b", {text:"—"}); shares.push(share);
+    const button = el("button", {type:"button", class:"tm-zone", "data-tm-stage":i, title:explanation,
+      "aria-pressed":"false", onclick: () => { pinned = false; inspect([3,9,16][i], true); pinned = true; }},
+      el("span", {text:name}), el("span", {class:"tm-zone-metrics"}, share, el("small", {text:range})));
+    zones.append(button);
+  });
+  root.append(title, svg, legend, zones, status);
+  let data = null, active = -1, pinned = false, last = "";
+  const inspect = (i, announce = false) => {
+    if (!data || data.error) return;
+    active = Math.max(0, Math.min(n-1, i));
+    const zone = stageIndex(active);
+    marker.setAttribute("x", x + active*bw);
+    marker.setAttribute("data-tm-stage",zone);
+    marker.setAttribute("visibility", "visible");
+    [...zones.children].forEach((b, j) => b.setAttribute("aria-pressed", String(j === zone)));
+    if (announce) status.setAttribute("aria-live","polite"); else status.removeAttribute("aria-live");
+    status.textContent = `${active*50}–${(active+1)*50}: ${(data.selected[active]*100).toFixed(1)}% of draws`
+      + (data.preset !== "default" ? ` (default ${(data.baseline[active]*100).toFixed(1)}%)` : "")
+      + ". " + zoneData[zone][2];
+  };
+  const clear = () => {
+    active = -1; pinned = false; marker.setAttribute("visibility","hidden");
+    [...zones.children].forEach(b => b.setAttribute("aria-pressed","false"));
+    if (data && !data.error) status.textContent = "Explore the chart or select a zone to learn what it tends to affect.";
+  };
+  const binAt = e => {
+    const matrix=svg.getScreenCTM?.();
+    if(matrix&&typeof svg.createSVGPoint==="function"){
+      const point=svg.createSVGPoint();point.x=e.clientX;point.y=e.clientY;
+      return Math.floor((point.matrixTransform(matrix.inverse()).x-x)/bw);
+    }
+    const r = svg.getBoundingClientRect();
+    return Math.floor(((e.clientX-r.left)/Math.max(1,r.width)*420-x)/bw);
+  };
+  svg.addEventListener("pointermove", e => { if (!pinned) inspect(binAt(e)); });
+  svg.addEventListener("pointerleave", () => { if (!pinned) clear(); });
+  svg.addEventListener("click", e => { if (pinned) clear(); else { inspect(binAt(e), true); pinned = true; } });
+  svg.addEventListener("keydown", e => {
+    if (e.key === "Escape") { clear(); return; }
+    if (!["ArrowLeft","ArrowRight","Home","End","Enter"," "].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === "Enter" || e.key === " ") { if (pinned) clear(); else { inspect(active < 0 ? 9 : active, true); pinned=true; } return; }
+    inspect(e.key === "Home" ? 0 : e.key === "End" ? n-1 : active < 0 ? 9 : active+(e.key === "ArrowLeft" ? -1 : 1), true);
+  });
+  root._update = values => {
+    const signature = JSON.stringify(timestepMapKeys.map(k => values[k]));
+    if (signature === last) return;
+    last = signature; data = timestepMapDistribution(spec, values);
+    if (data.error) {
+      bars.forEach(b => { b.setAttribute("height",0); b.setAttribute("y",y+h); });
+      baseline.setAttribute("d",""); window.setAttribute("width",0); clear();
+      ticks.forEach(t => t.textContent = ""); shares.forEach(s => s.textContent="—");
+      status.textContent = data.error; title.removeAttribute("title"); return;
+    }
+    const peak = Math.max(...data.selected,...data.baseline);
+    const top = Math.max(.05, Math.ceil(peak*20)/20);
+    ticks.forEach((t,i) => t.textContent = (top*i*50).toFixed(top<.1?1:0)+"%");
+    window.setAttribute("x",x+w*data.lo/1000); window.setAttribute("width",w*(data.hi-data.lo)/1000);
+    bars.forEach((b,i) => {
+      const height = h*data.selected[i]/top;
+      b.setAttribute("y", y+h-height); b.setAttribute("height",height);
+    });
+    baseline.setAttribute("d", data.preset === "default" ? "" : data.baseline.map((v,i) =>
+      (i===0?"M":"L")+(x+(i+.5)*bw)+" "+(y+h-h*v/top)).join(" "));
+    legend.lastChild.hidden = data.preset === "default";
+    shares.forEach((s,i) => s.textContent = (data.shares[i]*100).toFixed(1)+"%");
+    title.title = (data.size ? `Estimated for a ${data.size} × ${data.size} target bucket; actual bucket sizes may differ. ` :
+      spec.kind === "ddpm" ? "Discrete SDXL training timesteps, shown on the 0–1000 UI scale. " : "Model's training sampler. ")
+      + (data.size && values.STAGE_MP && values.STAGE_MP !== "Off" ? "Smaller training stages have their own shift. " : "")
+      + "Probabilities, not a measure of learning quality.";
+    if (active >= 0) inspect(active); else clear();
+  };
+  root._update(S.values);
+  return root;
+}
+function updateTimestepMap() {
+  document.querySelectorAll(".timestep-map").forEach(map => {
+    if (map._update) map._update(S.values);
+    if (typeof trainingMotionWatch === "function") trainingMotionWatch(map,"timestep");
+  });
 }
 
 // Rows the form places outside their card (place): Include sub-folders sits under the Start tab's training folder
@@ -376,15 +2081,89 @@ function advancedInto(body, ownerKey, row) {
   return true;
 }
 
-function renderRow(r) {
+// Compact help across the primary parameter, learning and distribution cards.
+const COMPACT_LEARNING_HELP_KEYS = new Set(TRAINING_CORE_CARDS.filter(card => card.id !== "memory").flatMap(card => card.keys));
+const COMPACT_TRAINING_SECTIONS = new Set(["masks","captions","subjects","memory","optimizer","checkpoint-state"]);
+const COMPACT_SETTING_FALLBACKS = {
+  FAMILY_KIND:"Choose the kind of training to run.",
+  NETWORK_DIM:"Rank controls the capacity of the trainable low-rank adapter. Higher ranks use more parameters and memory.",
+  NETWORK_ALPHA:"Scales the LoRA contribution relative to its rank.",
+  MAX_TRAIN_EPOCHS:"Maximum number of complete passes through the training dataset.",
+  LEARNING_RATE:"Starting learning rate for the optimizer. With Adaptive LR enabled, the rate can adjust during training."
+};
+// Do not show a previously fetched PoLoRA-specific note for a different optimizer.
+function optimizerScopedNote(key, note, optimizer) {
+  if (key === "ADAPTIVE_LR" && note.startsWith("PoLoRA / Polaris-ME adapts its real learning rate") &&
+      !["polora","polaris_me"].includes(String(optimizer || "").trim().toLowerCase())) return "";
+  return note;
+}
+function compactSettingReferenceNote(key, note) {
+  // Only known informational notes move into help; unknown optimizer messages stay visible.
+  if (key === "FAMILY_KIND" || key === "TIMESTEP_SPREAD") return true;
+  if (key === "FAMILY_PEOPLE_MODE") return note === "Fizgig LoRA Isolation is greyed out because it needs two or more subjects. Pick 2 subjects above to use it.";
+  if (key === "ADAPTIVE_LR") return [
+    "Vesper-ME supports epoch-level Adaptive LR; keep the original mode and loss signal on resume.",
+    "PoLoRA / Polaris-ME adapts its real learning rate from the starting rate; magnitude_scale stays as set.",
+    "LoRA-TSD adapts its real learning rate; magnitude_scale stays as set, and each step's change stays capped by max_delta_norm times magnitude_scale."
+  ].includes(note);
+  if (key === "LEARNING_RATE") return note === "Vesper-ME: 0.005 suggested, editable before Start; unchanged on resume.";
+  if (key !== "OPTIMIZER_TYPE") return false;
+  return [
+    "PureSOAP: tested LR 0.00025, EMA 0.98. FP32 matrix factors; no full-model fine-tuning.",
+    "muon orthogonalizes 2D LoRA updates via Newton-Schulz; adjust_lr_fn=match_rms_adamw matches AdamW step sizes so standard learning rates (1e-4 to 2e-4) and schedulers apply.",
+    "Vesper-ME uses compact Round 13 on ordinary LoRA factors. EMA 0.98 recommended, not required. Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. Starting LR is not calibrated for every family.",
+    "Vesper-ME uses compact Round 13 on ordinary LoRA factors, with EMA 0.98. Supports Standard and, on Krea 2, Global/Selective Replay. Pause at an epoch boundary. Starting LR is not calibrated for every family."
+  ].includes(note);
+}
+function compactLearningHelpText(r, value, reference = "") {
+  const choice = r.choice_notes?.[String(value ?? r.default)] || r.hint || "";
+  const labelDetail = r.key === "ADAPTIVE_LR" ? r.label.match(/\((.*)\)/)?.[1] : "";
+  return [...new Set([labelDetail ? labelDetail.charAt(0).toUpperCase() + labelDetail.slice(1) + "." : "", choice, r.choice_tips?.[String(value ?? r.default)], r.tip, r.explain, reference, !choice && !r.tip && !reference ? COMPACT_SETTING_FALLBACKS[r.key] : ""].filter(Boolean))].join("\n\n");
+}
+function compactLearningHelp(r) {
+  const label = r.key === "ADAPTIVE_LR" ? "Adaptive LR" : r.label;
+  const copy = el("div", {class:"compact-setting-help-copy"});
+  const box = el("div", {class:"row-explain compact-setting-help-box", id:"help_" + r.key, hidden:true}, copy);
+  if (r.link) box.append(el("a", {class:"inline-link compact-help-link", href:r.link.href, target:"_blank", rel:"noopener", text:r.link.text + " →"}));
+  const btn = el("button", {type:"button", class:"explain-btn compact-setting-help", "aria-label":"Help: " + label,
+    "aria-controls":box.id, "aria-expanded":"false"}, el("i", {"aria-hidden":"true"}));
+  const refresh = () => {
+    const note = S.state?.notes?.[r.key] || "";
+    const reference = compactSettingReferenceNote(r.key, note) ? note : "";
+    const disabledReason = S.state?.tips?.[r.key] || "";
+    const description = [...new Set([compactLearningHelpText(r, S.values[r.key], reference), disabledReason].filter(Boolean))].join("\n\n");
+    btn.title = description;
+    if (copy.textContent !== description) copy.textContent = description;
+  };
+  btn.addEventListener("pointerenter", refresh);
+  btn.addEventListener("focus", refresh);
+  btn.addEventListener("click", () => {
+    refresh(); box.hidden = !box.hidden;
+    btn.setAttribute("aria-expanded", String(!box.hidden));
+  });
+  refresh();
+  return {label, btn, box, refresh};
+}
+
+// The old fixed-only flag is retained for historical runs/presets, but there is just one visible switch.
+function validationImagesChecked(values) {
+  const on = v => !["false", "0", "off", "none", ""].includes(String(v ?? "").trim().toLowerCase());
+  return on(values.VALIDATION_HOLDOUT ?? true) || on(values.VALIDATION_LOSS);
+}
+
+function renderRow(r, compactSection = false) {
   // its kind sets its layout (style.css): boxes in the grid, switches as tiles, a choice of pills, files and notes
   // across the card - from the schema's row kind, so every model's form lays out the same way
   const kind = {check: "check", radio: "radio", note: "note", text: "wide", path: "wide", folder: "wide", shown: "wide",
     cadence: "cadence", split: "cadence", valpick: "wide", heading: "heading", valevery: "cadence"}[r.kind] || "field";
   const wrap = el("div", {class: "form-row kind-" + kind + (r.featured ? " row-featured" : "") +
     (r.boxed ? " row-boxed" : "") + (r.full ? " row-full" : ""), "data-key": r.key});
+  const compactHelp = (COMPACT_LEARNING_HELP_KEYS.has(r.key) || (compactSection && (r.hint || r.tip || r.explain || r.link || r.key === "FAMILY_PEOPLE_MODE"))) && !["note","heading","folders","blocks","cadence","split","valpick","valevery"].includes(r.kind) && !r.lines ? compactLearningHelp(r) : null;
+  if (compactHelp) wrap._compactHelp = compactHelp;
   if (r.kind === "shown") {                       // a value from elsewhere (the Start tab's folder), read-only here
-    const shownRow = el("div", {class: "field-row"}, el("span", {class: "field-label", text: r.label + ":"}),
+    const lab = el("span", {class: "field-label" + (compactHelp ? " compact-setting-label" : ""), text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+    const shownRow = el("div", {class: "field-row"}, lab,
       el("input", {type: "text", class: "w-path", id: "note_" + r.key, readonly: true, tabindex: -1}));
     if (r.sets_training_folder) {                 // the training folder itself (an edit's Edited folder, #217): choosing
       shownRow.append(el("button", {class: "btn", text: "Choose…",          // it here sets the Start tab's
@@ -393,7 +2172,8 @@ function renderRow(r) {
           $("imageFolder").value = p; $("imageFolder").dispatchEvent(new Event("change")); })}));
     }
     wrap.append(shownRow);
-    if (r.hint) wrap.append(el("div", {class: "field-hint", text: r.hint}));
+    if (compactHelp) wrap.append(compactHelp.box);
+    else if (r.hint) wrap.append(el("div", {class: "field-hint", text: r.hint}));
     return wrap;
   }
   if (r.kind === "heading") {                     // a small sub-heading grouping the rows after it
@@ -402,7 +2182,9 @@ function renderRow(r) {
     return wrap;
   }
   if (r.kind === "note") {                        // its own text, and any the form's state writes (RefMod's tokens)
-    if (r.label) wrap.append(el("div", {class: r.hint_labels ? "field-label" : "field-hint", text: r.label}));
+    if (compactSection && r.key === "_subjects_intro") {
+      wrap.append(el("details", {class:"compact-subject-intro"}, el("summary", {text:"About subject isolation"}), el("p", {text:r.label})));
+    } else if (r.label) wrap.append(el("div", {class: r.hint_labels ? "field-label" : "field-hint", text: r.label}));
     wrap.append(el("div", {class: "field-hint row-note" + (r.hint_labels ? " hint-lines note-lines" : ""),
       id: "note_" + r.key}));
     return wrap;
@@ -422,24 +2204,50 @@ function renderRow(r) {
   if (r.kind === "split") return splitRow(r, wrap);
   if (r.kind === "valpick") return valPickRow(r, wrap);
   if (r.kind === "valevery") return valEveryRow(r, wrap);
-  const explain = r.explain ? explainParts(r.explain) : null;
+  const explain = !compactHelp && r.explain ? explainParts(r.explain) : null;
   if (r.kind === "check") {
     input = el("input", {type: "checkbox", id: "f_" + r.key, onchange: (e) => set(e.target.checked)});
-    input.checked = !!v;
-    const lab = el("label", {class: "checkbox-label"}, input, " " + r.label);
-    if (r.tip) {                  // its explanation on hover (the ⓘ shows there is one), not a line under it
+    input.checked = r.key === "VALIDATION_HOLDOUT" ? validationImagesChecked(S.values) : !!v;
+    const lab = el("label", {class: "checkbox-label"}, input, " " + (compactHelp?.label || r.label));
+    if (r.tip && !compactHelp) {                  // its explanation on hover (the ⓘ shows there is one), not a line under it
       lab.title = r.tip;
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
-    wrap.append(explain ? el("div", {class: "explain-line"}, lab, explain.btn) : lab);
+    const helpButton = compactHelp?.btn || explain?.btn;
+    wrap.append(helpButton ? el("div", {class: "explain-line"}, lab, helpButton) : lab);
+  } else if (r.kind === "radio" && r.key === "FAMILY_KIND") {
+    // A compact sideways page stack, backed by the original schema radios.
+    // Native checked/disabled state keeps presets, queue, resume and keyboard navigation in sync.
+    const box = el("div",{class:"training-mode-pages",role:"radiogroup","aria-label":r.label});
+    const modes = [
+      [/^standard/i,"Standard LoRA","Subject, style or concept"],
+      [/^edit/i,"Edit","Original + edited photo pairs"],
+      [/^slider/i,"Slider","A dial between two looks"],
+      [/^fine.?tune/i,"Fine-tune","Train the whole model"]
+    ];
+    for(const c of r.choices){
+      const mode=modes.find(m=>m[0].test(c));
+      const name=mode?.[1] || c, description=mode?.[2] || "";
+      const rb=el("input",{type:"radio",name:"f_"+r.key,value:c,"aria-label":c,onchange:()=>{set(c);compactHelp?.refresh();}});
+      rb.checked=String(v)===c;
+      const lab=el("label",{class:"training-mode-page",title:c,"data-choice-help":c},
+        rb,el("span",{class:"training-mode-edge","aria-hidden":"true",text:name}),
+        el("span",{class:"training-mode-face","aria-hidden":"true"},
+          el("strong",{text:name}),el("span",{class:"training-mode-description",text:description})));
+      box.append(lab);
+    }
+    wrap.append(box);
+    input=box;
   } else if (r.kind === "radio") {
     const box = el("div", {class: "radio-row"});
     for (const c of r.choices) {
-      const rb = el("input", {type: "radio", name: "f_" + r.key, value: c, onchange: () => set(c)});
+      const rb = el("input", {type: "radio", name: "f_" + r.key, value: c, onchange: () => { set(c); compactHelp?.refresh(); }});
       rb.checked = String(v) === c;
       box.append(el("label", {class: "checkbox-label"}, rb, " " + c));
     }
-    wrap.append(el("span", {class: "field-label", text: r.label + ":"}), box);
+    const lab = el("span", {class: "field-label" + (compactHelp ? " compact-setting-label" : ""), text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+    wrap.append(lab, box);
     input = box;
   } else {
     if (r.kind === "choice") {
@@ -447,22 +2255,25 @@ function renderRow(r) {
         set(e.target.value);
         // a per-choice description replaces the hint while that choice is picked
         if (r.choice_notes) { const h = wrap.querySelector(".row-hint, .choice-note"); if (h) h.textContent = r.choice_notes[e.target.value] || r.hint || ""; }
+        compactHelp?.refresh();
       }});
       // a choice since renamed (FamilyOption.choice_renamed): the saved value reads as its new label
       const cv = r.renamed && v != null && r.renamed[v] ? r.renamed[v] : v;
       // a saved value in another case is the same choice ("auto" saved before the box read "Auto")
       // an older name of a choice ("Default", saved before Timestep focus read "Model default") is that choice
-      const same = cv != null && (choiceAlias(r, cv) || r.choices.find((c) => c.toLowerCase() === String(cv).toLowerCase()));
+      const same = canonicalChoice(r, v);
       const val = same || cv;
       if (same && same !== v) S.values[r.key] = same;
-      const opts = r.choices.includes(String(val)) || !val ? r.choices : [String(val), ...r.choices];
+      const opts = r.choices.includes(String(val)) || !val ? [...r.choices] : [String(val), ...r.choices];
+      if (r.key === "OPTIMIZER_TYPE" && opts.includes("lora_tsd") && !opts.includes("vesper_me"))
+        opts.splice(opts.indexOf("lora_tsd")+1, 0, "vesper_me");
       for (const c of opts) {
-        const o = el("option", {value: c, text: choiceText(r, c)});
-        const tip = choiceTip(r, c);
+        const o = el("option", {value: c, text: c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
+        const tip = c === "vesper_me" ? "Compact Round 13, ordinary LoRA. Independent of training method; Krea 2 supports optional Selective. Suggested editable LR .005 (not calibrated on all families), EMA .98. Choose before resuming." : choiceTip(r, c);
         if (tip) o.title = tip;
         input.append(o);
       }
-      input.value = String(val ?? "");
+      input.value = r.key === "OPTIMIZER_TYPE" && isVesper(S.values) && opts.includes("vesper_me") ? "vesper_me" : String(val ?? "");
     } else if (r.kind === "text") {
       input = el("textarea", {id: "f_" + r.key, rows: 4, spellcheck: "false", oninput: (e) => { set(e.target.value); if (input._pairs) pairRows(input._pairs, e.target.value); }});
       input.value = v ?? "";
@@ -484,8 +2295,13 @@ function renderRow(r) {
       input = el("input", {type: "text", id: "f_" + r.key, oninput: (e) => set(e.target.value)});
       input.value = v ?? "";
     }
-    const lab = el("span", {class: "field-label", text: r.label + ":"});
-    if (r.tip) {                  // its explanation on hover (the ⓘ shows there is one), as with a tick
+    const lab = el("span", {class: "field-label", text: compactHelp ? "" : r.label + ":"});
+    if (compactHelp) {
+      lab.classList.add("compact-setting-label");
+      lab.append(el("span", {class:"compact-setting-label-text", text:compactHelp.label + ":"}), compactHelp.btn);
+      input.setAttribute("aria-label", compactHelp.label);
+    }
+    if (r.tip && !compactHelp) {                  // its explanation on hover (the ⓘ shows there is one), as with a tick
       lab.title = r.tip;
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
@@ -530,7 +2346,7 @@ function renderRow(r) {
   wrap.append(el("div", {class: "field-hint row-note", id: "note_" + r.key}));
   const link = r.link ? el("a", {class: "inline-link", target: "_blank", rel: "noopener", href: r.link.href,
     text: r.link.text + " →"}) : null;      // a row's guide on GitHub, under its hint
-  if (r.hint && r.hint_labels) {                  // one spaced line per choice, "Name: what it does" with the name bold
+  if (!compactHelp && r.hint && r.hint_labels) {                  // one spaced line per choice, "Name: what it does" with the name bold
     const h = el("div", {class: "field-hint hint-lines"});
     for (const line of r.hint.split("\n")) {
       const at = line.indexOf(": ");
@@ -538,7 +2354,7 @@ function renderRow(r) {
                       : el("div", {text: line}));
     }
     wrap.append(h);
-  } else if (r.hint) {                            // a hint of several lines keeps its line breaks
+  } else if (!compactHelp && r.hint) {             // a hint of several lines keeps its line breaks
     // a row with a hover tip already has the longer explanation there, so the short line under it
     // is shown in full (no two-line clamp, no click to expand)
     const clamp = !r.tip;
@@ -549,9 +2365,10 @@ function renderRow(r) {
     wrap.append(h);
   }
   if (r.bold) wrap.append(el("div", {class: "field-hint"}, el("b", {text: r.bold})));   // a line the row stresses
-  if (link) wrap.append(el("div", {class: "field-hint"}, link));
+  if (link && !compactHelp) wrap.append(el("div", {class: "field-hint"}, link));
   if (r.warn) wrap.append(el("div", {class: "field-hint tc-warn"}, r.warn, r.warn_link ? el("a", {class: "inline-link",
     target: "_blank", rel: "noopener", href: r.warn_link, text: " Best values: the Reddit discussion →"}) : ""));
+  if (compactHelp) wrap.append(compactHelp.box);
   if (explain) wrap.append(explain.box);
   return wrap;
 }
@@ -938,6 +2755,7 @@ function blockPicker(r, wrap) {
 }
 
 const PRODIGY_DEFAULT_ARGS = "decouple=True weight_decay=0.01 d_coef=1.0 use_bias_correction=True safeguard_warmup=True";
+const PRODIGY_PLUS_DEFAULT_ARGS = "d0=1e-5 weight_decay=0.01 use_orthograd=True eps=None";
 const PRODIGY_ONLY_KEYS = new Set(["decouple", "d_coef", "use_bias_correction", "safeguard_warmup",
   "d0", "beta3", "growth_rate", "slice_p", "fsdp_in_use"]);
 const MUON_DEFAULT_ARGS = "adjust_lr_fn=match_rms_adamw weight_decay=0.01 momentum=0.95 nesterov=True ns_steps=5";
@@ -964,10 +2782,8 @@ function stripMuonArgs(raw) { return _stripOptKeys(raw, MUON_DEFAULT_ARGS, MUON_
 const POLORA_ONLY_KEYS = new Set(["magnitude_scale", "curvature_beta", "beta1", "delta", "higham_iters", "compile",
   "decay_start", "decay_type", "log_norms_every"]);
 const POLORA_DEFAULT_ARGS = {magnitude_scale: "3", compile: "True"};
-const POLORA_ADAPTIVE = {ADAPTIVE_LR_MIN: "1e-2", ADAPTIVE_LR_MAX: "4e-2"};   // Adaptive LR's real range for PoLoRA
-const ADAPTIVE_USUAL = {ADAPTIVE_LR_MIN: "1e-5", ADAPTIVE_LR_MAX: "4e-4"};   // the form's defaults (form.py)
 // to: the optimizer it switches to - LoRA-TSD reads PoLoRA's magnitude_scale too (optimizers.py SHARED_POLORA_KEYS)
-const SHARED_POLORA_KEYS = {lora_tsd: ["magnitude_scale"]};
+const SHARED_POLORA_KEYS = {lora_tsd: ["magnitude_scale"], polaris_me: [...POLORA_ONLY_KEYS]};
 function stripPoloraArgs(raw, to) {
   const keep = SHARED_POLORA_KEYS[to] || [];
   return _stripOptKeys(raw, "", new Set([...POLORA_ONLY_KEYS].filter((k) => !keep.includes(k))));
@@ -983,16 +2799,69 @@ function setOptArg(raw, key, val) {      // key=val in place of the word already
 }
 // SOAP's and LoRA-TSD's own args (optimizers.py SOAP_ONLY_KEYS / LORA_TSD_ONLY_KEYS); LoRA-TSD starts at LR 5e-3
 const SOAP_ONLY_KEYS = new Set(["shampoo_beta", "precondition_frequency", "max_precond_dim", "merge_dims",
-  "precondition_1d", "normalize_grads", "data_format", "correct_bias"]);
-const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every"]);
-const TSD_ADAPTIVE = {ADAPTIVE_LR_MIN: "2e-3", ADAPTIVE_LR_MAX: "1e-2"};   // Adaptive LR's real range for LoRA-TSD
+  "precondition_1d", "normalize_grads", "data_format", "correct_bias", "memory_mode", "chunk_rows", "compact_rank", "variance_transport"]);
+const TSD_ONLY_KEYS = new Set(["ball_iters", "max_delta_norm", "ridge_eps", "balance", "zero_eps", "log_every",
+  "research_r13", "tangent_lr_scale", "budget", "tangent_clip", "tangent_steps", "tangent_floor", "budget_min", "budget_beta", "budget_fast_beta"]);
+const VESPER_ARGS = "magnitude_scale=3 balance=False max_delta_norm=0.1 ball_iters=1 tangent_lr_scale=2 budget=snr_inv tangent_clip=1.0 research_r13=compact";
+function isVesper(values) {
+  values = values || {};
+  return String(values.OPTIMIZER_TYPE || "").toLowerCase() === "lora_tsd" &&
+    /(?:^|\s)research_r13=compact(?:\s|$)/.test(String(values.OPTIMIZER_ARGS || ""));
+}
+function optimizerDisplayValue(values) {
+  return isVesper(values) ? "vesper_me" : String(values.OPTIMIZER_TYPE ?? "");
+}
+// Remember the entire argument string for each optimizer, including custom classes.
+ // Vesper shares a trainer key with LoRA-TSD but must have its own UI recipe.
+function rememberOptimizerArgs(values) {
+  const key = optimizerDisplayValue(values);
+  if (!key) return;
+  const held = {...(values.__opt_args || {})};
+  Object.defineProperty(held, key, {value: String(values.OPTIMIZER_ARGS || ""), enumerable: true,
+    configurable: true, writable: true});
+  values.__opt_args = held;
+}
+function rememberedOptimizerArgs(values, key) {
+  const held = values.__opt_args;
+  return held && Object.hasOwn(held, key) && typeof held[key] === "string" ? held[key] : undefined;
+}
+const PRODIGY_PLUS_INACTIVE_KEYS = ["LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","FAMILY_EMA_CPU","MAX_GRAD_NORM"];
+function rememberPreProdigyPlus(values, optimizer) {
+  values.__prodigyplus_previous = {optimizer, settings:Object.fromEntries(
+    PRODIGY_PLUS_INACTIVE_KEYS.filter(k=>Object.hasOwn(values,k)).map(k=>[k,values[k]]))};
+}
+function leaveProdigyPlus(values, nextOptimizer) {
+  const previous = values.__prodigyplus_previous;
+  delete values.__prodigyplus_previous;
+  const restored = PRODIGY_PLUS_INACTIVE_KEYS.filter(k=>
+    (k!=="LEARNING_RATE"||previous?.optimizer===nextOptimizer)&&
+    ["string","boolean","number"].includes(typeof previous?.settings?.[k]));
+  for(const k of restored) values[k]=previous.settings[k];
+  return restored;
+}
+function pickVesper() {
+  // Preserve the canonical WIP recipe for existing checkpoints, planner, queue and CLI.
+  // Suggest a starting LR and retain the user’s Adaptive LR choice; do not change model/rank/seed settings.
+  if (String(S.values.RESUME_TRAINING || "").trim()) {
+    syncInputs(["OPTIMIZER_TYPE"]); return;
+  }
+  rememberOptimizerArgs(S.values);
+  const restored = optimizerDisplayValue(S.values)==="prodigyplus" ? leaveProdigyPlus(S.values,"vesper_me") : [];
+  const values = {OPTIMIZER_TYPE:"lora_tsd", OPTIMIZER_ARGS:rememberedOptimizerArgs(S.values,"vesper_me") ?? VESPER_ARGS, LEARNING_RATE:"0.005",
+    FAMILY_EMA:"0.98 (recommended)", KREA2_SELECTIVE_COMPENSATION:false,
+    VALIDATION_EARLY_STOP:false, STAGE_MP:"Off",
+    GRADIENT_ACCUMULATION:"1", MAX_GRAD_NORM:"0", LR_SCHEDULER:"constant", LR_WARMUP_STEPS:"0"};
+  Object.assign(S.values, values);
+  syncInputs([...new Set([...restored,...Object.keys(values)])]);
+  refreshStateSoon(); saveStateSoon();
+}
 const TSD_DEFAULT_ARGS = {magnitude_scale: "3"};   // filled in Optimizer Args when picked (as PoLoRA's)
 
 function familyDefaultLr() {
   for (const p of (S.fam && S.fam.form && S.fam.form.presets) || []) {
     const v = p.values || {};
     const opt = String(v.OPTIMIZER_TYPE || "").toLowerCase();
-    if (!["automagic3", "automagic4", "prodigy", "polora", "lora_tsd"].includes(opt) && !v.FAMILY_SLIDER && !v.FAMILY_FT && v.LEARNING_RATE) {
+    if (!["automagic3", "automagic4", "prodigy", "prodigyplus", "polora", "polaris_me", "lora_tsd"].includes(opt) && !v.FAMILY_SLIDER && !v.FAMILY_FT && v.LEARNING_RATE) {
       const n = Number(v.LEARNING_RATE);
       if (isFinite(n) && n > 0) return n.toExponential().replace("e-0", "e-").replace("e+0", "e+");
     }
@@ -1019,32 +2888,98 @@ function startResumeNote(live) {
       S.values.RESUME_TRAINING = ""; syncInputs(["RESUME_TRAINING"]); saveStateSoon(); startResumeNote(false); }}));
 }
 
+// Default only on deliberate fresh-draft mode changes, not form refresh,
+// preset loads, queue edits or resume. The ordinary checkbox remains the saved override.
+function selectiveCompensationDefault(values, changed, previous, fresh) {
+  if(!fresh || !["KREA2_SELECTIVE_BLOCK_CHECK","OPTIMIZER_TYPE"].includes(changed) ||
+      values[changed]===previous || String(values.RESUME_TRAINING||"").trim() ||
+      !Object.hasOwn(values,"KREA2_SELECTIVE_COMPENSATION"))return undefined;
+  const enabled=v=>v===true||v===1||/^(1|true|on|yes)$/i.test(String(v||""));
+  if(!enabled(values.KREA2_SELECTIVE_BLOCK_CHECK))return undefined;
+  if(String(values.KREA2_TRAINING_METHOD||"")!=="Global replay")return undefined;
+  const opt=String(values.OPTIMIZER_TYPE||"").trim().toLowerCase();
+  const kind=String(values.FAMILY_KIND||"Standard LoRA");
+  const network=String(values.NETWORK_TYPE||"LoRA (standard)");
+  const args=String(values.OPTIMIZER_ARGS||"").trim().split(/\s+/);
+  const adjustment=args.filter(a=>a.startsWith("adjust_lr_fn=")).at(-1);
+  return opt==="muon" && /^standard\b/i.test(kind) && /^lora\b/i.test(network) &&
+    !enabled(values.KREA2_DIRECTION_EDIT) &&
+    (!adjustment || /^adjust_lr_fn=(?:match_rms_adamw|"match_rms_adamw"|'match_rms_adamw')$/.test(adjustment));
+}
+const BUCKET_MODE_KEYS=["ENABLE_BUCKET","SMART_BUCKETING","BALANCE_BUCKETS"];
+function normalizeBucketModes(changed=null) {
+  if (changed && S.values[changed]) {
+    for (const k of BUCKET_MODE_KEYS) S.values[k]=k===changed;
+  } else if (!changed) {
+    // Older Smart presets stored both switches. Preserve the specialized mode.
+    const selected=S.values.BALANCE_BUCKETS?"BALANCE_BUCKETS":S.values.SMART_BUCKETING?"SMART_BUCKETING":S.values.ENABLE_BUCKET?"ENABLE_BUCKET":null;
+    for (const k of BUCKET_MODE_KEYS) S.values[k]=k===selected;
+  }
+}
 function onValue(r, val) {
+  if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
+  const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
+  if (r.key === "OPTIMIZER_TYPE" && (prev !== val || wasVesper)) rememberOptimizerArgs(S.values);
   S.values[r.key] = val;
+  if (BUCKET_MODE_KEYS.includes(r.key)) {
+    normalizeBucketModes(r.key);
+    syncInputs(BUCKET_MODE_KEYS);
+  }
+  if (r.key === "VALIDATION_HOLDOUT") S.values.VALIDATION_LOSS = false; // explicit switch change replaces legacy mode
   if (r.key === "FAMILY_PREVIEW_SMALL") S.values._chosen_FAMILY_PREVIEW_SMALL = true;   // the person's own choice: kept
   if (r.key in POLORA_BOXES) {           // a PoLoRA box: its word in Optimizer Args (an empty box: PoLoRA's default)
-    const v = r.key === "POLORA_COMPILE" ? (val ? "True" : "False") : String(val ?? "").trim();   // compile is on by default
+    let v = r.key === "POLORA_COMPILE" ? (val ? "True" : "False") : String(val ?? "").trim();   // compile is on by default
+    if (r.key === "POLORA_MAGNITUDE" && !v && isVesper(S.values)) v = "3";
     S.values.OPTIMIZER_ARGS = setOptArg(S.values.OPTIMIZER_ARGS, POLORA_BOXES[r.key], v);
+    syncInputs(["OPTIMIZER_ARGS"]);
+  }
+  if (r.key === "PURESOAP_BOUND" && String(S.values.OPTIMIZER_TYPE || "").toLowerCase() === "puresoap") {
+    const cap = String(val ?? "").trim();
+    S.values.OPTIMIZER_ARGS = setOptArg(S.values.OPTIMIZER_ARGS, "max_precond_dim", cap);
     syncInputs(["OPTIMIZER_ARGS"]);
   }
   if (r.key === "OPTIMIZER_TYPE") {
     const opt = String(val || "").trim().toLowerCase();
     const prevOpt = String(prev || "").trim().toLowerCase();
-    const wasProdigy = prevOpt === "prodigy", wasMuon = prevOpt === "muon";
-    let curArgs = String(S.values.OPTIMIZER_ARGS || "").trim();
-    if (opt !== "prodigy") curArgs = stripProdigyArgs(curArgs);
-    if (opt !== "muon") curArgs = stripMuonArgs(curArgs);
-    if (opt !== "polora") curArgs = stripPoloraArgs(curArgs, opt);
-    if (opt !== "soap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
+    const wasProdigy = ["prodigy","prodigyplus"].includes(prevOpt), wasMuon = ["muon", "muon_me"].includes(prevOpt);
+    const switched = prev !== val || wasVesper;
+    const remembered = switched ? rememberedOptimizerArgs(S.values, String(val || "")) : undefined;
+    // On first selection use only this optimizer’s defaults, never the previous recipe.
+    let curArgs = switched ? "" : String(S.values.OPTIMIZER_ARGS || "").trim();
+    if (!["prodigy","prodigyplus"].includes(opt)) curArgs = stripProdigyArgs(curArgs);
+    if (!["muon", "muon_me"].includes(opt)) curArgs = stripMuonArgs(curArgs);
+    if (!["muon_me", "polaris_me"].includes(opt)) curArgs = _stripOptKeys(curArgs, "", new Set(["chunk_memory_mib"]));
+    if (opt !== "muon_me") curArgs = _stripOptKeys(curArgs, "", new Set(["auto_memory_budget", "memory_reserve_mib", "memory_growth_steps"]));
+    if (!["polora", "polaris_me"].includes(opt)) curArgs = stripPoloraArgs(curArgs, opt);
+    if (opt !== "soap" && opt !== "puresoap") curArgs = _stripOptKeys(curArgs, "", SOAP_ONLY_KEYS);
     if (opt !== "lora_tsd") curArgs = _stripOptKeys(curArgs, "", TSD_ONLY_KEYS);
-    if (opt === "prodigy") {
+    if (opt === "prodigyplus") {
+      if (prevOpt !== opt) rememberPreProdigyPlus(S.values, wasVesper ? "vesper_me" : prevOpt);
+      Object.assign(S.values, {LEARNING_RATE:"1.0", ADAPTIVE_LR:false, FAMILY_EMA:"Off", FAMILY_EMA_CPU:false,
+                              MAX_GRAD_NORM:"0", OPTIMIZER_ARGS:curArgs || PRODIGY_PLUS_DEFAULT_ARGS});
+      syncInputs(["LEARNING_RATE","ADAPTIVE_LR","FAMILY_EMA","FAMILY_EMA_CPU","MAX_GRAD_NORM","OPTIMIZER_ARGS"]);
+    } else if (opt === "prodigy") {
       S.values.LEARNING_RATE = "1.0";
       S.values.ADAPTIVE_LR = false;
-      S.values.KREA2_WARMUP_LOOK = false;               // per-image LR stays as it was: a loss weight with Prodigy
       S.values.OPTIMIZER_ARGS = curArgs || PRODIGY_DEFAULT_ARGS;
-      syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "KREA2_WARMUP_LOOK", "OPTIMIZER_ARGS"]);
-    } else if (opt === "muon") {
+      syncInputs(["LEARNING_RATE", "ADAPTIVE_LR", "OPTIMIZER_ARGS"]);
+    } else if (["adamw_me","lion_me","ademamix_me"].includes(opt)) {
+      if(prevOpt!==opt){
+        const v = {LEARNING_RATE: opt==="lion_me" ? "0.000025" : "0.00025", OPTIMIZER_ARGS:"weight_decay=0.01"};
+        v.COMPILE_BLOCKS="Off";
+        Object.assign(S.values,v);
+        syncInputs(Object.keys(v));
+      }
+    } else if (opt === "puresoap") {
+      if (prevOpt !== "puresoap") {
+        S.values.LEARNING_RATE = "0.00025";
+        S.values.OPTIMIZER_ARGS = "max_precond_dim=512 precondition_frequency=10 weight_decay=0.01";
+        S.values.PURESOAP_BOUND = "512";
+        const touched = ["LEARNING_RATE", "OPTIMIZER_ARGS", "PURESOAP_BOUND"];
+        syncInputs(touched);
+      }
+    } else if (["muon", "muon_me"].includes(opt)) {
       const touched = ["OPTIMIZER_ARGS"];
       if (wasProdigy || parseFloat(S.values.LEARNING_RATE) >= 0.1) {
         S.values.LEARNING_RATE = familyDefaultLr();
@@ -1052,29 +2987,22 @@ function onValue(r, val) {
       }
       S.values.OPTIMIZER_ARGS = curArgs || MUON_DEFAULT_ARGS;
       syncInputs(touched);
-    } else if (opt === "polora") {
+    } else if (["polora", "polaris_me"].includes(opt)) {
       // PoLoRA: magnitude_scale=3 (2.5-3 works well at LR 2e-2) and compile=True pre-filled, each unless the args
-      // already say. Adaptive LR moves its real rate, as with
-      // Muon: Min/Max start around it (1e-2 to 4e-2, midpoint 2e-2)
+      // already say. Adaptive LR starts from the configured real rate.
       const touched = ["OPTIMIZER_ARGS"];
-      if (wasProdigy || prevOpt !== "polora") { S.values.LEARNING_RATE = "2e-2"; touched.push("LEARNING_RATE"); }
-      if (prevOpt === "lora_tsd" || (prevOpt !== "polora" && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
-        Object.assign(S.values, POLORA_ADAPTIVE); touched.push(...Object.keys(POLORA_ADAPTIVE));
-      }
+      if (wasProdigy || !["polora", "polaris_me"].includes(prevOpt)) { S.values.LEARNING_RATE = "2e-2"; touched.push("LEARNING_RATE"); }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
-      for (const [k, v] of Object.entries(POLORA_DEFAULT_ARGS)) {
+      for (const [k, v] of Object.entries(opt === "polaris_me" ? {...POLORA_DEFAULT_ARGS, compile: "False"} : POLORA_DEFAULT_ARGS)) {
         if (!new RegExp(`(^|[\\s,])${k}\\s*=`).test(a)) a = (a ? a + " " : "") + `${k}=${v}`;
       }
       S.values.OPTIMIZER_ARGS = a;
       syncInputs(touched);
     } else if (opt === "lora_tsd") {
       // LoRA-TSD: starts at LR 5e-3 (its reference setting) with magnitude_scale=3 (unless the args already say);
-      // Adaptive LR moves its real rate, 2e-3 to 1e-2
+      // Adaptive LR starts from the configured real rate.
       const touched = ["OPTIMIZER_ARGS"];
-      if (prevOpt !== "lora_tsd") { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
-      if (prevOpt === "polora" || (prevOpt !== "lora_tsd" && !(parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3))) {
-        Object.assign(S.values, TSD_ADAPTIVE); touched.push(...Object.keys(TSD_ADAPTIVE));
-      }
+      if (prevOpt !== "lora_tsd" || wasVesper) { S.values.LEARNING_RATE = "5e-3"; touched.push("LEARNING_RATE"); }
       let a = (wasProdigy || wasMuon) ? "" : curArgs;
       for (const [k, v] of Object.entries(TSD_DEFAULT_ARGS)) {
         if (!new RegExp(`(^|[\\s,])${k}\\s*=`).test(a)) a = (a ? a + " " : "") + `${k}=${v}`;
@@ -1088,9 +3016,6 @@ function onValue(r, val) {
         S.values.LEARNING_RATE = (opt === "automagic3" || opt === "automagic4") ? "1e-6" : familyDefaultLr();
         touched.push("LEARNING_RATE");
       }
-      if ((prevOpt === "polora" || prevOpt === "lora_tsd") && parseFloat(S.values.ADAPTIVE_LR_MAX) >= 1e-3) {   // their range: back to the usual
-        Object.assign(S.values, ADAPTIVE_USUAL); touched.push(...Object.keys(ADAPTIVE_USUAL));
-      }
       const nextArgs = (wasProdigy || wasMuon) ? "" : curArgs;
       if (wasProdigy || wasMuon || nextArgs !== String(S.values.OPTIMIZER_ARGS || "").trim()) {
         S.values.OPTIMIZER_ARGS = nextArgs;
@@ -1098,32 +3023,65 @@ function onValue(r, val) {
       }
       if (touched.length) syncInputs(touched);
     }
+    if (prevOpt === "prodigyplus" && opt !== prevOpt) syncInputs(leaveProdigyPlus(S.values,opt));
+    if (switched && remembered !== undefined) {
+      S.values.OPTIMIZER_ARGS = remembered;
+      syncInputs(["OPTIMIZER_ARGS"]);
+    }
   }
   if (!ctxIsLiveRun()) { /* the form isn't the run training: nothing of it goes to that run's previews */ }
   else if (r.key === "__SAMPLE_LIVE" || (S.values.__SAMPLE_LIVE &&
       ["SAMPLE_PROMPT", "SAMPLE_SEED", "SAMPLE_WIDTH", "SAMPLE_HEIGHT", "SAMPLE_STEPS", "SAMPLE_CFG_SCALE",
        "FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "SAMPLE_EVERY_N_EPOCHS", "SAMPLE_LATER", "SAMPLE_UNTIL_EPOCH",
        "SAMPLE_EVERY_AFTER", "FAMILY_PREVIEW_LOOK", "SAMPLE_CHECKPOINT"].includes(r.key))) sampleLiveSoon();
+  if (r.key === "OPTIMIZER_ARGS" || r.key === "OPTIMIZER_TYPE") syncInputs(["OPTIMIZER_TYPE"]);
   if (r.key === "CAPTION_TRIGGER_WORD") { S.trigger = String(val).trim(); $("capTrigger").value = S.trigger; saveTriggerSoon(S.trigger); }
   const extra = r.sets && r.sets[val];            // a kind of training that also sets others (Fine-tune's LR)
-  // Fine-tune sets Adafactor (#312): the LoRA optimizer is kept, and comes back when another kind is picked
+  // Fine-tune sets Adafactor (#312). Keep the complete LoRA optimizer recipe,
+  // including its rate and adaptive toggle, when moving between training kinds.
   const ftOpt = (k) => !!(r.sets && r.sets[k] && "OPTIMIZER_TYPE" in r.sets[k]);
-  if (r.sets && prev !== val && ftOpt(val) && !ftOpt(prev)) S.values._LORA_OPTIMIZER = S.values.OPTIMIZER_TYPE;
+  if (r.sets && prev !== val && ftOpt(val) && !ftOpt(prev)) {
+    const keys = ["OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE", "ADAPTIVE_LR"];
+    S.values._LORA_OPTIMIZER = Object.fromEntries(keys.filter(k => S.values[k] !== undefined).map(k => [k,S.values[k]]));
+  }
   if (extra) { Object.assign(S.values, extra); syncInputs(Object.keys(extra)); }
   if (r.sets && prev !== val && ftOpt(prev) && !ftOpt(val) && S.values._LORA_OPTIMIZER) {
     const back = S.values._LORA_OPTIMIZER;
     delete S.values._LORA_OPTIMIZER;
-    S.values.OPTIMIZER_TYPE = back; optimizerPicked("adafactor", back); syncInputs(["OPTIMIZER_TYPE"]);
+    if (typeof back === "string") {
+      // Older saved forms only kept the optimizer name; reconstruct a safe
+      // starting rate using the normal optimizer selection path.
+      S.values.OPTIMIZER_TYPE = "adafactor";
+      S.values.LEARNING_RATE = familyDefaultLr();
+      syncInputs(["LEARNING_RATE"]);
+      onValue({key:"OPTIMIZER_TYPE"}, back);
+    } else {
+      const keys = ["OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE", "ADAPTIVE_LR"];
+      const restored = Object.fromEntries(keys.filter(k => Object.hasOwn(back,k)).map(k => [k,back[k]]));
+      Object.assign(S.values, restored);
+      syncInputs(Object.keys(restored));
+    }
   }
   if (r.timesteps && r.timesteps[val]) {           // a Model Area with its own timestep window
     [S.values.MIN_TIMESTEP, S.values.MAX_TIMESTEP] = r.timesteps[val];
     syncInputs(["MIN_TIMESTEP", "MAX_TIMESTEP"]);
   }
+  const compensation=selectiveCompensationDefault(S.values,r.key,prev,ctxKind()==="draft"&&!ctxIsLiveRun());
+  if(compensation!==undefined && S.values.KREA2_SELECTIVE_COMPENSATION!==compensation){
+    S.values.KREA2_SELECTIVE_COMPENSATION=compensation;
+    syncInputs(["KREA2_SELECTIVE_COMPENSATION"]);
+  }
+  if (timestepMapKeys.includes(r.key)) updateTimestepMap();
   refreshStateSoon();
   saveStateSoon();
 }
 
 // a choice row's older name for a value (r.aliases: lower case -> the choice), else undefined
+function canonicalChoice(r, v) {
+  if (v == null) return;
+  const cv = r.renamed?.[v] || v;
+  return choiceAlias(r, cv) || r.choices.find(c => c.toLowerCase() === String(cv).toLowerCase());
+}
 function choiceAlias(r, v) {
   return r && r.aliases && v != null ? r.aliases[String(v).trim().toLowerCase()] : undefined;
 }
@@ -1149,6 +3107,10 @@ function fillCombo(sel, choices, v, labels) {
 }
 
 function syncInputs(keys) {
+  if (keys.some(k=>BUCKET_MODE_KEYS.includes(k))) {
+    normalizeBucketModes();
+    keys=[...new Set([...keys,...BUCKET_MODE_KEYS])];
+  }
   for (const k of keys) {
     const i = $("f_" + k);
     if (!i) {                                     // a choice of pills: its radio inputs share the name
@@ -1162,39 +3124,1196 @@ function syncInputs(keys) {
       if (i._other) i._other.style.display = "none";   // a redrawn value (a preset, Last Train) is in the list now
       continue;
     }
+    if (k === "OPTIMIZER_TYPE" && i.tagName === "SELECT") {
+      const v = optimizerDisplayValue(S.values);
+      if ([...i.options].some(o=>o.value===v)) { i.value=v; continue; }
+    }
     if (i._sync) { i._sync(); continue; }         // a control that draws itself from the value (splitRow)
     if (i.tagName === "SELECT") {                 // a redrawn older name (Last Train's "Default") as its choice
       const row = S.fam.form.sections.flatMap((s) => s.rows).find((r) => r && r.key === k);
       const a = choiceAlias(row, S.values[k]);
       if (a) S.values[k] = a;
     }
-    if (i.type === "checkbox") i.checked = !!S.values[k]; else i.value = S.values[k] ?? "";
+    if (i.type === "checkbox") i.checked = k === "VALIDATION_HOLDOUT" ? validationImagesChecked(S.values) : !!S.values[k]; else i.value = S.values[k] ?? "";
+  }
+  if (keys.includes("OPTIMIZER_ARGS") && !keys.includes("OPTIMIZER_TYPE")) {
+    const i=$("f_OPTIMIZER_TYPE"), v=optimizerDisplayValue(S.values);
+    if (i && [...i.options].some(o=>o.value===v)) i.value=v;
+  }
+  syncChoicePicker();
+  if (typeof updateTimestepMap === "function" && keys.some(k => timestepMapKeys.includes(k))) updateTimestepMap();
+}
+
+// Compact block-swap summary. The dedicated Memory & Precision visualizer
+// owns the capacity bar; this disclosure distinguishes peak use from launch policy.
+function blockSwapMemorySummary(plan) {
+  const fmt = n => Number(n).toFixed(2);
+  const c = vramCapacityBreakdown(plan);
+  const free = Number.isFinite(plan.free_gb) ? plan.free_gb : null;
+  const budget = Number.isFinite(plan.total_gb) ? plan.total_gb : null;
+  const peak = c && Number.isFinite(c.total) ? c.total : null;
+  const hostPeak = Number.isFinite(plan.host_peak_gib) ? plan.host_peak_gib : null;
+  const hostFree = Number.isFinite(plan.host_available_gib) ? plan.host_available_gib : null;
+  const headroom = peak !== null && free !== null ? free-peak : null;
+  const launchOver = budget !== null && free !== null ? Math.max(0,budget-free) : null;
+  const rows = [];
+  const warnings = [];
+  const add = (label, value, tone = "") => rows.push({label,value,tone});
+  const warn = (text,tone = "caution") => warnings.push({text,tone});
+  if (peak !== null && free !== null) {
+    add("Training VRAM",fmt(peak)+" / "+fmt(free)+" GiB free");
+    if (headroom < -1e-8) warn(fmt(-headroom)+" GiB estimated VRAM spill","danger");
+    else if (plan.gpu_storage_fit === false) warn("Model weights exceed free VRAM","danger");
+    else add("VRAM headroom",fmt(Math.max(0,headroom))+" GiB",headroom < .5 ? "caution":"good");
+  } else if (peak !== null) add("Training VRAM",fmt(peak)+" GiB · free unknown");
+  else add("Training VRAM",free !== null ? "Uncalibrated · "+fmt(free)+" GiB free":"Estimate unavailable");
+  if (hostPeak !== null && hostFree !== null) {
+    add("System RAM",fmt(hostPeak)+" / "+fmt(hostFree)+" GiB free",plan.host_fit===false?"danger":"");
+  } else if (hostFree !== null) add("System RAM","Peak unknown · "+fmt(hostFree)+" GiB free");
+  else if (hostPeak !== null) add("System RAM",fmt(hostPeak)+" GiB · free unknown");
+  if (plan.host_fit === false) warn(plan.estimate_launch_allowed ? "Estimated system RAM shortfall — launch allowed" : "Insufficient system RAM",plan.estimate_launch_allowed?"caution":"danger");
+  if (plan.gpu_storage_fit === false && !(peak !== null && free !== null)) warn("Model weights exceed free VRAM","danger");
+  if (plan.eligibility_reason) warn(plan.eligibility_reason,"danger");
+  if (plan.reference_only) warn("Reference only — launch fit unverified");
+  if (plan.conditional_batch_preview) warn("Auto batch unresolved — batch-one reference");
+  if (plan.conditional_preview) warn("Global replay preview only — current settings incompatible","danger");
+  if (plan.optimizer_unqualified) warn("Optimizer memory model not supported for Refined INT4","danger");
+  if (!plan.exact_targets) warn("Target map unverified");
+  if (plan.auto_no_fit) warn(plan.estimate_launch_allowed ? "Auto: estimated shortfall — best available layout selected" : "Auto: no fitting configuration within the launch budget");
+  if (launchOver !== null && launchOver > 1e-8)
+    warn("Launch safety budget: "+fmt(launchOver)+" GiB short"+(plan.estimate_launch_allowed?" · launch allowed":plan.manual_vram_advisory?" · manual launch allowed":""));
+  else if (plan.fits === false && !warnings.length) warn(plan.estimate_launch_allowed ? "Memory fit unverified — launch allowed" : "Launch requirements not met");
+  const launchHeadroom = Number.isFinite(plan.peak_gb) && free !== null ? free - plan.peak_gb : headroom;
+  if (launchHeadroom !== null && launchHeadroom >= 0 && launchHeadroom < .5 && !warnings.length)
+    warn("Tight VRAM fit — usage may vary");
+  return {rows,warnings,peak,free,budget,hostPeak,hostFree,launchOver};
+}
+
+function showVramPlan(note, plan) {
+  // The core visualizer owns the complete planner display; retain the inline
+  // fallback for any form without an active visualizer (including fine-tunes).
+  const target = note;
+  const previous = target.querySelector(".vram-plan-live");
+  const wasOpen = previous?.querySelector("details")?.open ?? !!S._vramDetailsOpen;
+  previous?.remove();
+  const consolidated = !!note.closest("#sec-core-memory") && !!$("trainingMemoryVisualizer") && S.state?.kind !== "finetune";
+  const visible = !!plan && !plan.optimizer_only && !consolidated;
+  note.classList.toggle("block-swap-memory-note",visible);
+  if (!visible) return;
+  const live = el("div",{class:"vram-plan-live"});
+  target.append(live);
+  if (plan.pending) { live.append(el("div",{class:"block-memory-pending",text:"Estimating memory…"})); return; }
+  if (plan.unavailable) { live.append(el("div",{class:"block-memory-pending",text:plan.reason || "Memory estimate unavailable."})); return; }
+  const summary = blockSwapMemorySummary(plan);
+  const panel = el("div",{class:"block-memory-summary","aria-label":"Block swap memory estimate"});
+  const title = el("div",{class:"block-memory-title",text:"Memory estimate"});
+  panel.append(title);
+  const rows = el("div",{class:"block-memory-rows"});
+  for (const row of summary.rows) rows.append(el("div",{class:"block-memory-row"},
+    el("span",{text:row.label}),el("b",{class:row.tone?"block-memory-"+row.tone:"",text:row.value})));
+  panel.append(rows);
+  for (const warning of summary.warnings) panel.append(el("div",{
+    class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+  const detail = el("details",{class:"block-memory-details"});
+  detail.open = wasOpen;
+  detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
+  detail.append(el("summary",{text:"Memory details"}));
+  detail.append(memoryPlannerDetails(plan,summary)); panel.append(detail); live.append(panel);
+}
+
+// Compact launch summary: keep the full source diagnostics one level deeper.
+function compactLaunchDetails(plan, info) {
+  const fmt = n => n.toFixed(2)+" GiB";
+  const known = n => Number.isFinite(n) && n >= 0;
+  const body = el("div",{class:"launch-memory-compact"});
+  const row = (label,value,tone="") => body.append(el("div",{class:"block-memory-row"},
+    el("span",{text:label}),el("b",{class:tone?"block-memory-"+tone:"",text:value})));
+  const meter = (label, used, available, fallback) => {
+    const valid = known(used) && known(available);
+    row(label, valid ? fmt(used)+" / "+fmt(available)+" available" : fallback,
+      valid && used > available ? "danger" : "");
+    if (valid && available > 0) {
+      const track = el("div",{class:"launch-memory-track","aria-hidden":"true"});
+      const fill = el("div",{class:"launch-memory-fill"+(used>available?" over":"")});
+      fill.style.width = Math.min(100,100*used/available)+"%";
+      track.append(fill); body.append(track);
+    }
+  };
+  row("Configuration",vramPlanLabel(plan));
+  meter("Training VRAM",info.peak,info.free,
+    info.rows.find(r=>r.label==="Training VRAM")?.value || "Estimate unavailable");
+  if (known(info.hostPeak) || known(info.hostFree))
+    meter("System RAM (launch budget)",info.hostPeak,info.hostFree,
+      info.rows.find(r=>r.label==="System RAM")?.value || "Estimate unavailable");
+  const policy = el("div",{class:"launch-memory-policy"});
+  body.append(policy);
+  if (known(info.budget)) row("Conservative launch budget",fmt(info.budget));
+  if (known(plan.margin_gb)) row("Safety margin",fmt(plan.margin_gb));
+  if (known(info.free) && known(info.budget)) {
+    const spare = info.free-info.budget;
+    row(spare < 0 ? "Launch budget shortfall" : "Remaining launch headroom",
+      fmt(Math.abs(spare)),spare < 0 ? "danger" : spare < .5 ? "caution" : "good");
+  }
+  for (const warning of info.warnings)
+    body.append(el("div",{class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+  return body;
+}
+
+function launchAdvancedDetails() {
+  const detail = el("details",{class:"launch-memory-advanced"},
+    el("summary",{text:"Advanced diagnostics"}));
+  detail.open = !!S._vramAdvancedDetailsOpen;
+  detail.addEventListener("toggle",()=>{if(detail.isConnected) S._vramAdvancedDetailsOpen=detail.open;});
+  return detail;
+}
+
+// Shared planner disclosure, with unmodified source quantities. These values
+// are not additive allocations; launch policy is separate from display peak.
+function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
+  const fmt = n => Number(n).toFixed(2)+" GiB";
+  const body = el("div",{class:"block-memory-detail-body"});
+  const line = (label,value,tone="") => body.append(el("div",{class:"block-memory-row"},el("span",{text:label}),el("b",{class:tone?"block-memory-"+tone:"",text:value})));
+  if(consolidated) for(const row of summary.rows) line(row.label,row.value,row.tone);
+  if(!consolidated) line("Configuration",vramPlanLabel(plan));
+  if (summary.budget !== null) line("Launch budget (with allowances)",fmt(summary.budget));
+  if (summary.free !== null) line("Free VRAM",fmt(summary.free));
+  if (Number.isFinite(plan.card_gb)) line("Dedicated VRAM",fmt(plan.card_gb));
+  if (Number.isFinite(plan.host_total_gib)) line("Total system RAM",fmt(plan.host_total_gib));
+  if (plan.reason) body.append(el("div",{class:"field-hint",text:plan.reason}));
+  const breakdown=(plan.breakdown || []).filter(r=>Array.isArray(r)&&Number.isFinite(r[1]));
+  if (breakdown.length) {
+    body.append(el("div",{class:"block-memory-detail-title",text:"Launch budget breakdown"}));
+    for (const [label,value] of breakdown) line(label,fmt(value));
+  }
+  const storage=plan.storage_components;
+  if (storage) {
+    body.append(el("div",{class:"block-memory-detail-title",text:"Weight storage"}));
+    for (const [label,key] of [["Main weights on GPU","gpu_main_weights_gib"],["CPU master weights","host_masters_gib"],
+      ["Maximum staged transfer pool","host_staging_max_gib"],["Modeled CPU replay snapshots","host_replay_modeled_gib"]])
+      if (Number.isFinite(storage[key])) line(label,fmt(storage[key]));
+    body.append(el("div",{class:"field-hint",text:"Storage components are already included where applicable; do not add them to the peak estimate."}));
+  }
+  body.append(el("div",{class:"field-hint",text:plan.provisional?
+    "Provisional research-based estimate, including engineering allowances. Actual peaks may vary.":
+    "Estimated from a measured baseline and configuration adjustments. Actual peaks may vary."}));
+  return body;
+}
+
+// VRAM_CAPACITY_MATH_BEGIN
+function vramCapacityBreakdown(plan) {
+  if (!plan || plan.pending || plan.unavailable || plan.optimizer_only || !Number.isFinite(plan.total_gb) || plan.total_gb < 0) return null;
+  const budget = plan.total_gb;
+  const card = Number.isFinite(plan.card_gb) && plan.card_gb > 0 ? plan.card_gb : null;
+  // Contradictory telemetry is unknown, not extra physical capacity.
+  const free = Number.isFinite(plan.free_gb) && plan.free_gb >= 0 &&
+    (card === null || plan.free_gb <= card) ? plan.free_gb : null;
+  // Joint Krea 2 plans display exactly the assessed launch budget, including
+  // the configured margin. Other families keep their physical estimate view.
+  const launchView = plan.launch_budget_display === true;
+  const excluded = label => !launchView && /^(?:Safety margin|\d+ GB card reserve)$/i.test(label);
+  const category = label => {
+    if (/^Safety margin$/i.test(label)) return "reserve";
+    if (/additional batch memory/i.test(label)) return "batch";
+    if (/active window BF16 weights/i.test(label)) return "weights";
+    if (/clip activation estimate/i.test(label)) return "runtime";
+    if (/workspace/i.test(label)) return "workspace";
+    if (/compile/i.test(label)) return "compile";
+    if (/^EMA(?: adjustment)?$/i.test(label)) return "ema";
+    if (/rank adjustment/i.test(label)) return "adapter";
+    if (/LoRA, gradients and optimizer state/i.test(label)) return "adapter";
+    if (/floor|learned upward|uncalibrated BF16 runtime headroom/i.test(label)) return "reserve";
+    return "other";
+  };
+  const modeled = !launchView && Number.isFinite(plan.display_peak_gb) && plan.display_peak_gb >= 0;
+  const b = modeled ? plan.display_breakdown : plan.breakdown;
+  const displayBudget = modeled ? plan.display_peak_gb : budget;
+  let rows = [], reductions = [], adjusted = false, aggregate = true;
+  const valid = Array.isArray(b) && b.length && b.every(r => Array.isArray(r) && typeof r[0] === "string" && Number.isFinite(r[1])) &&
+    Math.abs(b.reduce((sum, r) => sum + r[1], 0) - displayBudget) < 1e-6 && b[0][1] >= 0 && !excluded(b[0][0]);
+  const margin = Number.isFinite(plan.margin_gb) && plan.margin_gb >= 0 && plan.margin_gb <= budget ? plan.margin_gb : 0;
+  const terms = valid ? b.filter(r => !excluded(r[0])) : [];
+  const total = launchView ? budget : valid ? Math.max(0, terms.reduce((sum,r)=>sum+r[1],0)) : modeled ? displayBudget : Math.max(0,budget-margin);
+  if (valid) {
+    reductions = terms.slice(1).filter(r => r[1] < 0);
+    const netBase = terms[0][1] + reductions.reduce((sum, r) => sum + r[1], 0);
+    if (netBase >= 0) {
+      adjusted = reductions.length > 0;
+      aggregate = false;
+      rows = [{label:terms[0][0] + (adjusted ? " (net of reductions)" : ""),value:netBase,color:"base"}];
+      rows.push(...terms.slice(1).filter(r => r[1] > 0).map(r => ({label:r[0],value:r[1],color:category(r[0])})));
+    }
+  }
+  if (aggregate) {
+    reductions = [];
+    rows = [{label:"Estimated training peak (combined)",value:total,color:"base"}];
+  }
+  // Main-block storage is already inside the combined estimate. Partition
+  // the baseline; never add the weights again or subtract offloaded weights twice.
+  const resident = (plan.display_storage_components || plan.storage_components)?.gpu_main_weights_gib;
+  const baseline = rows.findIndex(r=>r.color==="base");
+  const splitWeights = baseline >= 0 && Number.isFinite(resident) && resident > 0 &&
+    resident <= rows[baseline].value;
+  if (splitWeights) {
+    const rest = rows[baseline].value-resident;
+    rows.splice(baseline,1,
+      {label:"Main-block weights on GPU",value:resident,color:"model"},
+      {label:"Other reference training memory (combined)",value:rest,color:"runtime"});
+  }
+  // Prefer an absolute tensor partition over signed adjustment rows.
+  // Workspace is a transient peak, not necessarily concurrent with the
+  // forward/backward peak; its absolute value stays in the Optimizer tab.
+  const opt = plan.optimizer_components;
+  let partitioned = false;
+  if (opt?.exact_targets && Number.isFinite(plan.ema_storage_gib)) {
+    const known = [
+      {label:"Main-block weights (GPU)",value:resident,color:"model"},
+      {label:"LoRA weights",value:opt.weights_gib,color:"weights"},
+      {label:"Gradients",value:opt.gradients_gib,color:"gradients"},
+      {label:"Optimizer state",value:opt.state_gib,color:"state"},
+      {label:plan.ema_on_cpu?(plan.measured_phase_reference?"CPU EMA (host)":"CPU EMA — retained GPU allowance"):"EMA",value:plan.ema_storage_gib,color:"ema"},
+      {label:plan.measured_phase_reference?"Observed device overhead allowance":"Runtime allowance (unmeasured)",value:plan.measured_phase_reference?(plan.measured_gpu_allowance_gib??0):(launchView ? (plan.runtime_allowance_gib ?? 0) : (plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0)),color:"reserve"},
+      ...(launchView ? [{label:"Safety margin",value:margin,color:"reserve"},
+        {label:plan.measured_phase_reference?"Preview phase above training":"Uncalibrated preview contingency",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
+    ].filter(r => Number.isFinite(r.value) && r.value >= 0);
+    const knownTotal = known.reduce((s,r)=>s+r.value,0);
+    if (knownTotal <= total + 1e-8) {
+      rows = [...known,{label:"Other model & training memory (estimated)",value:Math.max(0,total-knownTotal),color:"runtime"}];
+      partitioned = true;
+    }
+  }
+  // Free-memory telemetry is device-wide; existing use includes desktop,
+  // drivers, other apps and any already allocated GPU memory. Do not
+  // count it twice in the training estimate or launch budget.
+  const occupied = card !== null && free !== null && free <= card ? card-free : null;
+  const combined = total + (occupied ?? 0);
+  if (occupied !== null && occupied > 0)
+    rows.push({label:"Windows & other apps",value:occupied,color:"existing"});
+  rows.sort((a,b)=>b.value-a.value);
+  if (card !== null && card > combined)
+    rows.push({label:occupied===null?"Unused capacity (other use unknown)":"Unused capacity",value:card-combined,color:"headroom"});
+  return {rows,reductions,adjusted,aggregate,splitWeights,partitioned,total,occupied,combined,card,capacity:card,
+    scale:Math.max(card || 0,combined,0.000001),
+    over:card === null ? null : Math.max(0,combined-card),
+    freeHeadroom:free === null ? null : free-total,
+    spillEstimate:free === null ? null : Math.max(0,total-(launchView?margin:0)-free),
+    launchRequired:budget, launchFree:free,
+    launchOver:free === null ? null : Math.max(0,budget-free)};
+}
+// VRAM_CAPACITY_MATH_END
+
+function segmentedMoveGlow(e) {
+  if (e.pointerType === "touch") return;
+  const button = e.currentTarget;
+  const r = button.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  button.style.setProperty("--vram-hover-x", ((e.clientX-r.left)/r.width*100)+"%");
+  button.style.setProperty("--vram-hover-y", ((e.clientY-r.top)/r.height*100)+"%");
+}
+
+function buildVramVisualizer() {
+  const panel = el("section",{class:"optimizer-vram",id:"trainingMemoryVisualizer","aria-label":"Memory visualizer"});
+  const total = el("div",{class:"total-vram-content"});
+  const optimizer = el("div",{class:"optimizer-vram-content"});
+  const ram = el("div",{class:"system-ram-content"});
+  const tabs = el("div",{class:"vram-view-switch","aria-label":"Memory view"});
+  const buttons = {};
+  const select = page => {
+    S._vramView = page;
+    total.hidden = page !== "total";
+    optimizer.hidden = page !== "optimizer";
+    ram.hidden = page !== "ram";
+    for (const [key,button] of Object.entries(buttons)) button.setAttribute("aria-pressed", String(key === page));
+  };
+  for (const [key,label] of [["total","Total VRAM"],["optimizer","Optimizer"],["ram","System RAM"]]) {
+    buttons[key] = el("button",{type:"button",text:label,onclick:()=>select(key),
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow});
+    tabs.append(buttons[key]);
+  }
+  panel.append(tabs,total,optimizer,ram);
+  // Keep direct ownership of the three views. A recommendation nested in
+  // Total VRAM must never be mistaken for the Optimizer tab's content.
+  panel._memoryViews = {total,optimizer,ram};
+  select(["optimizer","ram"].includes(S._vramView) ? S._vramView : "total");
+  return panel;
+}
+
+// VRAM_SLIDE_MATH_BEGIN
+function vramSlideSegments(rows, scale) {
+  const colors = ["existing","model","base","weights","gradients","state","adapter","workspace","compile","ema","runtime","batch","reserve","other","margin","headroom"];
+  const sums = Object.fromEntries(colors.map(color => [color,0]));
+  for (const r of rows) sums[Object.hasOwn(sums,r.color) ? r.color : "other"] += r.value;
+  // Match the size-ranked legend while retaining the same keyed DOM
+  // nodes. Equal-size segments keep their input order; headroom stays last.
+  const first = color => {
+    const i = rows.findIndex(r => (Object.hasOwn(sums,r.color) ? r.color : "other") === color);
+    return i < 0 ? rows.length : i;
+  };
+  const order = colors.slice().sort((a,b) =>
+    (a==="headroom")-(b==="headroom") || sums[b]-sums[a] || first(a)-first(b));
+  let offset = 0;
+  const segments = {};
+  for (const color of order) {
+    const width = 100*sums[color]/scale;
+    segments[color] = {color,left:offset,width};
+    offset += width;
+  }
+  return colors.map(color=>segments[color]);
+}
+// VRAM_SLIDE_MATH_END
+
+// Create once, update the same nodes in place so CSS can interpolate the previous geometry.
+function updateVramStack(bar, rows, scale, capacity, over) {
+  if (!bar._segments) {
+    bar._segments = {};
+    bar._track = el("div",{class:"total-vram-track","aria-hidden":"true"});
+    bar.append(bar._track);
+    for (const r of vramSlideSegments([],1)) {
+      const node = el("div",{class:"total-vram-segment vram-color-"+r.color});
+      node.style.width = "0%";
+      bar._segments[r.color] = node;
+      bar._track.append(node);
+    }
+    bar._overflow = el("span",{class:"total-vram-overflow","aria-hidden":"true"});
+    bar._overflow.style.width = "0%";
+    bar.append(bar._overflow);
+    bar._limit = el("span",{class:"total-vram-limit",title:"GPU capacity limit"});
+    bar.append(bar._limit);
+  }
+  // Keep the physical card width fixed. Unknown capacity uses the estimate scale.
+  const knownCapacity = Number.isFinite(capacity) && capacity > 0;
+  const displayScale = knownCapacity ? capacity : scale;
+  for (const r of vramSlideSegments(rows,displayScale)) {
+    const node = bar._segments[r.color];
+    node.style.left = r.left+"%";
+    node.style.width = r.width+"%";
+    node.title = rows.filter(x=>x.color===r.color && x.value>0).map(x=>x.label+": "+x.value.toFixed(2)+" GiB").join("\n");
+  }
+  const hasOverflow = knownCapacity && Number.isFinite(over) && over > 0;
+  bar._overflow.style.left = "100%";
+  bar._overflow.style.width = (hasOverflow ? 100*over/displayScale : 0)+"%";
+  bar._overflow.title = hasOverflow ? over.toFixed(2)+" GiB estimated beyond dedicated VRAM" : "";
+  bar._limit.hidden = !hasOverflow;
+  bar._limit.style.left = "100%";
+  bar.setAttribute("aria-label",rows.map(r=>r.label+": "+r.value.toFixed(2)+" GiB").join("; ")+
+    (hasOverflow ? "; "+bar._overflow.title : ""));
+}
+
+// VRAM_SWAP_MATH_BEGIN
+function vramWeightResidency(plan) {
+  const s = plan && (plan.display_storage_components || plan.storage_components);
+  if (!s || !Number.isFinite(s.main_weights_gib) || s.main_weights_gib <= 0 ||
+      !Number.isFinite(s.gpu_main_weights_gib) || s.gpu_main_weights_gib < 0 ||
+      s.gpu_main_weights_gib > s.main_weights_gib) return null;
+  return {total:s.main_weights_gib,gpu:s.gpu_main_weights_gib,
+    offloaded:s.main_weights_gib-s.gpu_main_weights_gib,
+    hostMasters:Number.isFinite(s.host_masters_gib) && s.host_masters_gib >= 0 ? s.host_masters_gib : null};
+}
+// VRAM_SWAP_MATH_END
+
+function updateVramResidency(host, plan) {
+  const data = vramWeightResidency(plan);
+  host.hidden = !data;
+  if (!data) return;
+  if (!host._view) {
+    const label = el("div",{class:"vram-residency-label"});
+    const gpuText = el("span"), ramText = el("span");
+    const bar = el("div",{class:"vram-residency-bar",role:"img"});
+    const gpu = el("div",{class:"vram-residency-gpu"});
+    bar.append(gpu);
+    label.append(gpuText,ramText);
+    const heading = el("div",{class:"optimizer-vram-sub"});
+    const comparison = el("div",{class:"optimizer-vram-sub"});
+    host.append(heading,bar,label,comparison);
+    host._view = {gpu,bar,gpuText,ramText,heading,comparison};
+  }
+  const {gpu,bar,gpuText,ramText,heading,comparison} = host._view;
+  const fmt = v => v.toFixed(2)+" GiB";
+  gpu.style.width = 100*data.gpu/data.total+"%";
+  gpuText.textContent = fmt(data.gpu)+" GPU";
+  ramText.textContent = fmt(data.offloaded)+" offloaded";
+  heading.textContent = "Main-block weights · "+fmt(data.total)+" total";
+  const storage = plan.display_storage_components || plan.storage_components;
+  const native = storage?.native_int8_main_weights_gib;
+  const nativeGpu = storage?.native_int8_gpu_main_weights_gib;
+  const compare = plan.precision === "refined_int4" && Number.isFinite(native) && native > data.total &&
+    Number.isFinite(nativeGpu) && nativeGpu >= data.gpu;
+  comparison.hidden = !compare;
+  comparison.textContent = compare ? fmt(native-data.total)+" smaller than INT8 · "+fmt(nativeGpu-data.gpu)+" less GPU weight storage at the same swap count" : "";
+  bar.setAttribute("aria-label",gpuText.textContent+"; "+ramText.textContent);
+  host.title = "Main-block storage only, already included in the training estimate. Offloaded weight size is not total system RAM usage; CPU master copies may overlap GPU ring weights.";
+}
+
+// VRAM_LABEL_MATH_BEGIN
+function vramPlanLabel(plan) {
+  if (!plan) return "";
+  if (plan.finetune) return "Fine-tune · "+(plan.ft_window_count ? plan.ft_window_count+" rotation window(s)" : "No reference layout")+
+    (plan.ft_streamed ? " · streamed frozen blocks" : "");
+  const precision = plan.precision === "refined_int4" ? "Refined INT4" :
+    typeof plan.precision === "string" ? plan.precision.toUpperCase() : "";
+  const resolved = Number.isInteger(plan.swap) && plan.swap >= 0;
+  const swap = resolved ? "Block swap: "+(plan.swap_auto ?
+    (plan.auto_no_fit ? "Auto (no fit; "+plan.swap+"-block candidate)" : "Auto ("+plan.swap+" blocks)") : plan.swap+" blocks") :
+    plan.swap_auto ? "Block swap: Auto (unresolved)" : "Block swap unresolved";
+  return [precision && (plan.precision_auto ? "Auto: "+precision : precision),swap].filter(Boolean).join(" · ");
+}
+function vramSpillStatus(plan, c) {
+  if (plan?.finetune || plan?.video_reference) return {tone:"muted",text:"Reference budget · actual fit unverified"};
+  if (!c || c.freeHeadroom === null || !Number.isFinite(c.freeHeadroom))
+    return {tone:"muted",text:"Spill risk unknown · free VRAM unavailable"};
+  if (plan?.gpu_storage_fit === false || c.spillEstimate > 1e-8)
+    return {tone:"danger",text:c.spillEstimate > 0
+      ? (plan?.estimate_launch_allowed ? "Estimated VRAM spill risk · launch allowed" : "Estimated to exceed dedicated VRAM")
+      : "Model storage exceeds free VRAM"};
+  if (plan?.eligibility_reason || (plan?.host_fit === false && !plan?.estimate_launch_allowed))
+    return {tone:"muted",text:"Training blocked · see launch details"};
+  if (c.launchOver > 0 || plan?.auto_no_fit || (plan?.estimate_launch_allowed && !plan?.fits))
+    return {tone:"caution",text:plan?.estimate_launch_allowed ? "Memory estimate unverified · launch allowed" : plan?.manual_vram_advisory ?
+      "Estimated to fit in VRAM · manual launch warning" :
+      "Estimated to fit in VRAM · launch safety budget not met"};
+  const launchHeadroom = Number.isFinite(plan?.peak_gb) && Number.isFinite(plan?.free_gb)
+    ? plan.free_gb - plan.peak_gb : c.freeHeadroom;
+  if (Math.min(c.freeHeadroom, launchHeadroom) < .5)
+    return {tone:"caution",text:"Tight VRAM fit · spill risk if usage increases"};
+  return {tone:"good",text:"Estimated to fit in dedicated VRAM"};
+}
+function vramLaunchWarning(plan, c) {
+  if (!plan || !c) return "";
+  const fmt = n => n.toFixed(2)+" GiB";
+  const reasons = [];
+  if (c.launchOver > 0) reasons.push(fmt(c.launchOver)+" launch-budget shortfall");
+  if (plan.host_fit === false) reasons.push("system RAM over budget");
+  if (plan.gpu_storage_fit === false) reasons.push("GPU weight storage exceeds available VRAM");
+  if (!reasons.length) return plan.auto_no_fit ? "Auto: no fitting configuration." : "";
+  const fixed = plan.precision_auto && !plan.swap_auto && Number.isInteger(plan.swap) && plan.swap >= 0;
+  const prefix = plan.auto_no_fit ? (fixed ? "Auto precision: no fit at "+plan.swap+" fixed swap blocks. " : "Auto: no fitting configuration. ") : "";
+  return prefix+reasons.join(" · ")+".";
+}
+// VRAM_LABEL_MATH_END
+
+// VRAM_RECOMMENDATIONS_BEGIN
+function vramReductionActions(plan, capacity, values, keys) {
+  if (!plan || plan.finetune || !capacity || !values || !((capacity.over > 0) || (capacity.launchOver > 0) || plan.gpu_storage_fit === false)) return [];
+  // Do not change the architecture or training method of a resumed checkpoint.
+  const resumed = !!String(values.RESUME_TRAINING || "").trim();
+  const actions = [];
+  const batch = Number(plan.pictures);
+  const rank = Number(values.NETWORK_DIM);
+  const alpha = Number(values.NETWORK_ALPHA);
+  const standardLora = !String(values.NETWORK_TYPE || "").startsWith("LoKR");
+  const measuredKrea = plan.measured_hint_scope === "krea2" && standardLora;
+  // Preserve rank, optimizer and resolution first. Krea 2 accepts 0–26 swaps.
+  if (!resumed && keys.includes("KREA2_TRAINING_METHOD") && keys.includes("BLOCKS_SWAP") &&
+      !plan.swap_auto && Number.isInteger(plan.swap) && plan.swap >= 0 && plan.swap < 26 &&
+      plan.host_fit !== false && (capacity.launchOver > 0 || capacity.over > 0 || plan.gpu_storage_fit === false)) {
+    actions.push({label:"Use Auto block swap",hint:"Let the planner find the fewest swapped blocks that fit both memory budgets.",values:{BLOCKS_SWAP:"Auto (detect from GPU)"}});
+  }
+  if (!resumed && standardLora && keys.includes("KREA2_TRAINING_METHOD") &&
+      String(values.KREA2_TRAINING_METHOD || "Standard") === "Standard" && !plan.conditional_preview &&
+      batch === 1 && !plan.batch_auto) {
+    actions.push({label:"Use Global replay",hint:"Use a lighter block-by-block training method; recheck compatibility.",values:{KREA2_TRAINING_METHOD:"Global replay"}});
+  }
+  if (!resumed && standardLora && keys.includes("NETWORK_DIM") && Number.isInteger(rank) && rank > 4) {
+    const next = [64,32,16,8,4].find(n=>n<rank);
+    if (next && Number.isFinite(alpha) && alpha > 0) {
+      const nextAlpha = Number((alpha*next/rank).toPrecision(8));
+      if (nextAlpha > 0) actions.push({label:"Lower rank to "+next,hint:"Reduces adapter memory and capacity; scales alpha proportionally.",
+        values:{NETWORK_DIM:String(next),NETWORK_ALPHA:String(nextAlpha)}});
+    }
+  }
+  if (keys.includes("BATCH_SIZE") && !plan.batch_auto && batch > 1) {
+    actions.push({label:"Lower batch to 1",hint:measuredKrea?"At about 1 MP, batch 2 used 2.46 GiB more allocator memory; batch 4 paged into RAM on the 4070 Ti.":"Reduces per-step activation memory.",values:{BATCH_SIZE:"1"}});
+  }
+  if (measuredKrea && !resumed) {
+    if (keys.includes("FAMILY_EMA_CPU") && !values.FAMILY_EMA_CPU && String(values.FAMILY_EMA||"").toLowerCase() !== "off" && values.FAMILY_EMA) {
+      actions.push({label:"Move EMA to CPU",hint:"Measured 0.47 GiB lower training allocator peak at rank 32; increases host RAM use.",values:{FAMILY_EMA_CPU:true}});
+    }
+    const mp=Number(values.DATASET_MEGAPIXELS), nextMp=[1,.75,.5,.25].find(n=>n<mp);
+    if (keys.includes("DATASET_MEGAPIXELS") && nextMp) {
+      actions.push({label:"Lower resolution to "+nextMp+" MP",hint:"Muon-ME at rank 32 measured about 0.5–0.62 GiB training savings per 0.25 MP; preview memory is independent.",values:{DATASET_MEGAPIXELS:String(nextMp)}});
+    }
+    if (keys.includes("FAMILY_PRECISION") && plan.precision==="int8") {
+      actions.push({label:"Consider Refined INT4",hint:"Measured 0.30 GiB lower training allocator peak at 26 swaps; savings increase with resident packed weights. Requires the Refined archive.",values:{FAMILY_PRECISION:"Refined INT4"}});
+    }
+    const cap=Number(values.PURESOAP_BOUND);
+    if (String(values.OPTIMIZER_TYPE||"").toLowerCase()==="puresoap" && cap>=1536 && keys.includes("PURESOAP_BOUND")) {
+      const args=String(values.OPTIMIZER_ARGS||"").trim();
+      const lower=args.match(/(?:^|\s)max_precond_dim=\d+(?=\s|$)/)?args.replace(/(^|\s)max_precond_dim=\d+(?=\s|$)/,"$1max_precond_dim=512"):(args?args+" ":"")+"max_precond_dim=512";
+      actions.push({label:"Use PureSOAP cap 512",hint:"512 and 1024 produced healthy previews; 1536/2048 had numerical failures. Wide-cap corrections need CUDA verification.",values:{PURESOAP_BOUND:"512",OPTIMIZER_ARGS:lower}});
+    }
+  }
+  return actions;
+}
+// VRAM_RECOMMENDATIONS_END
+
+function renderTotalVram(host, plan) {
+  if (!host) return;
+  if (!host._view) {
+    const notice = el("div",{class:"vram-refresh-note",role:"status"});
+    const summary = el("div",{class:"vram-summary-slot"});
+    const bar = el("div",{class:"total-vram-bar",role:"img"});
+    const barFrame = el("div",{class:"total-vram-viewport"},bar);
+    const residency = el("div",{class:"vram-residency"});
+    const lower = el("div",{class:"vram-lower-slot"});
+    host.append(notice,summary,barFrame,residency,lower);
+    host._view = {notice,summary,bar,barFrame,residency,lower};
+  }
+  const {notice,summary,bar,barFrame,residency,lower} = host._view;
+  const wasOpen = lower.querySelector("details")?.open ?? !!S._vramDetailsOpen;
+  const c = vramCapacityBreakdown(plan);
+  const fmt = n => n.toFixed(2) + " GiB";
+  if (!c) {
+    const pending = !!(plan && plan.pending);
+    const previous = pending && !!bar._valid;
+    notice.textContent = pending ? (previous ? "Updating estimate…" : "Estimating total VRAM…") :
+      plan && plan.optimizer_only ? "Auto batch resolved at Start. Batch-one candidate: "+vramPlanLabel(plan)+"." :
+      plan && plan.reason ? plan.reason :
+      "Total VRAM estimate unavailable for this configuration.";
+    if (!pending && refinedInt4NeedsSetup(S.family,S.values,S.prefs,plan)) {
+      notice.append(el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
+    }
+    if (plan && plan.action && !pending) {
+      const action = plan.action;
+      notice.append(el("div",{},el("button",{type:"button",class:"btn btn-sm",text:action.label,onclick:()=>{
+        Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
+      }})));
+    }
+    notice.hidden = false;
+    summary.hidden = barFrame.hidden = lower.hidden = !previous;
+    if (!previous) residency.hidden = true;
+    host.classList.toggle("vram-updating",previous);
+    // A retained graph is an earlier configuration; its action buttons are stale.
+    if (previous) lower.querySelectorAll("button").forEach(button=>button.disabled=true);
+    if (!previous) { summary.replaceChildren(); lower.replaceChildren(); if (!pending) bar._valid = false; }
+    // Even without a calibrated GPU capacity bar, retain any known launch
+    // and host requirements for a resolved, non-optimizer-only plan.
+    if (!pending && plan && !plan.unavailable && !plan.optimizer_only) {
+      const info = blockSwapMemorySummary(plan);
+      for (const warning of info.warnings) {
+        if (plan.auto_no_fit && warning.text === "Auto: no fitting configuration within the launch budget") continue;
+        notice.append(el("div",{class:"block-memory-warning block-memory-"+warning.tone,text:warning.text}));
+      }
+      const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
+      detail.open = !!S._vramDetailsOpen;
+      detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
+      detail.append(compactLaunchDetails(plan,info));
+      const advanced = launchAdvancedDetails();
+      advanced.append(memoryPlannerDetails(plan,info,{consolidated:true}));
+      if (plan.auto_no_fit) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Auto: no fitting configuration within the launch budget."}));
+      detail.append(advanced);
+      lower.append(detail); lower.hidden=false;
+    }
+    return;
+  }
+  const launchWarning = vramLaunchWarning(plan,c);
+  const plannerSummary = blockSwapMemorySummary(plan);
+  notice.hidden = !(plan.reference_only || plan.conditional_batch_preview || plan.conditional_preview || plan.optimizer_unqualified || plan.eligibility_reason ||
+    plan.host_fit === false || plan.gpu_storage_fit === false || (plan.fits === false && !plannerSummary.warnings.length));
+  notice.replaceChildren();
+  if (plan.archive_download_required) {
+    notice.hidden = false;
+    notice.append(el("div",{text:"Refined INT4 memory estimate — archive downloads on first use."}),
+      el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
+  }
+  if (plan.reference_only) notice.append(el("div",{text:plan.reference_reason || "Reference estimate only; training fit is not verified."}));
+  if (plan.conditional_batch_preview) notice.append(el("div",{text:"Batch-one reference — final Auto batch resolves at Start."}));
+  if (plan.conditional_preview) {
+    notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
+    if (plan.action) notice.append(el("button",{type:"button",class:"btn btn-sm",text:plan.action.label,onclick:()=>{
+      Object.assign(S.values,plan.action.values); syncInputs(Object.keys(plan.action.values)); refreshStateSoon(); saveStateSoon();
+    }}));
+  }
+  if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
+  else if (plan.optimizer_unqualified) notice.append(el("div",{class:"total-vram-over",text:"Optimizer estimate only — Refined INT4 optimizer has no supported LoRA memory model to train."}));
+  if (plan.host_fit === false) notice.append(el("div",{class:plan.estimate_launch_allowed?"optimizer-vram-sub":"total-vram-over",text:plan.estimate_launch_allowed?"Estimated system RAM shortfall — launch allowed":"Insufficient system RAM"}));
+  if (plan.gpu_storage_fit === false) notice.append(el("div",{class:"total-vram-over",text:"Model weights exceed free VRAM"}));
+  if (plan.fits === false && plannerSummary.warnings.some(w=>w.text==="Launch requirements not met")) {
+    notice.hidden=false;
+    notice.append(el("div",{class:"total-vram-over",text:"Launch requirements not met"}));
+  }
+  summary.hidden = barFrame.hidden = lower.hidden = false;
+  host.classList.remove("vram-updating");
+  summary.replaceChildren();
+  lower.replaceChildren();
+  const budget = c.card !== null ? "/ "+fmt(c.card) : "capacity unknown";
+  const spill = vramSpillStatus(plan,c);
+  const compact=!!host.closest(".training-core-card"), secondary=[];
+  const diagnostic=node=>{if(compact)secondary.push(node);else summary.append(node);};
+  summary.append(el("div",{class:"total-vram-summary"},
+    el("b",{text:fmt(c.combined)}),el("span",{text:budget})));
+  if(!compact) diagnostic(el("div",{class:"optimizer-vram-sub",text:(plan.launch_budget_display ? "Launch budget: " : "Training: ")+fmt(c.total)+
+    (c.occupied===null?" · existing GPU use unknown":" · existing use: "+fmt(c.occupied))}));
+  summary.append(el("div",{class:"vram-spill-status vram-spill-"+spill.tone,text:spill.text}));
+  if (c.launchFree !== null && (!compact || c.freeHeadroom<0)) {
+    (c.freeHeadroom<0?node=>summary.append(node):diagnostic)(el("div",{class:"total-vram-status"},
+      el("span",{text:fmt(c.launchFree)+" currently free"}),
+      el("b",{text:fmt(Math.abs(c.freeHeadroom))+(c.freeHeadroom>=0?" headroom":" short")})));
+  }
+  if (c.launchOver > 0) summary.append(el("div",{class:"optimizer-vram-sub",
+    text:fmt(c.launchOver)+" over launch budget (includes safety allowances)"+
+      (plan.estimate_launch_allowed ? " · launch allowed" : plan.manual_vram_advisory ? " · manual launch allowed" : "")}));
+  summary.append(el("div",{class:"optimizer-vram-sub",text:vramPlanLabel({...plan,auto_no_fit:false})+
+    (plan.auto_no_fit?(plan.estimate_launch_allowed?" · estimate warning":" · candidate only"):"")}));
+  if (Number.isInteger(plan.pictures) && plan.pictures >= 1) {
+    const batch = plan.batch_auto ? "Auto ("+plan.pictures+")" : String(plan.pictures);
+    (plan.pictures>1&&plan.batch_memory_calibrated===false?node=>summary.append(node):diagnostic)(el("div",{class:"optimizer-vram-sub",text:"Batch size: "+batch+
+      (plan.pictures > 1 && plan.batch_memory_calibrated === false ? " · batch memory not calibrated" : "")}));
+  }
+  const adapter = plan.optimizer_components;
+  if (adapter && !c.partitioned && Number.isFinite(adapter.weights_gib) && adapter.weights_gib >= 0) {
+    diagnostic(el("div",{class:"total-vram-status",title:"Absolute LoRA weights, already included in the training estimate; not an additional charge."},
+      el("span",{class:"optimizer-vram-name"},el("span",{class:"total-vram-swatch vram-color-weights","aria-hidden":"true"}),
+        el("span",{text:"Rank "+adapter.rank+" · LoRA weights"+(adapter.exact_targets ? "" : " (approx.)")})),
+      el("b",{text:fmt(adapter.weights_gib)})));
+  }
+  updateVramStack(bar,c.rows,c.scale,c.capacity,c.over);
+  // Keep a single primary capacity bar. Model residency is an optional
+  // detail, not a second competing total.
+  bar._valid = true;
+  const legend = el("div",{class:"total-vram-legend"});
+  const shortLabels = {base:Number.isFinite(plan.display_peak_gb) ? "Reference training peak"+(c.adjusted?" (net)":"") :
+    plan.provisional || c.aggregate ? "Combined training peak" :
+    "Model + reference training"+(c.adjusted ? " (net)" : ""),
+    model:"Main-block weights (GPU)",runtime:"Other model & training memory",
+    batch:"Additional batch memory",adapter:"Adapter adjustment",workspace:"Workspace adjustment",compile:"Compile allowance",
+    weights:"LoRA weights",gradients:"Gradients",state:"Optimizer state",
+    ema:"EMA",existing:"Windows & other apps"};
+  for (const r of c.rows) {
+    // Free capacity is the black remainder, not a memory consumer.
+    if (r.value <= 0 || r.color === "headroom") continue;
+    legend.append(el("div",{class:"total-vram-item",title:r.label+": "+fmt(r.value)},
+      el("span",{class:"total-vram-swatch vram-color-"+r.color,"aria-hidden":"true"}),
+      el("span",{text:shortLabels[r.color] || r.label}),el("b",{text:fmt(r.value)})));
+  }
+  lower.append(legend);
+  const detail = el("details",{class:"total-vram-detail"},el("summary",{text:"Launch & memory details"}));
+  detail.open = wasOpen;
+  detail.addEventListener("toggle",()=>{S._vramDetailsOpen=detail.open;});
+  detail.append(compactLaunchDetails(plan,plannerSummary));
+  const advanced = launchAdvancedDetails();
+  advanced.append(...secondary);
+  advanced.append(memoryPlannerDetails(plan,plannerSummary,{consolidated:true}));
+  if (c.launchFree !== null) {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Configured safety margin: "+fmt(plan.margin_gb || 0)+
+      (plan.launch_budget_display ? " · included in graph" : " · additional conservative difference: "+fmt(Math.max(0,c.launchRequired-c.total-(plan.margin_gb || 0))))}));
+  }
+  if (plan.display_calibration === "matched_replay_delta") {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:(plan.launch_budget_display ? "Matched replay training reference (separate from the launch graph): "+fmt(plan.display_peak_gb)+". " : "")+"Both precisions use the native training reference; Refined INT4 adjusts for paired reserved-memory observations and resident weight bytes. Not a measured dedicated-memory peak."}));
+    if (plan.runtime_allowance_gib > 0) advanced.append(el("div",{class:"optimizer-vram-sub",text:fmt(plan.runtime_allowance_gib)+" unmeasured device allowance retained in conservative launch model, not an additional measured allocation."}));
+  }
+  const portable = plan.portable_memory_reference;
+  if (portable?.advisory_only && Number.isFinite(portable.source_reserved_peak_gib) &&
+      Number.isFinite(portable.source_device_peak_gib) && Number.isFinite(portable.source_card_gib)) {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Comparable measured workload ("+portable.source_gpu+", "+fmt(portable.source_card_gib)+"): "+
+      fmt(portable.source_reserved_peak_gib)+" allocator reserved; "+fmt(portable.source_device_peak_gib)+
+      " source device peak ("+portable.timed_steps+" timed steps)."}));
+    if (Number.isFinite(portable.target_allocator_headroom_gib)) {
+      const h = portable.target_allocator_headroom_gib;
+      advanced.append(el("div",{class:"optimizer-vram-sub",text:
+        "Destination allocator-only comparison: "+fmt(Math.abs(h))+(h >= 0 ? " remaining" : " short")+
+        " after the configured margin. Runtime overhead and actual cached shapes are unverified."}));
+    }
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Portable reference only: no verified swap/compile resolution or per-block savings; the launch estimate and Auto placement are unchanged."}));
+  }
+  const local = plan.local_calibration;
+  if (local && Number.isFinite(local.training_reserved_gib)) {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Local observation: "+fmt(local.training_reserved_gib)+" training allocator reserved peak ("+
+      local.runs+" matching run(s)). Advisory only; resolved runtime may differ."}));
+  } else if (local?.variants?.length > 1) {
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:
+      "Local observations: "+local.runs+" run(s), "+local.variants.length+
+      " distinct runtime configurations; no combined peak."}));
+  }
+  if (plan.measured_phase_reference) {
+    const m=plan.measured_phase_reference;
+    advanced.append(el("div",{class:"optimizer-vram-sub",text:"Dec 9 RTX 4070 Ti screening: independent load "+fmt(m.load)+", train "+fmt(m.train)+", preview "+fmt(m.preview)+" estimates include observed device-overhead allowances. Allocator training reference "+fmt(m.allocator_train)+". Extrapolation remains provisional."}));
+    if (m.batch_paging_risk) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Batch 4 paged heavily in the matched calibration (5.31 GiB shared GPU memory, 657 s/it). Lower batch before increasing swap."}));
+  }
+  if (launchWarning) advanced.append(el("div",{class:"optimizer-vram-sub",text:launchWarning}));
+  const keys = (S.fam?.form?.sections || []).flatMap(s=>s.rows || []).filter(Boolean).map(r=>r.key);
+  const actions = vramReductionActions(plan,c,S.values,keys);
+  if (actions.length) {
+    const help = el("div",{class:"vram-reduction-actions"},el("b",{text:"Reduce VRAM usage"}),
+      el("div",{class:"optimizer-vram-sub",text:"Try one change to recalculate the estimate; savings are not guaranteed."}));
+    for (const action of actions) {
+      help.append(el("button",{type:"button",class:"btn btn-sm",text:action.label,title:action.hint,onclick:()=>{
+        Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
+        help.querySelectorAll("button").forEach(b=>b.disabled=true);
+      }}));
+    }
+    detail.append(help);
+  }
+  if (!plan.exact_targets || plan.provisional || plan.phase_estimate_source) lower.append(el("div",{class:"optimizer-vram-sub",text:
+    [plan.phase_estimate_source === "calibrated_phases" ? "Calibrated phase estimate" :
+      plan.phase_estimate_source === "provisional_joint_phases" ? "Provisional phase estimate · not calibrated for this recipe" :
+      plan.phase_estimate_source === "family_reference" ? "Family reference estimate" :
+      plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
+  advanced.append(residency);
+  updateVramResidency(residency,plan);
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.measured_phase_reference ? "Graph uses separate measured-reference phase estimates and the configured margin; current device use is added once." : plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. No fixed device allowance; actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?
+    "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
+    (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
+     "Provisional combined phase estimate; component allocations are not separately calibrated.") :
+    c.aggregate ? "Combined estimate; detailed allocation breakdown unavailable." :
+    "Baseline includes model and reference training. Adjustments are relative, not separate absolute allocations."}));
+  if (c.adjusted) advanced.append(el("div",{class:"optimizer-vram-sub",text:"Reductions are already subtracted from the baseline segment."}));
+  for (const [label,value] of c.reductions) {
+    advanced.append(el("div",{class:"total-vram-item total-vram-reduction"},
+      el("span",{text:"−","aria-hidden":"true"}),el("span",{text:label}),el("b",{text:"−"+fmt(-value)})));
+  }
+  const weights = vramWeightResidency(plan);
+  if (weights && weights.hostMasters !== null && !Number.isFinite(plan.storage_components?.host_masters_gib)) advanced.append(el("div",{class:"optimizer-vram-sub",
+    text:"CPU master weight copies: "+fmt(weights.hostMasters)+" (includes overlapping ring copies; not additive to GPU storage)."}));
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:"Block swap is already included in the training peak. Main-block GPU storage is partitioned out of the reference segment where possible; other training memory is a combined residual, not individually measured allocations. Offloaded weights are not added to the GPU total."}));
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:"Capacity bar includes device-wide existing VRAM use (installed minus free), not a per-app measurement. Explicit launch margin is separate. The fixed track represents installed GPU capacity; black is unused estimated capacity, and a red extension beyond its right edge indicates estimated overflow. Spill risk compares training to currently free VRAM. Other memory is a residual, not measured activation/CUDA allocations. Optimizer workspace is a transient peak shown separately in Optimizer. Actual training peaks and Windows shared-memory behavior may differ."}));
+  detail.append(advanced);
+  lower.append(detail);
+}
+
+// SYSTEM_RAM_BUDGET_BEGIN
+function systemRamBudget(plan) {
+  const finite=n=>Number.isFinite(n)&&n>=0;
+  const total=finite(plan?.host_total_gib)&&plan.host_total_gib>0?plan.host_total_gib:null;
+  const available=finite(plan?.host_available_gib)?Math.min(plan.host_available_gib,total??Infinity):null;
+  const phases=[];
+  const p=plan?.phase_peaks;
+  const requiredKeys=plan?.preview_enabled?["load","train","preview"]:["load","train"];
+  if(p&&requiredKeys.every(k=>finite(p[k]?.host_gib))){
+    for(const [key,label] of [["load","Load"],["train","Training"],["preview","Preview"]])
+      if(requiredKeys.includes(key))phases.push({key,label,value:p[key].host_gib});
+  }
+  const peak=phases.length?Math.max(...phases.map(r=>r.value)):null;
+  const budget=finite(plan?.host_peak_gib)?plan.host_peak_gib:null;
+  // The backend launch budget is authoritative. Never infer a fit from a partial phase estimate.
+  const margin=finite(plan?.host_margin_gib)?plan.host_margin_gib:null;
+  const occupied=total!==null&&available!==null?total-available:null;
+  const remaining=available!==null&&budget!==null?available-budget:null;
+  const phaseConsistent=peak!==null&&budget!==null&&margin!==null&&Math.abs(peak+margin-budget)<.001;
+  const fit=plan?.host_fit===false||remaining!==null&&remaining<0?false:
+    plan?.host_fit===true&&remaining!==null?true:null;
+  return {total,available,occupied,peak,budget,margin,remaining,phases,phaseConsistent,fit};
+}
+// SYSTEM_RAM_BUDGET_END
+
+function renderSystemRam(host, plan) {
+  if(!host)return;
+  if(!host._view){
+    const note=el("div",{class:"vram-refresh-note",role:"status"});
+    const summary=el("div",{class:"vram-summary-slot"});
+    const rows=el("div",{class:"vram-optimizer-rows"});
+    const detail=el("details",{class:"system-ram-details"},el("summary",{text:"Phase estimates & assumptions"}),rows);
+    host.append(note,summary,detail);
+    host._view={note,summary,rows,detail,items:{},valid:false};
+  }
+  const v=host._view;
+  if(plan?.pending){
+    v.note.hidden=false;
+    v.note.textContent=v.valid?"Updating · previous RAM estimate":"Estimating system RAM…";
+    return;
+  }
+  v.note.hidden=true;
+  v.summary.replaceChildren();
+  const fmt=n=>n.toFixed(2)+" GiB";
+  const finite=n=>Number.isFinite(n)&&n>=0;
+  const c=systemRamBudget(plan);
+  const values=[];
+  const line=(label,value)=>el("div",{class:"system-ram-line"},el("span",{text:label}),el("b",{text:value}));
+  if(c.budget!==null){
+    v.summary.append(el("div",{class:"total-vram-summary"},
+      el("b",{text:fmt(c.budget)}),el("span",{text:"Additional launch budget · estimated"})));
+    const status=c.fit===false?"Insufficient RAM":c.fit===true?"Within RAM budget":"RAM fit unverified";
+    const statusRow=el("div",{class:"system-ram-status"+(c.fit===false?" system-ram-warning":"")},
+      el("span",{text:status}),el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"}));
+    v.summary.append(statusRow);
+    if(c.total!==null&&c.occupied!==null){
+      // Model demand and margin occupy the same physical RAM track as unavailable memory.
+      // Cap segment widths at remaining capacity; explicitly report any overflow below.
+      const track=el("div",{class:"system-ram-track",role:"img",
+        "aria-label":fmt(c.occupied)+" currently unavailable, "+fmt(c.budget)+" additional launch budget"});
+      let room=c.total;
+      const add=(cls,n)=>{
+        const width=Math.min(room,Math.max(0,n));
+        room-=width;
+        if(width>0)track.append(el("span",{class:cls,style:"width:"+(100*width/c.total)+"%"}));
+      };
+      add("vram-color-existing",c.occupied);
+      if(c.phaseConsistent){add("vram-color-adapter",c.peak);add("vram-color-margin",c.margin);}
+      else add("vram-color-adapter",c.budget);
+      v.summary.append(track);
+      const breakdown=el("div",{class:"system-ram-breakdown"});
+      breakdown.append(line("Currently unavailable",fmt(c.occupied)));
+      if(c.phaseConsistent){
+        breakdown.append(line("Modeled peak (incl. allowances)",fmt(c.peak)),line("Launch safety margin",fmt(c.margin)));
+      }else breakdown.append(line("Additional launch budget",fmt(c.budget)));
+      if(c.remaining!==null)breakdown.append(line(c.remaining<0?"Over budget":"Available after launch budget",fmt(Math.abs(c.remaining))));
+      v.summary.append(breakdown);
+    }else if(c.available!==null){
+      v.summary.append(line("Currently available",fmt(c.available)));
+      if(c.remaining!==null)v.summary.append(line(c.remaining<0?"Over budget":"Available after launch budget",fmt(Math.abs(c.remaining))));
+    }
+    if(!c.phaseConsistent&&c.phases.length)
+      v.summary.append(el("div",{class:"optimizer-vram-sub system-ram-warning",text:"Phase estimates do not reconcile with the launch budget."}));
+    values.push(...c.phases);
+    if(finite(plan?.ema_cpu_host_gib))values.push({key:"ema_cpu_gib",label:"CPU EMA (included in phase peaks)",value:plan.ema_cpu_host_gib});
+  }else if(plan?.host_components){
+    const h=plan.host_components;
+    for(const [key,label] of [["offloaded_weights_gib","Offloaded main-block weights"],["cpu_master_gib","CPU master copies"],
+      ["staging_max_gib","Staging maximum"],["replay_snapshots_gib","Replay snapshots (modeled)"],
+      ["selective_anchor_gib","Selective anchors"],["selective_probe_cpu_gib","Selective probe buffers (modeled)"],
+      ["ema_cpu_gib","CPU EMA shadow & staging (modeled)"],["schedule_free_backup_gib","Schedule-Free export backup"],
+      ["swap_host_payload_gib","Swap weight storage (modeled)"],["swap_staging_gib","Swap staging (modeled)"]])
+      if(finite(h[key]))values.push({key,label,value:h[key]});
+    v.summary.append(el("div",{class:"total-vram-summary"},el("b",{text:"Peak unknown"}),
+      el("span",{text:c.total===null?"Capacity unknown":fmt(c.total)+" usable RAM"})));
+    if(c.available!==null)v.summary.append(line("Currently available",fmt(c.available)));
+    if(c.fit===false)v.summary.append(el("div",{class:"system-ram-warning",text:"Insufficient RAM for known requirements"}));
+    v.summary.append(el("div",{class:"optimizer-vram-sub",text:"Partial storage estimates only. No complete RAM peak is calibrated."}));
+  }else{
+    v.note.hidden=false;
+    v.note.textContent=plan?.reason||"System RAM estimate unavailable for this configuration.";
+  }
+  const method={standard:"Standard",global_replay:"Global replay",selective_global_replay:"Selective Global Replay"}[plan?.training_method];
+  if(method&&values.length)v.summary.append(el("div",{class:"optimizer-vram-sub",text:method+" · "+vramPlanLabel(plan)}));
+  for(const item of Object.values(v.items))item.line.hidden=true;
+  // The capacity track is the overview. Phase values are separate alternatives, never additive.
+  for(const r of values){
+    let item=v.items[r.key];
+    if(!item){
+      const value=el("b");
+      const row=el("div",{class:"system-ram-line"},el("span",{text:r.label}),value);
+      v.rows.append(row);
+      item=v.items[r.key]={line:row,value};
+    }
+    item.line.hidden=false;
+    item.value.textContent=fmt(r.value);
+  }
+  if(!v.assumptions){
+    v.assumptions=el("div",{class:"optimizer-vram-sub system-ram-assumptions"});
+    v.detail.append(v.assumptions);
+  }
+  const assumptions=[];
+  if(c.phases.length){
+    assumptions.push("Conservative additional RAM requirements, not measured process peaks. Phases are alternatives, not additive.");
+    if(finite(plan?.host_allowance_gib))assumptions.push("Training includes a "+fmt(plan.host_allowance_gib)+" engineering allowance; loading can include the offloader reserve.");
+    if(c.margin!==null)assumptions.push("The separate "+fmt(c.margin)+" launch margin is not included in phase values.");
+    assumptions.push("Actual RAM use may differ; phase-specific host measurements are not calibrated.");
+  }else if(values.length)assumptions.push("Known or modeled storage components can overlap. Do not add them to estimate total RAM.");
+  v.assumptions.textContent=assumptions.join(" ");
+  v.valid=c.budget!==null||values.length>0;
+  v.summary.hidden=!v.valid;
+  v.detail.hidden=!values.length;
+}
+
+// Keep the last completed estimate across form rebuilds, but never reuse it
+// for a different configuration. This is display state, not a launch budget.
+function memoryEstimateIdentity(kind) {
+  // Keep unknown/new settings conservative. Only exclude fields known not to
+  // contribute to batch_plan.request/run_for or its model/GPU dependencies.
+  const unrelated = new Set(["__preset","__opt_args","__prodigyplus_previous","SAMPLE_SEED","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
+    "SAMPLE_EVERY_N_EPOCHS","SAMPLE_LATER","SAMPLE_UNTIL_EPOCH","SAMPLE_EVERY_AFTER"]);
+  const values = Object.fromEntries(Object.entries(S.values || {}).filter(([key])=>!unrelated.has(key)));
+  // The planner uses prompt presence, not its text. Resolution and enabled
+  // state remain dependencies, as do all unfamiliar family-specific options.
+  values.SAMPLE_PROMPT = !!(values.SAMPLE_ENABLED && String(values.SAMPLE_PROMPT || "").trim());
+  // model_keys includes training adapters and option-dependent files as well
+  // as the base model. If the schema lacks it, retain all model preferences.
+  const prefs = Array.isArray(S.fam?.model_keys) ? Object.fromEntries(
+    S.fam.model_keys.map(key=>[key,S.prefs?.[key] || ""])) : (S.prefs || {});
+  const ordered = obj => Object.fromEntries(Object.entries(obj || {}).sort(([a],[b])=>a.localeCompare(b)));
+  const settings = S.set || {};
+  return JSON.stringify([S.family,kind,S.imageFolder,ordered(values),ordered(prefs),
+    settings.cuda_device,settings.helper_local_gpu,settings.vram_margin_gb,settings.cache_dir,
+    Object.entries(settings).filter(([key])=>key.startsWith("reclaim_")).sort(([a],[b])=>a.localeCompare(b))]);
+}
+function renderKreaBatchMemoryNote(plan) {
+  if (S.family !== "krea2") return;
+  const note = $("note_BATCH_SIZE");
+  if (!note || S.state?.disabled?.includes("BATCH_SIZE")) return;
+  // Keep the ordinary Auto-batch explanation, not a second precision planner.
+  if (String(S.values?.BATCH_SIZE || "").toLowerCase() === "auto") return;
+  let message = "";
+  if (plan && !plan.pending && !plan.busy && !plan.unavailable &&
+      Number(S.values?.BATCH_SIZE) > 1 && !plan.reference_only && !plan.conditional_preview) {
+    if (plan.auto_no_fit || (plan.fits === false && !plan.eligibility_reason)) {
+      message = plan.estimate_launch_allowed ? "Estimated memory shortfall — training can start. Monitor VRAM and RAM." : "Memory estimate does not fit. Reduce batch size, rank or resolution, or inspect the memory details.";
+    } else if (plan.precision_auto && plan.precision === "refined_int4" && plan.fits) {
+      message = "Auto selected Refined INT4 to fit available memory.";
+    }
+  }
+  note.textContent = message;
+}
+function renderOptimizerVram(plan, kind) {
+  renderKreaBatchMemoryNote(plan);
+  const identity = memoryEstimateIdentity(kind);
+  if (S._lastMemoryEstimate?.identity !== identity) S._lastMemoryEstimate = null;
+  if (plan && !plan.pending && !plan.busy &&
+      (!plan.unavailable || plan.optimizer_components || (plan.finetune && Number.isFinite(plan.ft_window_weights_gib)))) {
+    S._lastMemoryEstimate = {identity,plan};
+  } else if (plan && !plan.pending && !plan.busy) {
+    S._lastMemoryEstimate = null;
+  }
+  const retained = !!(plan?.busy && S._lastMemoryEstimate);
+  if (retained) plan = S._lastMemoryEstimate.plan;
+  const panel = document.querySelector("#trainingMemoryVisualizer");
+  if (!panel) return;
+  panel.hidden = false;
+  const views = panel._memoryViews;
+  if (!views) return;
+  if (retained && panel._displayedMemoryPlan === plan) {
+    // The last complete graph is already mounted: no redraw or animation reset.
+    markRetainedMemoryEstimate(panel, views, true);
+    return;
+  }
+  panel._displayedMemoryPlan = plan;
+  renderTotalVram(views.total, plan);
+  renderSystemRam(views.ram, plan);
+  markRetainedMemoryEstimate(panel, views, retained);
+  const host = views.optimizer;
+  if (!host._view) {
+    const notice = el("div",{class:"vram-refresh-note",role:"status"});
+    const subtitle = el("div",{class:"optimizer-vram-sub"});
+    const rows = el("div",{class:"vram-optimizer-rows"});
+    const footer = el("div",{class:"optimizer-vram-sub"});
+    host.append(notice,subtitle,rows,footer);
+    host._view = {notice,subtitle,rows,footer,items:{},valid:false};
+    for (const [label,color] of [["Optimizer state","state"],["Estimated workspace","workspace"],
+      ["LoRA weights","weights"],["Gradients","gradients"],["Compile allowance","compile"]]) {
+      const fill = el("div",{class:"optimizer-vram-fill vram-color-"+color});
+      fill.style.width = "0%";
+      const value = el("b"), name = el("span",{text:label});
+      const line = el("div",{class:"optimizer-vram-line"},
+        el("div",{class:"optimizer-vram-label"},el("span",{class:"optimizer-vram-name"},
+          el("span",{class:"total-vram-swatch vram-color-"+color,"aria-hidden":"true"}),name),value),
+        el("div",{class:"optimizer-vram-track","aria-hidden":"true"},fill));
+      host._view.items[color] = {line,fill,value,name};
+      rows.append(line);
+    }
+  }
+  const view = host._view;
+  const c = plan && plan.optimizer_components;
+  if (plan?.finetune && Number.isFinite(plan.ft_window_weights_gib)) {
+    view.valid = false; // never retain LoRA bars on a fine-tune
+    view.notice.hidden = false;
+    view.notice.textContent = "Fine-tune optimizer: "+(plan.ft_optimizer || "Adafactor");
+    view.subtitle.hidden = false;
+    view.subtitle.textContent = "Active rotation window · BF16 weights";
+    view.rows.hidden = false;
+    view.footer.hidden = false;
+    const ftValues = {weights:plan.ft_window_weights_gib,state:plan.ft_state_gib};
+    const ftScale = Math.max(1,2**Math.ceil(Math.log2(Math.max(1,...Object.values(ftValues).filter(Number.isFinite)))));
+    for (const [color,item] of Object.entries(view.items)) {
+      const amount = ftValues[color];
+      item.line.hidden = !Number.isFinite(amount);
+      if (!item.line.hidden) {
+        item.fill.style.width = (100*amount/ftScale)+"%";
+        item.value.textContent = amount.toFixed(2)+" GiB";
+      }
+    }
+    view.items.weights.name.textContent = plan.ft_window_count ? "Active window weights" : "Minimum window reference";
+    view.footer.textContent = plan.ft_window_weights_gib.toFixed(2)+" GiB window weights"+
+      (Number.isFinite(plan.ft_state_gib) ? " · "+plan.ft_state_gib.toFixed(2)+" GiB modeled optimizer state" :
+      " · optimizer state included in reference overhead or unqualified")+
+      " · gradients and workspace are not independently measured.";
+    host.classList.remove("vram-updating");
+    host.title = "Fine-tune window reference; no LoRA optimizer inventory.";
+    return;
+  }
+  if (!c || !["weights_gib","gradients_gib","state_gib","workspace_gib","resident_gib"].every(k => Number.isFinite(c[k]) && c[k] >= 0)) {
+    const pending = !!(plan && plan.pending), previous = pending && view.valid;
+    view.notice.textContent = pending ? (previous ? "Updating estimate…" : "Estimating memory…") :
+      (plan?.optimizer_reason || plan?.reason || "Estimate unavailable for the current model, network or GPU state.");
+    view.notice.hidden = false;
+    view.subtitle.hidden = view.rows.hidden = view.footer.hidden = !previous;
+    host.classList.toggle("vram-updating",previous);
+    if (!pending) view.valid = false;
+    return;
+  }
+  view.valid = true;
+  view.items.weights.name.textContent = "LoRA weights";
+  view.notice.hidden = true;
+  view.subtitle.hidden = view.rows.hidden = view.footer.hidden = false;
+  host.classList.remove("vram-updating");
+  const fmt = n => n < .1 ? (n*1024).toFixed(1)+" MiB" : n.toFixed(2)+" GiB";
+  const values = {state:c.state_gib,workspace:c.workspace_gib,weights:c.weights_gib,gradients:c.gradients_gib,
+    compile:Number.isFinite(c.compile_gib) && c.compile_gib > 0 ? c.compile_gib : 0};
+  // Keep a common non-shrinking scale during edits; proportional rank changes must visibly move the bars.
+  const largest = Math.max(1,...Object.values(values));
+  view.scale = Math.max(view.scale || 1, 2**Math.ceil(Math.log2(largest)));
+  const max = view.scale;
+  const optName = c.optimizer_variant || ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",lora_tsd:"LoRA-TSD",adamw_me:"AdamW-ME",adamw8bit_me:"AdamW8bit",lion_me:"Lion-ME",ademamix_me:"AdEMAMix-ME",
+    adamw:"AdamW",adamw8bit:"AdamW8bit",pagedadamw8bit:"Paged AdamW8bit"})[c.optimizer] || c.optimizer || "Optimizer";
+  const factorPrecision = c.factor_storage_bytes === 2 ? " · BF16 factors" : "";
+  view.subtitle.textContent = optName+" · Rank "+c.rank+" · "+(c.exact_targets?"Matched targets":"Approximate targets")+factorPrecision+" · 0–"+max+" GiB scale";
+  for (const [color,value] of Object.entries(values)) {
+    const item = view.items[color];
+    item.line.hidden = color === "compile" && value === 0;
+    item.fill.style.width = (100*value/max)+"%";
+    item.value.textContent = fmt(value);
+  }
+  view.footer.textContent = "LoRA + gradients + state: "+fmt(c.resident_gib)+(c.generic_optimizer?" · generic estimate":"")+
+    (plan.eligibility_reason || plan.unavailable ? " · estimate only, not a launch approval" : "")+
+    (c.workspace_reference ? "\n"+c.workspace_reference : "");
+  view.footer.style.whiteSpace = "pre-line";
+  host.title = "Workspace is a conservative temporary allocation estimate, not measured use; these values are already accounted for in the shared memory planner. Excludes model, activations, EMA and allocator overhead. Paged state is charged as resident.";
+}
+
+function markRetainedMemoryEstimate(panel, views, retained) {
+  if (retained && !panel._retainedMemoryNote) {
+    panel._retainedMemoryNote = el("div",{class:"vram-refresh-note",role:"status",
+      text:"Last pre-training estimate · refreshes after training"});
+    panel.append(panel._retainedMemoryNote);
+  }
+  if (panel._retainedMemoryNote) panel._retainedMemoryNote.hidden = !retained;
+  // Pre-training recommendations must never act on live settings.
+  if (retained) for (const view of Object.values(views))
+    for (const button of view.querySelectorAll("button")) button.disabled = true;
+}
+
+// The form response validates/normalizes settings. After that, poll only
+// the opaque memory job. A changed form or newer request invalidates it.
+function formRequestSnapshot() {
+  return JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder,
+    queue_id:S.ctx?.kind==="queue" ? S.ctx.id : undefined,
+    run_context:S.ctx?.kind==="run" ? true : undefined});
+}
+async function pollMemoryEstimate(token, requestId, snapshot) {
+  const current = () => requestId === S._formRequestId &&
+    snapshot === formRequestSnapshot();
+  while (current()) {
+    let plan;
+    try { plan = await api("/api/form/vram",{token}); }
+    catch (err) {
+      if (current()) {
+        const failure = {unavailable:true,reason:"Could not refresh memory estimate: "+err.message};
+        S.state.vram_plan = failure;
+        const note = $("note_BLOCKS_SWAP");
+        if (note) showVramPlan(note,failure);
+        renderOptimizerVram(failure,S.state.kind);
+        scheduleFormRefresh(requestId,500);
+      }
+      return;
+    }
+    if (!current()) return;
+    if (plan.expired) { refreshStateSoon(); return; }
+    if (plan.pending) continue;
+    S.state.vram_plan = plan;
+    const note = $("note_BLOCKS_SWAP");
+    if (note) showVramPlan(note,plan);
+    renderOptimizerVram(plan,S.state.kind);
+    return;
   }
 }
 
+// One generation-scoped automatic refresh, even when download and planner notes
+// both ask for another poll. Explicit edits still refresh through the same debounce.
+let formRefreshTimer = null;
+function cancelFormRefresh() {
+  if (formRefreshTimer) clearTimeout(formRefreshTimer.id);
+  formRefreshTimer = null;
+}
+function scheduleFormRefresh(requestId, delay) {
+  if (requestId !== S._formRequestId) return;
+  const due = Date.now() + delay;
+  if (formRefreshTimer?.requestId === requestId && formRefreshTimer.due <= due) return;
+  cancelFormRefresh();
+  const entry = {requestId, due, id:null};
+  entry.id = setTimeout(() => {
+    if (formRefreshTimer !== entry) return;
+    formRefreshTimer = null;
+    if (requestId === S._formRequestId) refreshStateSoon();
+  }, delay);
+  formRefreshTimer = entry;
+}
+// Immediately mark a retained graph as a previous configuration, even
+// during the input debounce. Repeated edits reuse the pending display.
+function markVramPending() {
+  if (!S.state?.vram_plan || S.state.vram_plan.pending) return;
+  // A busy planner remains paused until the server reports otherwise.
+  // An edit immediately invalidates the retained configuration in the renderer.
+  const pending = S.state.vram_plan.busy ? S.state.vram_plan : {pending:true};
+  S.state.vram_plan = pending;
+  const note = $("note_BLOCKS_SWAP");
+  if (note) showVramPlan(note,pending);
+  renderOptimizerVram(pending,S.state.kind);
+}
+
 async function refreshState() {
-  S.state = await api("/api/form/state", {family: S.family, values: S.values, image_folder: S.imageFolder});
-  if (S.state.poll) setTimeout(refreshStateSoon, 2000);     // a download under way: its note moves on
+  return reconcileForm(false);
+}
+async function reconcileForm(deferPreview) {
+  if (!deferPreview) delete S.state.preview_deferred;
+  cancelFormRefresh();
+  markVramPending();
+  const requestId = S._formRequestId = (S._formRequestId || 0) + 1;
+  const snapshot = formRequestSnapshot();
+  let next;
+  try {
+    const body = JSON.parse(snapshot);
+    if (deferPreview === true) body.defer_preview = true;
+    next = await api("/api/form/state", body);
+  }
+  catch (err) {
+    if (requestId === S._formRequestId && snapshot === formRequestSnapshot()) {
+      const failure = {unavailable:true,reason:"Could not refresh training settings: "+err.message};
+      if (S.state) S.state.vram_plan = failure;
+      const note = $("note_BLOCKS_SWAP");
+      if (note) showVramPlan(note,failure);
+      renderOptimizerVram(failure,S.state?.kind);
+    }
+    return;
+  }
+  if (requestId !== S._formRequestId || snapshot !== formRequestSnapshot()) return;
+  S.state = next;
+  if (S.state.poll) scheduleFormRefresh(requestId, 2000);     // a download under way: its note moves on
   const force = Object.keys(S.state.force || {});      // what a setting turns off (automagic3: Adaptive LR...)
   if (force.length) { Object.assign(S.values, S.state.force); syncInputs(force); saveStateSoon(); }
+  applyFormDisplay();
+  turboFollow();
+  renderFolderTable();
+  const token = S.state.vram_plan?.preview_token;
+  if (token) pollMemoryEstimate(token,requestId,
+    formRequestSnapshot());
+  if (S.state.pending) scheduleFormRefresh(requestId, 2500);   // other notes (e.g. fine-tune)
+}
+
+// Replay only presentation when a hidden view materializes. Never persist
+// settings or schedule a second planner poll from this path.
+function applyFormDisplay() {
   const hidden = new Set(S.state.hidden), disabled = new Set(S.state.disabled);
   for (const [k, ph] of Object.entries(S.state.placeholders || {})) {   // what Fizgig found, greyed in the box
     const box = $("f_" + k);
     if (box) box.placeholder = ph;
   }
+  // Index the schema once, retaining the first definition for repeated keys.
+  const rowDefs = new Map();
+  for (const section of S.fam.form.sections)
+    for (const def of section.rows)
+      if (def && !rowDefs.has(def.key)) rowDefs.set(def.key, def);
+  const checkedGroups = new Set();
   document.querySelectorAll(".form-row[data-key]").forEach((row) => {
     const k = row.dataset.key;
     row.style.display = hidden.has(k) ? "none" : "";
+    if (k === "TIMESTEP_SPREAD" && row.parentElement.classList.contains("timestep-map-row"))
+      row.parentElement.hidden = hidden.has(k);
     const grp = row.closest(".form-group");         // a box shows while any of its rows does
-    if (grp) grp.style.display = [...grp.querySelectorAll(".form-row[data-key]")]
-      .some((x) => !hidden.has(x.dataset.key)) ? "" : "none";
+    if (grp && !checkedGroups.has(grp)) {
+      checkedGroups.add(grp);
+      grp.style.display = Array.from(grp.querySelectorAll(".form-row[data-key]"))
+        .some((x) => !hidden.has(x.dataset.key)) ? "" : "none";
+    }
     // a label the state renumbers (the Edit pairs steps when an extra-pictures folder joins), else the form's own
     // its own label (not one of the advanced rows inside it)
-    const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = (S.fam.form.sections.flatMap((s) => s.rows)
-      .find((r) => r && r.key === k));
-    if (lab && rowDef) lab.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
+    const lab = row.querySelector(":scope > .field-row > .field-label"), rowDef = rowDefs.get(k);
+    if (lab && rowDef) {
+      const target = lab.querySelector(".compact-setting-label-text") || lab;
+      target.textContent = ((S.state.labels || {})[k] || rowDef.label) + ":";
+    }
     // a control of several values greys and hides each of its parts by its own key
-    row.querySelectorAll("input,select,textarea,button").forEach((i) => { i.disabled = disabled.has(i.dataset.field || k); });
+    row.querySelectorAll("input,select,textarea,button").forEach((i) => {
+      if (!i.classList.contains("compact-setting-help")) i.disabled = disabled.has(i.dataset.field || k);
+    });
     row.title = (S.state.tips || {})[k] || "";      // a greyed row's why, on hover (Batch Size above 1)
     row.querySelectorAll("[data-part]").forEach((p) => { p.style.display = hidden.has(p.dataset.part) ? "none" : ""; });
     // single choices greyed in a row of pills (Fizgig LoRA Isolation with one subject)
@@ -1203,7 +4322,7 @@ async function refreshState() {
       if (rb.value in off) rb.disabled = true;
       const lab = rb.closest("label");
       lab.classList.toggle("choice-off", rb.disabled);
-      lab.title = off[rb.value] || "";
+      lab.title = off[rb.value] || lab.dataset.choiceHelp || "";
     });
     // a greyed box shows what that run will really use (the Distilled's steps / CFG), the form's own value kept
     const shown = (S.state.shown || {})[k], box = $("f_" + k);
@@ -1213,6 +4332,7 @@ async function refreshState() {
       box.dataset.shown = "1";
     }
     else if (box && box.dataset.shown) { delete box.dataset.shown; syncInputs([k]); }
+    row._compactHelp?.refresh();
     const n = $("note_" + k);
     if (n && k === "__SAMPLE_LIVE") {          // its note follows the run (liveNote), not the form's state
       S._liveNoteFor = undefined;
@@ -1227,12 +4347,22 @@ async function refreshState() {
           return at > 0 ? el("div", {}, el("b", {text: line.slice(0, at) + ": "}), line.slice(at + 2))
                         : el("div", {text: line});
         }));
-      } else n.textContent = S.state.notes[k] || "";
+      } else {
+        const note = optimizerScopedNote(k,S.state.notes[k] || "",S.values.OPTIMIZER_TYPE);
+        n.textContent = row._compactHelp && compactSettingReferenceNote(k, note) && !(S.state.actions || {})[k] ? "" : note;
+      }
+      if (k === "BLOCKS_SWAP") showVramPlan(n, S.state.vram_plan);
+      if (k === "FAMILY_PRECISION" && refinedInt4NeedsSetup(S.family,S.values,S.prefs,S.state.vram_plan)) {
+        n.append(el("div",{class:"field-hint",text:"Memory can be estimated before downloading. Training needs the verified 6.46 GB Refined INT4 archive."}),
+          el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
+      }
       const act = (S.state.actions || {})[k];      // a hint's one-click change (the desktop's: Use 1e-4)
       if (act) n.append(" ", el("button", {class: "btn btn-sm", text: act.label, onclick: () => {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
     }
   });
+  syncChoicePicker();
+  renderOptimizerVram(S.state.vram_plan, S.state.kind);
   // BEST_CHECKPOINT_MODE now has one inline control in How often to save.
   const bestNote = $("note_BEST_CHECKPOINT_MODE");
   if (bestNote) bestNote.textContent = (S.state.notes || {}).BEST_CHECKPOINT_MODE || "";
@@ -1251,13 +4381,14 @@ async function refreshState() {
   document.querySelectorAll(".section-card[data-section]").forEach((c) => {
     c.style.display = hidden.has(c.dataset.section) ? "none" : "";
   });
+  trainingCoreSync();
+  trainingSettingsLinks();
+  if (!$("trainingSearchResults").contains(document.activeElement)) trainingSearch();
+  trainingMotionScan();
   document.querySelectorAll(".extras-divider").forEach((d) => {    // no divider over nothing
     const extras = [...d.parentNode.querySelectorAll(".section-card.sec-extra")];
     d.style.display = extras.some((c) => c.style.display !== "none") ? "" : "none";
   });
-  turboFollow();
-  renderFolderTable();
-  if (S.state.pending) setTimeout(refreshStateSoon, 2500);   // a note still being worked out (the fine-tune plan)
 }
 
 // Steps and CFG follow the Turbo LoRA, as the desktop's Samples tab: its own (Qwen: 8 steps, CFG 1) while it renders -
@@ -1392,7 +4523,18 @@ function setFolderOpt(rel, key, val) {
   if (key === "weight") refreshStateSoon();   // a 0 or a typo is refused at Start; the hint updates
 }
 
-const refreshStateSoon = debounce(refreshState, 250);
+const refreshFormDebounced = debounce(refreshState, 85);
+function refreshStateSoon() {
+  cancelFormRefresh();
+  // Clear stale optimizer-specific guidance immediately, while the next form response is pending.
+  const adaptiveNote = $("note_ADAPTIVE_LR");
+  if(adaptiveNote && !optimizerScopedNote("ADAPTIVE_LR",adaptiveNote.textContent,S.values.OPTIMIZER_TYPE))
+    adaptiveNote.textContent="";
+  // Invalidate any older form/estimate immediately, even during debounce.
+  S._formRequestId = (S._formRequestId || 0) + 1;
+  markVramPending();
+  refreshFormDebounced();
+}
 
 async function renderPresets() {
   const sel = $("presets");
@@ -1426,7 +4568,11 @@ async function renderPresets() {
 
 // ---- Preferences: every family's model files, from its description -----------------------------------------
 function renderPrefs() {
+  // Keep underlying settings/download tracking live; build only the visible view.
+  S.prefsDirty = true;
+  if (activeTab() !== "prefs") return;
   const host = $("prefsForm");
+  S.prefsDirty = false;
   host.innerHTML = "";
   if (S.pod) host.append(podCard());
   const qt = qtGpuCard();
@@ -1464,7 +4610,9 @@ function renderPrefs() {
         el("span", {class: "field-label", text: (m.label || key) + (m.required ? " *" : "") + ":"}), input,
         el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig", onclick: () =>
           pick(input.value, false, (p) => { input.value = p; input.dispatchEvent(new Event("change")); })}));
-      if (m.repo && m.path) {
+      if (key === "krea2_refined_int4") {
+        row.append(refinedInt4DownloadButton(f));
+      } else if (m.repo && m.path) {
         row.append(el("a", {class: "btn", target: "_blank", rel: "noopener", text: m.download_label || "Download",
           href: `https://huggingface.co/${m.repo}/blob/main/${m.path}`}));
       }
@@ -1475,8 +4623,13 @@ function renderPrefs() {
       const hint = m.hint || m.note;
       const dl = [m.repo && m.path ? (m.download_note || `~${m.size_gb || "?"} GB - ${m.repo} → ${m.path.split("/").pop()}`) : "",
         m.alt_repo && m.alt_path ? m.alt_note : ""].filter(Boolean).join(" · ");
-      body.append(el("div", {class: "pref-file"}, row, hint ? el("div", {class: "field-hint", text: hint}) : null,
-        dl ? el("div", {class: "field-hint", text: dl}) : null));
+      const fileBox = el("div", {class: "pref-file"}, row, hint ? el("div", {class: "field-hint", text: hint}) : null,
+        dl ? el("div", {class: "field-hint", text: dl}) : null);
+      if (key === "krea2_refined_int4") {
+        fileBox.id = "refinedInt4File";
+        fileBox.append(S.fetchRows[key].status);
+      }
+      body.append(fileBox);
     }
     if (f.prefs_note) body.append(el("div", {class: "field-hint prefs-note", text: f.prefs_note}));
     const fetchBox = fetchRow(f);
@@ -1494,7 +4647,7 @@ function renderPrefs() {
         if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Reset? Click again"; return; }
         await api("/api/prefs", {reset: true});
         const pr = await api("/api/prefs");
-        S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option;
+        S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
         S.outputPref = pr.lora_output_dir || ""; S.outputDefault = pr.output_default;
         renderPrefs();
       }})),
@@ -1627,13 +4780,13 @@ const RECLAIM_ROWS = [
 function marginRow() {
   const hint = "How much VRAM Auto (precision and Blocks Swap) leaves free beyond its estimate - which already " +
     "counts your LoRA rank, the optimizer and what past runs of the model actually used. Raise it if other apps " +
-    "share the card or a run spilled; lower it to swap fewer blocks. 1.5 GB by default.";
+    "share the card or a run spilled; lower it to swap fewer blocks. 0.3 GiB by default.";
   const input = el("input", {type: "text", class: "w-num", id: "pref_vram_margin_gb",
-    value: S.set.vram_margin_gb || "1.5", placeholder: "1.5", title: hint});
+    value: S.set.vram_margin_gb ?? "0.3", placeholder: "0.3", title: hint});
   const msg = el("div", {class: "field-hint", text: hint});
   input.addEventListener("change", () => api("/api/prefs", {changes: {vram_margin_gb: input.value.trim()}})
     .then(() => api("/api/prefs")).then((pr) => {
-      S.set = pr.settings || S.set; input.value = S.set.vram_margin_gb || "1.5"; msg.textContent = hint; })
+      S.set = pr.settings || S.set; input.value = S.set.vram_margin_gb ?? "0.3"; msg.textContent = hint; })
     .catch((e) => { msg.textContent = e.message; }));
   return el("div", {class: "pref-file"}, el("div", {class: "field-row"},
     el("span", {class: "field-label", text: "Safety margin (GB):"}), input), msg);
@@ -1667,6 +4820,35 @@ function vramReclaimCard() {
     .then(() => { S.set.send_only_block_swap = sendOnly.checked ? "1" : "0"; sendForce.disabled = !sendOnly.checked; }));
   sendForce.addEventListener("change", () => api("/api/prefs", {changes: {send_only_force: sendForce.checked}})
     .then(() => { S.set.send_only_force = sendForce.checked ? "1" : "0"; }));
+  // Direct pinning is a preference for Krea 2 send-only swap, not an eligibility override.
+  // Keep it configurable even when send-only is off, preserving the saved preference for future runs.
+  const pin = el("input", {type: "checkbox", id: "streamPin"});
+  const pinStatus = el("span", {class: "field-hint", id: "streamPinStatus", role: "status"});
+  pin.checked = String(S.set.pin_block_swap ?? "0") === "1";
+  pin.disabled = !!S._pinSwapSaving;
+  pin.addEventListener("change", async () => {
+    if (S._pinSwapSaving) return;
+    const previous = String(S.set.pin_block_swap ?? "0") === "1";
+    const next = pin.checked;
+    S._pinSwapSaving = true;
+    pin.disabled = true;
+    let message;
+    try {
+      const data = await api("/api/prefs", {changes: {pin_block_swap: next ? "1" : "0"}});
+      if (data.error) throw new Error(data.error);
+      S.set.pin_block_swap = next ? "1" : "0";
+      message = "Saved for the next run.";
+    } catch (e) {
+      S.set.pin_block_swap = previous ? "1" : "0";
+      message = e.message;
+    } finally {
+      S._pinSwapSaving = false;
+      const current = $("streamPin") || pin;
+      current.checked = String(S.set.pin_block_swap) === "1";
+      current.disabled = false;
+      ($("streamPinStatus") || pinStatus).textContent = message;
+    }
+  });
   // background loading (training/prefetch.py): the next batches read from the cache while the GPU trains
   const bgLoad = el("input", {type: "checkbox", id: "prefBackgroundLoading"});
   bgLoad.checked = String(S.set.background_loading ?? "1") !== "0";
@@ -1693,8 +4875,15 @@ function vramReclaimCard() {
         "fine-tunes and other models keep the classic swap. It switches itself off for a run where it won't help " +
         "(low system RAM, only a few blocks swapped, or big pictures) and says why in the log."}),
       el("label", {class: "checkbox-label", style: "margin-left: 24px",
+        title: "Keep swapped Krea 2 weights in directly pinned host RAM instead of staging buffers."},
+        pin, " Prefer direct pinned RAM (Krea 2 training)"),
+      el("div", {class: "field-hint", style: "margin-left: 24px", text: "Off by default. May help systems with abundant RAM but can slow others down. " +
+        "Free-RAM guards can still select staged transfers. Applies next run; FIZGIG_PIN_SWAP overrides this preference."}),
+      el("div", {style: "margin-left: 24px"}, pinStatus),
+      el("label", {class: "checkbox-label", style: "margin-left: 24px",
         title: "Use faster block swap on every run it can, even where Fizgig expects it not to help."},
-        sendForce, " Even when it won't help"),
+        sendForce, " Override automatic eligibility checks"),
+      el("div", {class: "field-hint", style: "margin-left: 24px", text: "Force faster block swap even when it may reduce performance."}),
       el("label", {class: "checkbox-label", title: "While the graphics card trains on one step, Fizgig reads the " +
         "next steps' cached pictures and captions from the drive, so the card doesn't sit waiting for a slow drive. " +
         "The same pictures train in the same order with the same results; it only uses a little more system RAM " +
@@ -1749,9 +4938,47 @@ function inferenceCard() {
 const loraStart = () => S.set.input_lora_dir || S.outputDefault;
 const refStart = () => S.set.input_ref_dir || S.imageFolder;
 
+// Refined INT4 is deliberately separate from bulk Krea 2 setup.
+function openRefinedInt4Preferences() {
+  S.prefsOpen = S.prefsOpen || new Set();
+  S.prefsOpen.add("krea2");
+  S.prefsDirty = true;
+  showTab("prefs");
+  $("refinedInt4File")?.scrollIntoView({block:"center",behavior:"smooth"});
+}
+function refinedInt4DownloadButton(f) {
+  const key = "krea2_refined_int4";
+  const status = el("div",{class:"fetch-status",hidden:true});
+  const btn = el("button",{class:"btn",text:"Download",
+    title:"Find a verified local archive or download it into Fizgig's models folder",
+    onclick:async()=>{
+      btn.disabled = true;
+      try {
+        await api("/api/fetch",{family:f.key,refined:true});
+        S.fetchError = null;
+        S.fetch = {family:f.key,refined:true,state:"running"};
+        paintFetch();
+        watchFetch();
+      } catch(e) {
+        S.fetchError = {family:key,text:e.message};
+        paintFetch();
+      }
+    }});
+  S.fetchRows[key] = {status,btn};
+  return btn;
+}
+function fetchStatusKey(st) {
+  return st.refined ? "krea2_refined_int4" : st.family;
+}
+function refinedInt4NeedsSetup(family, values, prefs, plan) {
+  return family === "krea2" && (plan?.archive_download_required === true ||
+    (/^refined int4$/i.test(String(values?.FAMILY_PRECISION || "").trim()) &&
+    !String(prefs?.krea2_refined_int4 || "").trim()));
+}
+
 // "Download models for me": the family's files + the helper models, paths filled in when they land
 function fetchRow(f) {
-  const files = f.model_files.filter((m) => m.repo && m.path);
+  const files = f.model_files.filter((m) => m.repo && m.path && m.bulk_fetch !== false);
   if (!files.length) return null;
   const total = files.reduce((a, m) => a + (m.size_gb || 0), 0);
   const gated = files.filter((m) => m.gated);
@@ -1804,14 +5031,39 @@ function fetchRow(f) {
 }
 
 // a download's line (#327): the file, how much of it is here, its speed and the time left once it's measured
+function fetchBytes(n) {
+  n = Math.max(0, Number(n) || 0);
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(1) + " GiB";
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + " MiB";
+  if (n > 0) return Math.max(1, Math.round(n / 1024)) + " KiB";
+  return "0 MiB";
+}
 function fetchLine(st) {
-  const gb = (n) => (n / 1024 ** 3).toFixed(1);
   const left = (t) => t >= 3600 ? `about ${Math.floor(t / 3600)} h ${Math.floor(t % 3600 / 60)} min` :
     t >= 90 ? `about ${Math.round(t / 60)} min` : `about ${Math.max(1, Math.round(t))} s`;
-  let line = `${st.file}: ${gb(st.done)} of ${gb(st.total)} GB`;
-  if (st.rate > 0) line += ` · ${(st.rate / 1024 ** 2).toFixed(0)} MB/s`;
-  if (st.eta != null && st.rate > 0) line += ` · ${left(st.eta)} left`;
+  let line = `${st.file}: ${fetchBytes(st.done)}` + (st.total > 0 ? ` of ${fetchBytes(st.total)}` : "");
+  if (st.rate > 0) {
+    line += ` · ${fetchBytes(st.rate)}/s`;
+    if (st.eta != null) line += ` · ${left(st.eta)} left`;
+  } else if (st.done > 0) line += " · Measuring speed…";
+  else line += " · Waiting for first data…";
   return line;
+}
+function fetchPresentation(st) {
+  const last = (st.lines || []).at(-1) || "";
+  const check = /^\s*\[check\]\s*(.*)$/.exec(last);
+  if (check) return {text:check[1], percent:null};
+  const connecting = /^\s*\[connect\]\s*(.*)$/.exec(last);
+  if (connecting && (!st.file || !(st.done > 0)))
+    return {text:connecting[1], percent:null};
+  if (!st.file) return {text:last || "Connecting to download server…", percent:null};
+  return {text:fetchLine(st), percent:st.total > 0 && st.done > 0 ? Math.min(100,100*st.done/st.total) : null};
+}
+function fetchProgressBar(percent) {
+  const unknown = percent == null;
+  return el("div", {class:"fetch-bar" + (unknown ? " fetch-indeterminate" : ""),
+    role:"progressbar", "aria-label":"Model download progress", ...(unknown ? {} : {"aria-valuenow":String(percent)})},
+    el("div", {style:`width:${unknown ? 30 : percent.toFixed(3)}%`}));
 }
 
 function paintFetch() {
@@ -1824,16 +5076,16 @@ function paintFetch() {
     const box = $("problems"), name = (S.schema?.families || []).find((f) => f.key === st.family)?.display_name || "The model";
     box.classList.remove("ok");
     if (busy && st.then_start) {
-      const pct = st.total ? Math.min(100, (100 * st.done) / st.total) : 0;
+      const presentation = fetchPresentation(st);
       box.replaceChildren(
         el("div", {text: `${name}'s model files aren't downloaded yet: downloading them now, then training starts by itself.`}),
-        el("div", {class: "fetch-msg", text: st.file ? fetchLine(st) :
-          ((st.lines || []).slice(-1)[0] || "Starting…")}),
-        el("div", {class: "fetch-bar"}, el("div", {style: `width:${pct.toFixed(1)}%`})),
+        el("div", {class: "fetch-msg", text: presentation.text}),
+        fetchProgressBar(presentation.percent),
         el("button", {class: "btn btn-sm", text: "Cancel download",
           onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
       S.fetchStart = false;
+      if (st.state !== "done") S.trainingLeafAwaitStart = false;
       box.replaceChildren(...(st.state === "done" ? [] : [el("div", {text: st.state === "cancelled"
         ? "Download cancelled, so the run didn't start. Press Start again to carry on downloading."
         : "Some files didn't download, so the run didn't start. Press Start again to retry just those (Preferences " +
@@ -1843,20 +5095,24 @@ function paintFetch() {
   for (const [key, r] of Object.entries(S.fetchRows || {})) {
     r.btn.disabled = busy;
     r.status.innerHTML = "";
-    if (S.fetchError && S.fetchError.family === key) {
+    const ownError = S.fetchError && S.fetchError.family === key;
+    const ownStatus = fetchStatusKey(st) === key && st.state && st.state !== "idle";
+    if (key === "krea2_refined_int4") r.status.hidden = !ownError && !ownStatus;
+    if (ownError) {
       r.status.append(el("div", {class: "fetch-msg bad", text: S.fetchError.text}));
     }
-    if (st.family !== key || !st.state || st.state === "idle") continue;
+    if (!ownStatus) continue;
     if (busy) {
-      const pct = st.total ? Math.min(100, (100 * st.done) / st.total) : 0;
+      const presentation = fetchPresentation(st);
       r.status.append(
-        el("div", {class: "fetch-msg", text: st.file ? fetchLine(st) :
-          (st.lines[st.lines.length - 1] || "Starting…")}),
-        el("div", {class: "fetch-bar"}, el("div", {style: `width:${pct.toFixed(1)}%`})),
+        el("div", {class: "fetch-msg", text: presentation.text}),
+        fetchProgressBar(presentation.percent),
         el("button", {class: "btn", text: "Cancel", onclick: () => api("/api/fetch/cancel", {}).then(watchFetch)}));
     } else {
-      const text = {done: "Done: the paths above are filled in.", cancelled: "Cancelled. Downloading again resumes it.",
-        failed: "Some files did not download; press the button again to retry just those."}[st.state] || "";
+      const text = (key === "krea2_refined_int4"
+        ? {done: "Verified and linked.", cancelled: "Cancelled. Download again to resume.", failed: "Refined INT4 could not be downloaded or verified. Retry with Download."}
+        : {done: "Done: the paths above are filled in.", cancelled: "Cancelled. Downloading again resumes it.",
+           failed: "Some files did not download; press the button again to retry just those."})[st.state] || "";
       r.status.append(el("div", {class: "fetch-msg" + (st.state === "done" ? "" : " bad"), text}));
       if (st.state === "failed") r.status.append(el("pre", {class: "fetch-log", text: st.lines.slice(-12).join("\n")}));
     }
@@ -1866,10 +5122,13 @@ function paintFetch() {
 async function watchFetch() {
   clearTimeout(S.fetchTimer);
   const was = S.fetch && S.fetch.state;
-  try { S.fetch = await api("/api/fetch"); } catch (e) { return; }
+  try { S.fetch = await api("/api/fetch"); } catch (e) {
+    if (was === "running") S.fetchTimer = setTimeout(watchFetch, 3000);
+    return;
+  }
   if (was === "running" && S.fetch.state !== "running") {
     S.prefs = (await api("/api/prefs")).models || {};    // the fetcher wrote the new paths
-    if (S.prefsOpen && S.fetch.family) S.prefsOpen.add(S.fetch.family);   // its card open, showing how it ended
+    if (S.fetch.family) (S.prefsOpen ||= new Set()).add(S.fetch.family);   // its card open, showing how it ended
     renderPrefs();
     checkModels();
     refreshState();                    // a Turbo LoRA that just landed: Samples' steps and CFG follow it now
@@ -1919,13 +5178,16 @@ function showUploadRoot() {
   }).catch(() => {});
 }
 
-// the default LoRA output folder: where a model's LoRAs go until you pick its own on the Training tab
+// Global output default and the selected model's optional override both live in Preferences.
 function outputFolderCard() {
   const input = el("input", {type: "text", class: "w-path", value: S.outputPref || "",
     placeholder: "output_loras inside Fizgig"});
-  const hint = el("div", {class: "field-hint", text: "Where a model's LoRAs and checkpoints go until you pick a " +
-    "folder for it on the Training tab (that one is kept for that model; Reset to default comes back here). Leave " +
-    "it empty for output_loras inside Fizgig."});
+  const hint = el("div", {class: "field-hint", text: "Default location for LoRAs, checkpoints and previews. Leave it empty for output_loras inside Fizgig."});
+  const modelOutput=el("div",{id:"prefsModelOutput",class:"prefs-model-output"});
+  if(S.outputDirectoryRow)modelOutput.append(S.outputDirectoryRow);
+  const modelLabel=el("div",{class:"field-label",text:"Override for "+(S.fam?.display_name||S.family||"this model")});
+  modelOutput.prepend(modelLabel);
+  modelOutput.inert=ctxKind()==="run";
   const save = async () => {
     try {
       await api("/api/prefs", {changes: {lora_output_dir: input.value.trim()}});
@@ -1942,7 +5204,7 @@ function outputFolderCard() {
     el("div", {class: "card-content"},
       el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Folder:"}), input,
         el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig", onclick: () =>
-          pick(input.value || S.outputDefault, true, (p) => { input.value = p; save(); })})), hint));
+          pick(input.value || S.outputDefault, true, (p) => { input.value = p; save(); })})), hint,modelOutput));
 }
 
 function dataFolderCard() {
@@ -2083,13 +5345,26 @@ function qtGpuCard() {
     } catch (e) { on.checked = G.saved; say.textContent = e.message; }
   });
   paint();
+  const mode = el("select");
+  for (const [value, text] of [["desktop", "Desktop window"], ["browser", "Web browser"], ["headless", "Headless server"]])
+    mode.append(el("option", {value, text}));
+  mode.value = S.launchMode;
+  const modeHint = el("div", {class: "field-hint", text: "Used on the next launch from the native Fizgig executable."});
+  mode.addEventListener("change", async () => {
+    try {
+      await api("/api/prefs", {changes: {launch_mode: mode.value}});
+      S.launchMode = mode.value;
+      modeHint.textContent = "Saved for the next native launch.";
+    } catch (e) { mode.value = S.launchMode; modeHint.textContent = e.message; }
+  });
   return el("div", {class: "section-card"},
     el("div", {class: "card-title"}, el("span", {text: "App window"})),
     el("div", {class: "card-desc", text: "The Fizgig desktop window (WebView2 on Windows, Qt WebEngine on Linux)."}),
     el("div", {class: "card-content"},
       el("div", {class: "field-row"},
         el("label", {class: "checkbox-label"}, on, " Disable GPU for the app window")),
-      say));
+      say,
+      el("div", {class: "field-row"}, el("label", {text: "Launch mode"}), mode), modeHint));
 }
 
 // the web UI's password (prefs web_password, the desktop's): empty = this machine only; set = other devices log in
@@ -2097,6 +5372,8 @@ function webPasswordRows() {
   if (S.onPod) return [el("div", {class: "field-hint", text: "Password: this pod's FIZGIG_PASSWORD from the template, or the " +
     "one the pod made up and printed in its log on its first start."})];
   const P = S.pw;
+  const firewall = firewallRow();
+  S.firewallView = firewall;
   const input = el("input", {type: "password", class: "w-path", autocomplete: "new-password",
     placeholder: P.saved ? "saved - type a new one to replace it" : "8 characters or more"});
   const show = el("input", {type: "checkbox", onchange: () => { input.type = show.checked ? "text" : "password"; }});
@@ -2135,16 +5412,34 @@ function webPasswordRows() {
       P.saved = r.saved; P.changed = true; input.value = "";
       input.placeholder = P.saved ? "saved - type a new one to replace it" : "8 characters or more";
       say.textContent = (r.saved ? "Saved: restart Fizgig for it to apply. " : "Removed: restart Fizgig for it to apply. ") + base(); paint();
+      firewall.refreshFirewall();
     } catch (e) { say.textContent = e.message; }
   };
   input.addEventListener("change", () => input.value.trim() && save(input.value.trim()));
   say.textContent = base(); paint();
   return [el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Password:"}), input,
-    el("label", {class: "checkbox-label"}, show, " Show"), remove, restart), say, links, firewallRow()];
+    el("label", {class: "checkbox-label"}, show, " Show"), remove, restart), say, links, firewall];
 }
 
 // Windows Firewall, on the computer Fizgig runs on: is Fizgig let through on this network, and a button that lets it
 // (our two rules, private networks only; Windows asks for an administrator's OK). A page from elsewhere gets nothing.
+let firewallPending = null, firewallRevision = 0;
+function trackFirewall(pending) {
+  firewallPending = pending;
+  const clear = () => { if (firewallPending === pending) firewallPending = null; };
+  pending.then(clear, clear);
+  return pending;
+}
+function firewallStatus() {
+  if (firewallPending) return firewallPending;
+  const revision = firewallRevision;
+  return trackFirewall(api("/api/lan/firewall").then(d =>
+    revision === firewallRevision ? d : firewallStatus()));
+}
+function allowFirewall() {
+  firewallRevision++;
+  return trackFirewall(api("/api/lan/firewall", {}));
+}
 function firewallRow() {
   const row = el("div", {class: "field-row", style: "display:none"});
   const say = el("div", {class: "field-hint", style: "display:none"});
@@ -2174,10 +5469,15 @@ function firewallRow() {
   };
   btn.onclick = async () => {
     btn.disabled = true; say.textContent = "Waiting for Windows (it asks for an administrator's OK)..."; say.className = "field-hint";
-    try { show(await api("/api/lan/firewall", {})); } catch (e) { say.textContent = e.message; say.className = "field-hint warn"; }
+    try { show(await allowFirewall()); } catch (e) { say.textContent = e.message; say.className = "field-hint warn"; }
     btn.disabled = false;
   };
-  api("/api/lan/firewall").then(show).catch(() => {});
+  box.refreshFirewall = () => {
+    if (S.pw.saved && !S.onPod && activeTab() === "prefs")
+      firewallStatus().then(show).catch(() => {});
+    else show(null);
+  };
+  box.refreshFirewall();
   return box;
 }
 
@@ -2262,15 +5562,85 @@ function checkModels() {
 }
 
 // ---- saved state -------------------------------------------------------------------------------------------
+// Recovery snapshots are local to this WebView session and origin. They never
+// start a run, edit a queued job, store credentials, or cross to browser fallback.
+const RECOVERY_DRAFT_KEY = "fizgig.recovery.draft.v1", RECOVERY_VIEW_KEY = "fizgig.recovery.view.v1";
+const RECOVERY_VIEW_TABS = ["start", "training", "samples", "outputs", "prefs"];
+const RECOVERY_LIMIT = 512 * 1024;
+function recoveryStorageRead(key) {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw && raw.length <= RECOVERY_LIMIT ? JSON.parse(raw) : null;
+  } catch (_) { return null; }
+}
+function recoveryStorageWrite(key, value) {
+  try {
+    const raw = JSON.stringify(value);
+    if (raw.length > RECOVERY_LIMIT) { window.sessionStorage.removeItem(key); return null; }
+    if (window.sessionStorage.getItem(key) !== raw) window.sessionStorage.setItem(key,raw);
+    return raw;
+  } catch (_) { return null; }
+}
+function recoveryStorageClear(key, raw) {
+  try { if (raw && window.sessionStorage.getItem(key) === raw) window.sessionStorage.removeItem(key); }
+  catch (_) {}
+}
+function captureDesktopRecoveryDraft() {
+  if (!window.pywebview?.api || ctxKind() !== "draft" || !S.family) return null;
+  const values = Object.fromEntries(Object.entries(S.values || {}).filter(([k]) =>
+    !/(password|api[_-]?key|access[_-]?token|secret|auth[_-]?token|hf[_-]?token)/i.test(k)));
+  return recoveryStorageWrite(RECOVERY_DRAFT_KEY,{family:S.family,image_folder:S.imageFolder || "",values});
+}
+function readDesktopRecoveryState(families) {
+  if (!new URLSearchParams(window.location?.search || "").has("_fizgig_recovery")) return {};
+  const d = recoveryStorageRead(RECOVERY_DRAFT_KEY), v = recoveryStorageRead(RECOVERY_VIEW_KEY);
+  const draft = d && families.includes(d.family) && typeof d.image_folder === "string" &&
+    d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d : null;
+  const view = v && RECOVERY_VIEW_TABS.includes(v.tab) ? v : null;
+  return {draft,view};
+}
+function captureDesktopRecoveryView() {
+  if (!window.pywebview?.api || !S.schema) return;
+  const tab = activeTab();
+  if (!RECOVERY_VIEW_TABS.includes(tab)) return;
+  const pane = document.querySelector(".notebook-pane");
+  recoveryStorageWrite(RECOVERY_VIEW_KEY,{tab,leaf:$("trainingLeaves")?.dataset.leaf,
+    detail:$("trainingMonitorSecondary")?.dataset.openDetail || "",
+    pane:Math.max(0,pane?.scrollTop || 0),window:Math.max(0,window.scrollY || 0),
+    runKey:trainingGraphKey(S.run),galleryView:S.galleryView || "",
+    galleryRun:S.galleryRun || "",galleryFor:S.galleryFor || ""});
+}
+function restoreDesktopRecoveryView(view) {
+  if (!view || !RECOVERY_VIEW_TABS.includes(view.tab)) return;
+  S.recoveredViewRunKey = typeof view.runKey === "string" ? view.runKey : null;
+  if (["list","grid"].includes(view.galleryView)) S.galleryView = view.galleryView;
+  if (typeof view.galleryRun === "string" && typeof view.galleryFor === "string") {
+    S.galleryRun=view.galleryRun; S.galleryFor=view.galleryFor;
+  }
+  showTab(view.tab);
+  if (view.tab === "training") {
+    if (["settings","training"].includes(view.leaf)) trainingLeaf(view.leaf,{restore:false});
+    const host=$("trainingMonitorSecondary"), current=host?.dataset.openDetail || "";
+    const wanted = ["trainingLogDetail","trainingPreviewsDetail",""].includes(view.detail) ? view.detail : "";
+    if (host && current !== wanted) {
+      const next = trainingMonitorSelect(host,wanted || current);
+      if (next === "trainingLogDetail") trainingOpenLog(false);
+      if (next === "trainingPreviewsDetail") loadTrainingLatestPreviews();
+    }
+  }
+  const scroll = n => Number.isFinite(n) ? Math.min(1e7,Math.max(0,n)) : 0;
+  restoreTabScroll(view.tab,document.querySelector(".notebook-pane"),scroll(view.pane),scroll(view.window));
+}
 function saveState() {
   if (ctxKind() !== "draft") return;                // another job is on show: your own setup is kept as it was
   S.all[S.family] = S.values;
+  const recoveryDraft = captureDesktopRecoveryDraft();
   // only the model on show: another open page (a phone, another tab) keeps the models it changed
   api("/api/state", {family: S.family, image_folder: S.imageFolder,
-    model_values: {family: S.family, values: S.values}}).catch(() => {});
+    model_values: {family: S.family, values: S.values}}).then(() => recoveryStorageClear(RECOVERY_DRAFT_KEY,recoveryDraft), () => {});
 }
 const saveStateSoonInner = debounce(() => { S.saveWaiting = false; saveState(); }, 600);
-const saveStateSoon = () => { S.saveWaiting = true; saveStateSoonInner(); };
+const saveStateSoon = () => { S.saveWaiting = true; captureDesktopRecoveryDraft(); saveStateSoonInner(); };
 
 // ---- the run -----------------------------------------------------------------------------------------------
 const runBody = () => ({family: S.family, values: S.values, image_folder: S.imageFolder});
@@ -2278,13 +5648,131 @@ const runBody = () => ({family: S.family, values: S.values, image_folder: S.imag
 function showProblems(list, okText) {
   const box = $("problems"), bad = (list || []).length;
   box.classList.toggle("ok", !bad && !!okText);
+  box.dataset.tone=bad?"error":"success";
   box.textContent = bad ? "Can't start yet:\n• " + list.join("\n• ") : (okText || "");
 }
+
+// TRAINING_ACTION_UX_BEGIN
+function trainingActionUnavailable(btn) {
+  return btn.disabled || btn.getAttribute("aria-disabled")==="true";
+}
+// Scoped to the live toolbar, never to the settings form. Keep the original buttons
+// and handlers intact. Delayed collapse avoids a flicker on short API operations.
+function trainingActionMotion(host) {
+  if(!host || host.dataset.motionReady)return;
+  host.dataset.motionReady="true";
+  const slots=new Map();
+  const resize=new ResizeObserver(entries=>{
+    for(const entry of entries){
+      const btn=entry.target, slot=slots.get(btn);
+      if(slot && slot.dataset.open==="true" && btn.style.display!=="none")
+        slot.style.width=btn.offsetWidth+"px";
+    }
+  });
+  for(const btn of [...host.children]){
+    if(!btn.matches("button"))continue;
+    const slot=document.createElement("span");
+    slot.className="fg-training-action-slot";
+    btn.before(slot);slot.append(btn);slots.set(btn,slot);
+    slot.dataset.open="false";slot.inert=true;slot.style.width="0px";
+    resize.observe(btn);
+  }
+  const setOpen=(btn,slot,open)=>{
+    if(slot.dataset.open===String(open))return;
+    if(!open && document.activeElement===btn){
+      const next=[...slots.keys()].find(b=>b!==btn&&!trainingActionUnavailable(b)&&b.style.display!=="none");
+      next?.focus({preventScroll:true});
+    }
+    clearTimeout(slot._settleTimer);
+    slot.dataset.open=String(open);
+    slot.dataset.settled="false";
+    slot.inert=!open;
+    slot.style.width=open?btn.offsetWidth+"px":"0px";
+    // Once expanded, let the theme hover/focus border and glow escape the clip.
+    if(open){
+      const settle=()=>{if(slot.dataset.open==="true")slot.dataset.settled="true";};
+      if(window.matchMedia("(prefers-reduced-motion: reduce)").matches)settle();
+      else slot._settleTimer=setTimeout(settle,260);
+    }
+  };
+  const sync=()=>{
+    for(const [btn,slot] of slots){
+      const unavailable=trainingActionUnavailable(btn), absent=btn.style.display==="none";
+      if(absent){
+        clearTimeout(slot._hideTimer);slot._hideTimer=null;setOpen(btn,slot,false);
+      }else if(!unavailable || (btn.id==="btnPause" && btn.dataset.keepVisible==="true")){
+        clearTimeout(slot._hideTimer);slot._hideTimer=null;
+        setOpen(btn,slot,true);slot.style.width=btn.offsetWidth+"px";
+      }else if(slot.dataset.open==="true" && !slot._hideTimer){
+        slot._hideTimer=setTimeout(()=>{
+          slot._hideTimer=null;
+          if(trainingActionUnavailable(btn) && !(btn.id==="btnPause" && btn.dataset.keepVisible==="true"))setOpen(btn,slot,false);
+        },750);
+      }else if(slot.dataset.open==="false")slot.inert=true;
+    }
+  };
+  const observer=new MutationObserver(sync);
+  for(const btn of slots.keys())observer.observe(btn,{subtree:true,attributes:true,
+    attributeFilter:["disabled","aria-disabled","style","data-keep-visible"],childList:true,characterData:true});
+  sync();
+}
+function trainingStatusText(r) {
+  const p=r.progress||{}, live=r.running||["starting","running","pausing"].includes(r.state);
+  const suffix=r.lora?" · "+r.lora:"";
+  const step=Number.isFinite(p.step)&&p.total_steps>0?" · Step "+p.step.toLocaleString()+" / "+p.total_steps.toLocaleString():"";
+  const epoch=p.epoch!=null&&p.total_epochs?" · Epoch "+p.epoch+" / "+p.total_epochs:"";
+  if(r.state==="failed")return ["error","Failed · Check log"+suffix];
+  if(r.state==="paused")return [r.resume?"success":"warning",(r.resume?"Paused · Restore point saved":"Paused")+suffix];
+  if(r.state==="completed")return ["success","Training complete"+suffix];
+  if(r.state==="stopped")return ["neutral","Stopped"+suffix];
+  if(!live)return ["neutral",(RUN_LABELS[r.state]||r.state)+suffix];
+  const activities={sampling:"Sampling previews",checkpoint:"Saving checkpoint",
+    "restore-save":"Saving restore point","restore-load":"Restoring training state",
+    reclaim:"Reclaiming VRAM",helper:"Waiting for / combining helper weights",
+    calibration:"Calibrating text fusion","final-save":"Saving final weights",validation:"Validating"};
+  if(r.activity && Object.hasOwn(activities,r.activity))
+    return [["reclaim","helper"].includes(r.activity)?"warning":"success",activities[r.activity]+epoch+step+suffix];
+  if(r.pause)return ["warning",(r.save_stop?"Saving restore point…":"Pausing after current epoch…")+step+suffix];
+  if(r.state==="starting")return ["success","Starting…"+suffix];
+  if(r.validation_active)return ["success","Validating"+epoch+step+suffix];
+  if(p.note && /^(Caching|Making previews)/i.test(p.note))return ["success",p.note+suffix];
+  if(r.stage==="Training")return ["success",(p.total_steps>0?"Training":"Preparing training")+epoch+step+suffix];
+  return ["success",(r.stage||"Starting…")+suffix];
+}
+function trainingStatusDraw(r) {
+  const node=$("runStatus");
+  const [tone,message]=trainingStatusText(r);
+  node.dataset.tone=tone;
+  if(node.textContent!==message || !node.querySelector(".training-status-phase")){
+    const suffix=r.lora?" · "+r.lora:"";
+    const hasName=!!suffix&&message.endsWith(suffix);
+    const body=hasName?message.slice(0,-suffix.length):message;
+    const parts=body.split(/( · Epoch \d+ \/ \d+| · Step [\d.,\s]+ \/ [\d.,\s]+)/);
+    node.replaceChildren(...parts.filter(Boolean).map((part,i)=>el("span",{
+      class:i===0?"training-status-phase":part.startsWith(" · Epoch")?"training-status-epoch":part.startsWith(" · Step")?"training-status-step":"training-status-phase",
+      text:part})));
+    if(hasName)node.append(el("span",{class:"training-status-name",text:suffix,title:r.lora}));
+  }
+}
+function trainingActionNotice(message,tone="success") {
+  const node=$("runNowSay");
+  clearTimeout(node._noticeTimer);
+  node.dataset.tone=tone;
+  node.textContent=message;
+  if(tone!=="error")node._noticeTimer=setTimeout(()=>{node.textContent="";},4500);
+}
+function trainingLogTone(line) {
+  if(/(?:^|\s)(?:ERROR|CRITICAL):[\w.-]+:|^\s*✖|^\s*Traceback \(most recent call last\):|^\s*(?:[\w.]*Error|[\w.]*Exception):/i.test(line))return "error";
+  if(/(?:^|\s)WARNING:[\w.-]+:|^\s*⚠|^\s*warning:/i.test(line))return "warning";
+  return "";
+}
+// TRAINING_ACTION_UX_END
 
 // the Start checks' warnings (launch.start_checks): shown with Start anyway, never a block
 function showWarnings(list, body) {
   const box = $("problems");
   box.classList.remove("ok");
+  box.dataset.tone="warning";
   box.replaceChildren(el("div", {text: "Worth a look before you start:\n• " + list.join("\n• ")}),
     el("div", {class: "field-row"},
       el("button", {class: "btn btn-primary btn-sm", text: "Start anyway", onclick: () => start("/api/start", {...body, anyway: true})}),
@@ -2292,17 +5780,19 @@ function showWarnings(list, body) {
 }
 
 async function start(path, body) {
-  if (S.starting) return;                  // checking a run takes the server a few seconds: one press is one run
+  if (S.starting || S.stopPending) return; // one run action at a time
   S.starting = true;
   const btn = path === "/api/start" ? $("btnStart") : null;
   if (btn) { btn.disabled = true; btn.dataset.label = btn.dataset.label || btn.textContent; btn.textContent = "Starting…"; }
   try {
     const r = await api(path, path === "/api/start" ? {...runBody(), ...(body || {})} : (body || {}));
     if (r.warnings && r.warnings.length) { showWarnings(r.warnings, body || {}); return; }
-    if (r.fetching) { S.fetchStart = true; watchFetch(); return; }    // the model isn't here yet: it downloads first
+    if (r.fetching) { S.fetchStart = true; S.trainingLeafAwaitStart = true; watchFetch(); return; }    // the model isn't here yet: it downloads first
     showProblems(r.problems || (r.error ? [r.error] : []));    // stays up: the run line below refreshes itself
     // the form went to a run that started: it isn't the queued run being edited any more (Save to queue would have
     // put this run's settings in its place)
+    if (r.ok && path === "/api/start") trainingLeaf("training",{restore:false});
+    if (r.ok && path === "/api/start") { S.logFollowing=true; trainingOpenLog(true); }
     if (r.ok && S.viewJob && !S.editQueue) viewJob(null);   // a run started: the gallery follows it
     if (r.ok && S.editQueue) {
       queueEditing(null);
@@ -2325,12 +5815,13 @@ const RESUME_KEYS = ["SAMPLE_PROMPT", "SAMPLE_PAIRS", "SAMPLE_PAIRED", "SAMPLE_S
   "FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "SAMPLE_CHECKPOINT", "BLOCKS_SWAP", "FAMILY_PREVIEW_LOOK",
   "SAMPLE_EVERY_N_EPOCHS", "SAMPLE_LATER", "SAMPLE_UNTIL_EPOCH", "SAMPLE_EVERY_AFTER",
   "SAVE_EVERY_N_EPOCHS", "SAVE_LATER", "SAVE_UNTIL_EPOCH", "SAVE_EVERY_AFTER",
-  "LEARNING_RATE", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX"];
+  "LEARNING_RATE"];
 
 // while this model's run is paused, the rows Resume uses are marked "Applies on Resume"
 function resumeMarks() {
   const r = S.run || {}, on = r.state === "paused" && r.family === S.family && r.resume_mode !== "ft";
   const keys = new Set([...RESUME_KEYS, ...Object.keys(SIZE_KEYS)]);
+  if(isVesper(r.values)){keys.delete("LEARNING_RATE");for(const k of Object.keys(SIZE_KEYS))keys.delete(k);}
   document.querySelectorAll(".form-row[data-key]").forEach((row) =>
     row.classList.toggle("row-resume", on && keys.has(row.dataset.key)));
 }
@@ -2340,8 +5831,8 @@ async function resumeClick() {
   // the previews as the Samples tab has them now (prompts, seed, size, steps, CFG, Turbo strength, the preview
   // checkpoint tick), block swap, the save schedule and the learning rate go with the resume
   const samples = r.family === S.family ? Object.fromEntries(RESUME_KEYS
-    .filter((k) => k in S.values).map((k) => [k, S.values[k]])) : {};
-  const diff = r.family === S.family ? Object.keys(SIZE_KEYS).filter((k) => S.values[k] !== undefined &&
+    .filter((k) => k in S.values && !(isVesper(was)&&k==="LEARNING_RATE")).map((k) => [k, S.values[k]])) : {};
+  const diff = r.family === S.family && !isVesper(was) ? Object.keys(SIZE_KEYS).filter((k) => S.values[k] !== undefined &&
     String(S.values[k]).trim() !== "" && Number(S.values[k]) !== Number(was[k])) : [];
   if (!diff.length) { box.style.display = "none"; return start("/api/resume", {samples}); }
   const say = diff.map((k) => `${SIZE_KEYS[k]} ${was[k] || "?"} → ${S.values[k]}`).join(", ");
@@ -2369,17 +5860,130 @@ function stopConfirmReset() {
   const b = $("btnStop");
   if (b) { b.textContent = b.dataset.idle || "Stop"; b.title = ""; }
 }
+// Stop is not Start: keep the existing DOM, context and charts until the
+// process has exited and the server's stage watcher has acknowledged it.
+function showStoppingRun() {
+  S.stopPending = true;
+  const b = $("btnStop");
+  if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
+  for(const id of ["btnStart","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+    const node=$(id);if(node)node.disabled=true;
+  }
+  for(const id of ["runBadge","runCardBadge"]){
+    const node=$(id);if(node){node.textContent="Stopping";node.dataset.state="running";}
+  }
+  $("runStatus").dataset.tone="warning";
+  $("runStatus").textContent="Stopping…";
+}
+async function stopRun() {
+  if(S.stopPending || S.starting)return;
+  stopConfirmReset();
+  const request={};
+  S.stopRequest=request;
+  // Discard any status request issued before the confirmed stop.
+  runResponse()(); // barrier: invalidate every request issued before Stop
+  showStoppingRun();
+  let error="";
+  try {
+    const result=await api("/api/stop",{});
+    if(!result.ok)error=result.error||"No active or paused run to stop.";
+  } catch(e){error=e.message||String(e);}
+  finally {
+    if(S.stopRequest===request)S.stopRequest=null;
+    await pollRun();
+    if(error){$("runStatus").dataset.tone="error";$("runStatus").textContent=error;}
+  }
+}
 const RUN_LABELS = {idle: "Idle", starting: "Starting", running: "Running", pausing: "Pausing", paused: "Paused",
                     completed: "Finished", failed: "Failed", stopped: "Stopped", moved: "Moved"};
 
-async function pollRun() {
-  try { S.run = await api("/api/run"); } catch (e) { return; }
+function trainingLiveIndicator() {
+  const r = S.run || {}, live = !!(r.running || r.state === "starting");
+  for (const id of ["trainingTabLive","trainingLeafLive"]) {
+    const node=$(id); if(node) node.hidden=!live;
+  }
+}
+// Scheduled ticks may be skipped while the previous tick is pending.
+// Explicit refreshes after user actions still request fresh data immediately.
+// Scheduled view reads never overlap a pending request. An explicit change
+// supersedes the old read immediately; its abort signal and identity also
+// prevent late replies from touching the new view.
+function beginViewRead(key, scheduled) {
+  const reads = S._viewReads ||= {};
+  const previous = reads[key];
+  if (previous && !previous.signal.aborted) {
+    if (scheduled) return null;
+    previous.controller.abort();
+  }
+  const controller = new AbortController();
+  const request = {controller, signal: controller.signal, scheduled, timedOut: false};
+  request.timer = setTimeout(() => { request.timedOut = true; controller.abort(); }, 30000);
+  reads[key] = request;
+  return request;
+}
+function currentViewRead(key, request, tab, detail = null) {
+  return S._viewReads?.[key] === request && !request.signal.aborted &&
+    (!request.scheduled || (!document.hidden && activeTab() === tab && (!detail || !$(detail)?.hidden)));
+}
+function finishViewRead(key, request) {
+  clearTimeout(request.timer);
+  if (S._viewReads?.[key] === request) delete S._viewReads[key];
+}
+
+function nonOverlappingPoll(fn) {
+  let pending = false;
+  return async () => {
+    if (pending) return;
+    pending = true;
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 30000);
+    try { await fn(controller.signal); } finally {
+      clearTimeout(deadline);
+      pending = false;
+    }
+  };
+}
+
+// Reject late responses only after a newer successful response has been applied.
+function responseOrder() {
+  let issued = 0, applied = 0;
+  return () => {
+    const id = ++issued;
+    return () => {
+      if (id < applied) return false;
+      applied = id;
+      return true;
+    };
+  };
+}
+const runResponse = responseOrder(), statsResponse = responseOrder();
+
+async function pollRun(signal) {
+  const accept = runResponse();
+  let next;
+  try { next = await api("/api/run", undefined, signal); } catch (e) { return; }
+  if (signal?.aborted || !next || typeof next.state !== "string" || !accept()) return;
+  // Keep the current dashboard and job context until Stop is acknowledged.
+  if(S.stopRequest || next.stopping){showStoppingRun();return;}
+  if(S.stopPending){
+    S.stopPending=false;
+    for(const id of ["btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+      const node=$(id);if(node)node.disabled=false;
+    }
+  }
+  S.run=next;
+  trainingLiveIndicator();
   startupOffer();
   resumeMarks();
   jobPillShow();
   if (activeTab() === "training" && !document.hidden) runSummary();
   if (training() !== S.wasTraining) {             // the LoRA lists' Studio buttons show only between runs
-    if (S.wasTraining !== undefined && $("tab-training").classList.contains("active")) loadCheckpoints();
+    if (S.wasTraining !== undefined) {
+      if ($("tab-training").classList.contains("active")) loadCheckpoints();
+      // The planner is deliberately suspended while training owns the GPU.
+      // Recalculate on either transition without requiring a settings edit.
+      if (S.fam) refreshStateSoon();
+    }
     S.wasTraining = training();
   }
   const ps = S.run.pod_stop || {};
@@ -2387,10 +5991,12 @@ async function pollRun() {
   $("podStopKeep").textContent = ps.counting ? "Keep the pod running" : "OK";      // a result note: dismissed
   $("podStopText").textContent = ps.counting ? `Stopping this pod in ${ps.left} s so it stops billing.` : ps.note || "";
   const r = S.run, live = r.running || r.state === "starting";
+  if (S.trainingLeafAwaitStart && live) { S.trainingLeafAwaitStart = false; trainingLeaf("training",{restore:false}); S.logFollowing=true; trainingOpenLog(true); }
+  trainingStartupRun(r);
   liveNote(live && ctxIsLiveRun());
   $("runPodNote").style.display = S.onPod && live ? "" : "none";     // a pod's run doesn't need this page open
   const label = RUN_LABELS[r.state] || r.state;
-  $("runStatus").textContent = r.lora ? `${label}: ${r.lora}${r.stage ? " · " + r.stage : ""}` : label;
+  trainingStatusDraw(r);
   $("runBadge").textContent = label;
   $("runBadge").dataset.state = r.state;
   $("runCardBadge").textContent = label;
@@ -2405,19 +6011,24 @@ async function pollRun() {
   const pausing = !!(r.running && r.pause);
   const savedPause = r.state === "paused" && !r.running && !!r.resume;
   const ftNow = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
+  const epochPauseOnly = ftNow || isVesper(r.values);
   const pb = $("btnPause");
   // Only show Saved after the trainer has exited and the backend has
   // confirmed a resumable restore point. Never infer success from save_stop
   // alone: that flag also remains true while the checkpoint is being written.
   pb.textContent = savedPause ? "Saved" :
-    !pausing ? "Pause" : r.save_stop ? "Saving…" : ftNow ? "Pausing…" : "Save & stop";
-  pb.disabled = savedPause || !r.running || (pausing && (!!r.save_stop || !!ftNow));
+    !pausing ? "Pause" : r.save_stop ? "Saving…" : epochPauseOnly ? "Pausing…" : "Save & stop";
+  pb.dataset.keepVisible = String(pausing && !r.save_stop && !epochPauseOnly);
+  pb.disabled = savedPause || !r.running || (pausing && (!!r.save_stop || !!epochPauseOnly));
   pb.classList.toggle("is-saved", savedPause);
   pb.title = savedPause ? "Restore point saved. Use Continue to resume training." :
     !pausing ? "Stop cleanly at the end of this epoch, with a saved state that Resume carries on from"
-    : "Don't wait for the epoch's end: save a restore point after the current step, then stop. Resume carries on " +
+    : epochPauseOnly ? "Waiting for the epoch or rotation boundary." : "Don't wait for the epoch's end: save a restore point after the current step, then stop. Resume carries on " +
       "from it, mid-epoch";
-  if (pausing && r.save_stop) $("runStatus").textContent = "Saving restore point, then stopping…";
+  if (pausing && r.save_stop && !r.activity) {
+    $("runStatus").dataset.tone = "success";
+    $("runStatus").textContent = "Saving restore point, then stopping…";
+  }
   else if (pausing && r.save_stop_note) {
     $("runStatus").textContent = `Save & stop: no restore point (${r.save_stop_note}). Pausing at the epoch's end.`;
   }
@@ -2445,17 +6056,19 @@ async function pollRun() {
   ilb.classList.toggle("is-off", !ilOn);
   ilb.setAttribute("aria-disabled", ilOn ? "false" : "true");
   ilb.title = ilOn ? IL_ON_TIP : IL_OFF_TIP;
+  $("btnImageLossCharts").style.display=ilOn?"":"none";
   if (!ilOn) $("runImageLoss").style.display = "none";
   // Training maps: the run going now made them (its Training tab tick)
   const tmOn = live && r.history_id && [true, "true", "True", "1", 1].includes((r.values || {}).TRAINING_MAPS);
   $("btnTrainMaps").style.display = tmOn ? "" : "none";
-  if (!tmOn) $("runTrainMaps").style.display = "none";
+  const tmHost=$("runTrainMaps");
+  if (!tmOn || (tmHost._tmRunId && tmHost._tmRunId!==r.history_id)) closeTrainMaps(tmHost);
   // Sample now / Save now: while a LoRA trains (a fine-tune saves and previews at whole rotations)
   const runDesc = S.schema.families.find((f) => f.key === r.family);
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
   const nowOk = !!(r.running && r.stage === "Training" && runDesc && !runDesc.no_pause && !ftRun);
   for (const id of ["btnSampleNow", "btnSaveNow", "btnReclaimNow"]) $(id).style.display = nowOk ? "" : "none";
-  if (!nowOk) $("runNowSay").textContent = "";
+  if (!nowOk) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
   // Move to…: a LoRA run training or paused here goes on on another computer, and comes back the same way
   const mv = r.move || null, moving = mv && ["moving", "back", "moved"].includes(mv.state);
   const moveOk = !!(runDesc && !runDesc.no_pause && !ftRun && !moving &&
@@ -2492,10 +6105,16 @@ function renderChoiceDraw(id, L) {
 
 // every tab's box (and Studio's note) after a change, or a tab's model changing
 async function renderChoiceRefresh() {
+  const revision=S._renderChoiceRevision=(S._renderChoiceRevision||0)+1;
+  const requests=new Map(); // reuse only within this refresh, never across preference changes
   for (const [id, sel] of [["stRender", "stFamily"], ["ryRenderChoice", "ryFamily"], ["pfRenderChoice", "pfFamily"]]) {
-    if (!$(id) || !$(sel) || !$(sel).value) continue;
-    const r = await api("/api/studio/render_choice?family=" + encodeURIComponent($(sel).value)).catch(() => null);
-    if (!r) continue;
+    if(revision!==S._renderChoiceRevision)return;
+    const family=$(sel)?.value;
+    if(!$(id)||!family)continue;
+    if(!requests.has(family))requests.set(family,api("/api/studio/render_choice?family="+encodeURIComponent(family)).catch(()=>null));
+    const r=await requests.get(family);
+    if(revision!==S._renderChoiceRevision)return;
+    if(!r || $(sel)?.value!==family || !$(id))continue;
     renderChoiceDraw(id, r);
     if (id === "stRender" && S.st.layout && S.st.layout.key === r.key) {
       Object.assign(S.st.layout, r);
@@ -2657,31 +6276,38 @@ function held(btn, fn) {
 const IL_ON_TIP = "Each training image's loss by epoch, against the rest of the dataset: which images are still being learned, which are done, and what the loss watch decided about each";
 const IL_OFF_TIP = "Each training image's loss by epoch, and what the loss watch decided about each. To use it, tick one of these on the Training tab before you press Start: Track how each image trains, per-image LR, the look warm-up or auto-recaption.";
 
-// the queue at a glance, from every tab (the sidebar, under the run, always there) and at the top of the Run card:
+// The queue and view selector share the sidebar card; idle queues take no space.
 // what's next, or that it's held and why, with Start queue right there; the queue itself is on Runs & outputs
 function toQueue() {
   showTab("outputs");
   setTimeout(() => $("webQueueCard").scrollIntoView({behavior: "smooth", block: "start"}), 50);
 }
 
+function sideQueueVisible(q, r) {
+  return !!((q?.items || []).length || (r?.state === "paused" && r.lora));
+}
 function queueSummary(q, r) {
   const items = q.items || [], n = items.length;
   const side = $("sideQueue"), up = $("runUpNext");
+  const hasPause = r?.state === "paused" && !!r.lora;
+  side.hidden = !sideQueueVisible(q,r);
+  if(side.hidden) jobPillMenu(false);
   up.style.display = n ? "" : "none";
   if (!n) {
-    if (S.queueSumSig === "empty") return;
-    S.queueSumSig = "empty";
+    const sig = hasPause ? "paused-only" : "empty";
+    if (S.queueSumSig === sig) return;
+    S.queueSumSig = sig;
     side.classList.remove("held");
-    $("sideQueueBadge").textContent = "Empty";
-    $("sideQueueBadge").dataset.state = "idle";
-    $("sideQueueList").replaceChildren(el("div", {class: "side-queue-empty", text: "Nothing queued"}));
+    $("sideQueueBadge").textContent = hasPause ? "Paused" : "";
+    $("sideQueueBadge").dataset.state = hasPause ? "paused" : "idle";
+    $("sideQueueList").replaceChildren();
     $("sideQueueHeld").textContent = "";
     $("sideQueueStart").style.display = "none";
     return;
   }
   const text = q.held ? `Queue held: ${q.reason || "press Start queue to carry on"}` :
     q.waiting ? `Queue waiting: ${q.waiting}` : q.failed || "";
-  const sig = JSON.stringify([text, q.held, q.reason, q.waiting, q.failed, items.map((it) => [it.id, it.lora])]);
+  const sig = JSON.stringify([text, q.held, q.reason, q.waiting, q.failed, hasPause, items.map((it) => [it.id, it.lora])]);
   if (sig === S.queueSumSig) return;              // as renderWebQueue: a rebuild mid-click drops Start queue's click
   S.queueSumSig = sig;
   side.classList.toggle("held", !!q.held);
@@ -2736,7 +6362,7 @@ function renderWebQueue(q) {
         onclick: async () => {
           try {
             await ctxSwitch({kind: "queue", id: it.id});
-            showTab("training");
+            showTab("training"); trainingLeaf("settings",{restore:false});
             $("runStatus").textContent = `Editing queued run ${i + 1} (${it.lora}): change what you like, then Save to queue.` +
               (it.continues ? " It still continues from its last save, so keep its LoRA name and output folder." : "");
           } catch (e) { $("runStatus").textContent = e.message; }
@@ -2775,9 +6401,32 @@ function followLog() {
   // live node changes and finished lines are appended, so a selection survives step updates; drawing is batched
   // at most every 50 ms, so a new tab replaying the backlog (up to 5000 lines) doesn't freeze the page
   const held = S.logHeld = S.logHeld || [];
+  const budget = 200000, maxPendingLines = 5000;
   let queued = false;
+  // Selection can hold a display indefinitely. Keep a bounded recent window
+  // without touching the authoritative on-disk training log.
+  S.logHeldChars = held.reduce((n, line) => n + line.length, 0);
+  const hold = (line) => {
+    if (line === "\u0000clear\n") {
+      held.length = 0;
+      S.logHeldChars = 0;
+      S.logHeldDropped = false;
+      S.logHeldNeedsClear = true;
+      return;
+    }
+    if (line.length > budget) {
+      line = line.slice(-budget);
+      S.logHeldDropped = true;
+    }
+    held.push(line);
+    S.logHeldChars += line.length;
+    while (held.length > maxPendingLines || S.logHeldChars > budget) {
+      S.logHeldChars -= held.shift().length;
+      S.logHeldDropped = true;
+    }
+  };
   const live = () => {
-    if (!out.lastChild || out.lastChild.nodeType !== 3) { out.textContent = ""; out.append(document.createTextNode("")); }
+    if (!out.lastChild || out.lastChild.nodeType !== 3) out.append(document.createTextNode(""));
     return out.lastChild;
   };
   const trim = () => {
@@ -2785,33 +6434,70 @@ function followLog() {
     while (over > 0 && out.firstChild !== out.lastChild) {
       const first = out.firstChild;
       if (selTouches(first)) return false;
-      if (first.nodeValue.length <= over) { over -= first.nodeValue.length; first.remove(); }
-      else { first.nodeValue = first.nodeValue.slice(over); over = 0; }
+      const size=first.textContent.length;
+      if (size <= over) { over -= size; first.remove(); }
+      else { first.textContent = first.textContent.slice(over); over = 0; }
     }
     return true;
   };
   const write = () => {
     queued = false;
-    if (!held.length) { trim(); return; }   // a trim that waited on a selection
-    const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
+    if (!held.length && !S.logHeldNeedsClear) { trim(); return; }
+    const atEnd = S.logFollowing!==false;
     let cur = live();
-    if (selTouches(cur)) return;   // resumes on selectionchange
+    if (selTouches(cur) || (S.logHeldNeedsClear && selTouches(out)) || !trim()) return;
     let tail = cur.nodeValue, done = "";
-    const put = () => { if (done) { out.insertBefore(document.createTextNode(done), cur); done = ""; } cur.nodeValue = tail; };
+    if (S.logHeldNeedsClear) {
+      out.textContent = ""; cur = live(); tail = "";
+      S.logHeldNeedsClear = false;
+      S.logFollowing = true; S.logUnread = false;
+    }
+    if (S.logHeldDropped) {
+      done = tail + "\n[Display caught up to recent lines. The full training log is saved on disk.]\n";
+      tail = "";
+      S.logHeldDropped = false;
+    }
+    const put = () => {
+      if(done){
+        const fragment=document.createDocumentFragment();
+        // Group adjacent lines of equal severity: the normal path still uses
+        // text nodes, with spans only for warnings/errors. Never use innerHTML.
+        let tone="", chunk="";
+        const flush=()=>{
+          if(!chunk)return;
+          const node=tone?document.createElement("span"):document.createTextNode(chunk);
+          if(tone){node.className="fg-log-"+tone;node.textContent=chunk;}
+          fragment.append(node);chunk="";
+        };
+        for(const line of done.match(/[^\n]*\n|[^\n]+$/g)||[]){
+          const next=trainingLogTone(line);
+          if(next!==tone){flush();tone=next;}
+          chunk+=line;
+        }
+        flush();out.insertBefore(fragment,cur);done="";
+      }
+      cur.nodeValue=tail.length > budget ? tail.slice(-budget) : tail;
+    };
     while (held.length) {
       const line = held.shift();
-      if (line === "\u0000clear\n") { out.textContent = ""; cur = live(); tail = done = ""; continue; }   // a new run: its own log from here
+      S.logHeldChars -= line.length;
       const piece = line.split("\r").pop();
       if (line.includes("\r") && !line.endsWith("\n")) tail = piece;   // keep only the bar's latest state
       else {
-        const text = tail + piece, cut = text.lastIndexOf("\n") + 1;
+        // tqdm and Python logging share stderr. When a complete progress
+        // bar is immediately followed by a standard logger prefix, display
+        // them as separate lines without changing the saved or parsed log.
+        const text = (tail + piece).replace(/^([ \t]*(?:[^:\r\n]*:[ \t]*)?\d{1,3}%\|[^\r\n]*?\])([ \t]*)(?=(?:DEBUG|INFO|WARNING|ERROR|CRITICAL):[\w.-]+:)/gm, "$1$2\n");
+        const cut = text.lastIndexOf("\n") + 1;
         if (cut) { done += text.slice(0, cut); tail = text.slice(cut); }
         else tail = text;
       }
     }
     put();
     trim();
-    if (atEnd) out.scrollTop = out.scrollHeight;
+    if ((atEnd||S.logFollowing===true)&&trainingLogVisible()) { out.scrollTop = out.scrollHeight; S.logUnread=false; }
+    else if (!trainingLogVisible()||S.logFollowing===false) S.logUnread=true;
+    trainingLogStatus();
   };
   const queue = () => { if (!queued) { queued = true; setTimeout(write, 50); } };
   S.logQueue = queue;   // the newest stream's: a reconnect replaces it
@@ -2820,66 +6506,132 @@ function followLog() {
     S.logSince = Number(e.lastEventId) || S.logSince;
     const line = JSON.parse(e.data);
     if (polFactorHidden(line)) return;    // the loss graph's "PoLoRA factor size" switch hides it in the log too
-    held.push(line);
+    hold(line);
     queue();
   };
   src.onerror = () => { src.close(); if (S.logSrc === src) setTimeout(followLog, 3000); };
 }
 
-async function pollStats() {
+// Shared allocations exist even without paging. Keep the sidebar quiet unless
+// both dedicated use and shared allocations suggest possible memory pressure.
+function showSharedGpuRam(s) {
+  const [used, total] = s.vram || [];
+  return Number.isFinite(used) && Number.isFinite(total) && total > 0 &&
+    used / total >= 0.90 && Number.isFinite(s.shared_gpu_bytes) &&
+    s.shared_gpu_bytes >= 512 * 2**20;
+}
+
+async function pollStats(signal) {
+  const accept = statsResponse();
   let s;
-  try { s = await api("/api/stats"); } catch (e) { return; }     // the server restarts
+  try { s = await api("/api/stats", undefined, signal); } catch (e) { return; }     // the server restarts
+  if (signal?.aborted || !accept()) return;
   S.stats = s;
+  renderStatusRows($("statusBar"), statusRows(s, S.onPod));
+}
+
+// The same labels, rounding, thresholds, and click destinations as the original
+// sidebar. Keep the data separate from the DOM so a telemetry tick need not
+// destroy the meters, progress animations or clickable background jobs.
+function statusRows(s, onPod) {
+  const rows = [];
   const gb = (b) => (b / 2 ** 30).toFixed(1);
-  const meter = (label, value, frac, warn) => el("div", {class: "meter" + (warn ? " warn" : "")},
-    el("div", {class: "meter-head"}, el("span", {text: label}), el("span", {text: value})),
-    el("div", {class: "meter-bar"}, el("span", {style: `width:${Math.max(0, Math.min(100, frac * 100)).toFixed(1)}%`})));
-  const host = $("statusBar");
-  host.innerHTML = "";
-  host.append(el("div", {class: "gpu-name", text: s.device_name}));
-  if (s.util !== undefined && s.util !== null) host.append(meter("GPU", `${Math.round(s.util)}%` +
-    (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85));
-  host.append(meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
-    s.vram[1] && s.vram[0] / s.vram[1] > 0.95));
-  host.append(meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
-    s.ram[1] && s.ram[0] / s.ram[1] > 0.95));
-  // the drive LoRAs go to: checkpoints and saved states fill it fast (red under 5% or 20 GB free)
+  const meter = (label, value, frac, warn, extra={}) => rows.push({
+    kind:"meter", label, value, width:Math.max(0, Math.min(100, frac * 100)).toFixed(1)+"%",
+    className:"meter" + (warn ? " warn" : ""), ...extra});
+  rows.push({kind:"device",value:s.device_name});
+  if (s.util !== undefined && s.util !== null) meter("GPU", `${Math.round(s.util)}%` +
+    (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85);
+  meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
+    s.vram[1] && s.vram[0] / s.vram[1] > 0.95);
+  if (showSharedGpuRam(s)) rows.push({kind:"shared",label:"Shared GPU RAM",value:gb(s.shared_gpu_bytes)+" GB",
+    title:"Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute."});
+  meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
+    s.ram[1] && s.ram[0] / s.ram[1] > 0.95);
   const d = s.disk;
   if (d && d.total) {
     const free = d.free >= 2 ** 40 ? `${(d.free / 2 ** 40).toFixed(1)} TB free` : `${gb(d.free)} GB free`;
-    const m = meter("Disk" + (d.where && d.where !== "/" ? ` ${d.where}` : ""), free,
-      d.used / d.total, d.free < Math.max(20 * 2 ** 30, d.total * 0.05));
-    if (d.path) m.title = `LoRAs save to ${d.path}` + (S.onPod ? ". On a pod this is what the drive reports: a " +
+    meter("Disk" + (d.where && d.where !== "/" ? ` ${d.where}` : ""), free,
+      d.used / d.total, d.free < Math.max(20 * 2 ** 30, d.total * 0.05),
+      {title:d.path ? `LoRAs save to ${d.path}` + (onPod ? ". On a pod this is what the drive reports: a " +
       "network volume reports the whole shared storage, so the free space shown may be far more than your " +
-      "volume's own size" : "");
-    host.append(m);
+      "volume's own size" : "") : ""});
   }
-  // what's loaded on the GPU now, each a click to its tab
-  for (const m of s.loaded || []) host.append(el("div", {class: "side-loaded", title: `Open the ${m.tab} tab`,
-    onclick: () => showTab(m.tab)}, el("span", {class: "side-loaded-dot"}),
-    el("span", {class: "side-loaded-text", text: m.what + (m.name ? `: ${m.name}` : "")})));
-  // jobs going in the background, wherever you are
+  for (const m of s.loaded || []) rows.push({kind:"loaded",tab:m.tab,title:`Open the ${m.tab} tab`,
+    value:m.what + (m.name ? `: ${m.name}` : "")});
   for (const j of s.jobs || []) {
     const frac = j.total ? j.done / j.total : 0;
     const count = !j.total ? "" : j.total > 2 ** 20 ? `${Math.round(100 * frac)}%` : `${j.done} of ${j.total}`;
-    const m = meter(j.what, count, frac, false);
-    m.classList.add("side-job");
-    if (!j.total) m.classList.add("indeterminate");
-    m.title = `Open the ${j.tab} tab`;
-    m.addEventListener("click", () => showTab(j.tab));
-    host.append(m);
+    meter(j.what, count, frac, false, {className:"meter side-job"+(!j.total?" indeterminate":""),
+      tab:j.tab,title:`Open the ${j.tab} tab`});
   }
+  return rows;
+}
+
+function renderStatusRows(host, rows) {
+  const layout = JSON.stringify(rows.map(r=>[r.kind,r.label,r.tab]));
+  let view = host._statusView;
+  if (!view || view.layout !== layout) {
+    view = {layout,items:rows.map(row=>{
+      if(row.kind==="device") { const node=el("div",{class:"gpu-name"}); return {node,value:node}; }
+      if(row.kind==="loaded") {
+        const value=el("span",{class:"side-loaded-text"});
+        const node=el("div",{class:"side-loaded",onclick:()=>showTab(row.tab)},
+          el("span",{class:"side-loaded-dot"}),value);
+        return {node,value};
+      }
+      const label=el("span"),value=el("span");
+      const head=el("div",{class:"meter-head"},label,value);
+      const fill=row.kind==="meter"?el("span"):null;
+      const node=el("div",{},head,...(fill?[el("div",{class:"meter-bar"},fill)]:[]));
+      if(row.tab!==undefined)node.addEventListener("click",()=>showTab(row.tab));
+      return {node,label,value,fill};
+    })};
+    host.replaceChildren(...view.items.map(it=>it.node));
+    host._statusView=view;
+  }
+  const setText=(node,value)=>{const text=String(value??"");if(node.textContent!==text)node.textContent=text;};
+  rows.forEach((row,i)=>{
+    const it=view.items[i];
+    const cls=row.kind==="device"?"gpu-name":row.kind==="loaded"?"side-loaded":row.kind==="shared"?"meter warn":row.className;
+    if(it.node.className!==cls){
+      const wasWarn=it.node.classList.contains("warn");
+      it.node.className=cls;
+      if(wasWarn && !it.node.classList.contains("warn") && it.fill)fxSync(it.fill);
+    }
+    if(it.node.title!==(row.title||""))it.node.title=row.title||"";
+    if(it.label)setText(it.label,row.label);
+    setText(it.value,row.value);
+    if(it.fill && it.width!==row.width){it.fill.style.width=row.width;it.width=row.width;}
+  });
 }
 
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
 function runSummary() {
   const box = $("runSummary"), r = S.run || {};
-  if (!r.lora || !r.values || r.stage === undefined && !r.started_at) { box.style.display = "none"; return; }
+  if (!r.lora || !r.values || r.stage === undefined && !r.started_at) {
+    box.style.display = "none";
+    if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=false;
+    return;
+  }
+  if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=true;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
     return h ? `${h}h ${m}m` : `${m}m ${sec % 60}s`; };
   const end = live ? Date.now() / 1000 : (r.ended_at && r.ended_at > r.started_at ? r.ended_at : null);
+  const trainingTime=r.training_at && end ? dur(end-r.training_at) : "";
+  const totalTime=r.started_at && end ? dur(end-r.started_at) : "";
+  const fam=(S.schema.families.find(f=>f.key===r.family)||{}).display_name||r.family;
+  // Use the rendered time strings, not the continuously changing wall clock.
+  // Fold/spec changes and every input used by the existing summary invalidate it.
+  const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,
+    live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec]);
+  if(box._summarySignature===signature && box.firstElementChild){
+    box.style.display="";
+    trainingMotionWatch(box,"card");
+    return;
+  }
   const cell = (k, val) => el("div", {class: "rs-cell"}, el("span", {class: "rs-key", text: k}),
     el("span", {class: "rs-val", text: val == null || val === "" ? "-" : String(val)}));
   const sec = (title, cells, extra) => {
@@ -2891,8 +6643,8 @@ function runSummary() {
   };
   const gb = (b) => b ? `${(b / 2 ** 30).toFixed(1)} GB` : "";
   const time = sec("Time", [
-    cell("Training", r.training_at && end ? dur(end - r.training_at) : ""),
-    cell("Total", r.started_at && end ? dur(end - r.started_at) : ""),
+    cell("Training", trainingTime),
+    cell("Total", totalTime),
     cell("Speed", p.speed), cell("Epoch", p.epoch ? `${p.epoch} of ${p.total_epochs}` : ""),
     live && epochStepsLeft(p) ? cell("Steps left in epoch", epochStepsLeft(p)) : null,
     cell("Peak VRAM", live ? gb(s.vram_peak) : ""), cell(live ? "Time left" : "Steps",
@@ -2908,11 +6660,12 @@ function runSummary() {
     lk ? cell("Likeness", `${Math.round(lk.now * 100)}% (epoch ${lk.epoch})` +
       (lk.bestEpoch !== lk.epoch ? ` · best ${Math.round(lk.best * 100)}% at ${lk.bestEpoch}` : "")) : null,
   ]);
-  const fam = (S.schema.families.find((f) => f.key === r.family) || {}).display_name || r.family;
   const yes = (k) => v[k] === true || v[k] === "1" || v[k] === "true";
   const first = (x) => String(x == null ? "" : x).split(" (")[0];
-  const net = [String(v.NETWORK_TYPE || "LoRA").split(" ")[0], v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
-    v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
+  // Upstream #417: LoKR uses a factor, not a rank; sliders always train LoRA.
+  const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
+  const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
+    !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
     yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",
@@ -2924,25 +6677,78 @@ function runSummary() {
       `batch ${v.BATCH_SIZE || 1}`, v.DATASET_MEGAPIXELS ? `${v.DATASET_MEGAPIXELS} MP` : "",
       v.STAGE_MP && v.STAGE_MP !== "Off" ? `${v.STAGE_MP} MP for the first ${v.STAGE_UNTIL || "30%"}` : ""].filter(Boolean).join(" · ")),
     cell("Optimizer", [yes("FAMILY_FT") ? (v.FAMILY_FT_OPTIMIZER || "Adafactor (recommended)") : v.OPTIMIZER_TYPE,
-      yes("ADAPTIVE_LR") ? `Adaptive LR ${v.ADAPTIVE_LR_MIN} to ${v.ADAPTIVE_LR_MAX}` :
+      yes("ADAPTIVE_LR") ? `Adaptive LR from ${v.LEARNING_RATE}` :
       v.LEARNING_RATE ? `from ${v.LEARNING_RATE}` : ""].filter(Boolean).join(" · ")),
     cell("Network", net.filter(Boolean).join(" · ")),
     cell("Memory", [v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",
       v.GRADIENT_ACCUMULATION && String(v.GRADIENT_ACCUMULATION) !== "1" ? `accumulation ${v.GRADIENT_ACCUMULATION}` : ""]
       .filter(Boolean).join(" · ")),
   ], spec);
-  const full = S.rsSpec ? el("pre", {class: "rs-full", text: Object.keys(v).sort()
+  const fullText = S.rsSpec ? Object.keys(v).sort()
     .filter((k) => v[k] !== "" && v[k] != null && !k.startsWith("_"))
-    .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n")}) : null;
-  box.replaceChildren(el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`})),
-    el("div", {class: "card-content rs-body"}, time, learning, setup, ...(full ? [full] : [])));
+    .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n") : null;
+  const runKey = JSON.stringify([r.lora,r.family,r.started_at,r.image_folder]);
+  let view = box._summaryView;
+  if (!view || view.runKey !== runKey || !box.contains(view.body)) {
+    const heading = el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`}));
+    const body = el("div", {class: "card-content rs-body"});
+    const liveSections = [time, learning, setup];
+    body.append(...liveSections);
+    box.replaceChildren(heading, body);
+    view = box._summaryView = {runKey, body, liveSections, full:null, fullText:null};
+  } else {
+    [time, learning, setup].forEach((node, i) => {
+      view.liveSections[i].replaceWith(node);
+      view.liveSections[i] = node;
+    });
+  }
+  // The immutable spec must stay mounted through live progress updates so
+  // selections, scroll position and the clipboard button survive polling.
+  if (fullText == null) {
+    view.full?.remove(); view.full = null; view.fullText = null;
+  } else if (!view.full || view.fullText !== fullText) {
+    view.full?.remove();
+    const pre = el("pre", {class:"rs-full", text:fullText});
+    pre.style.userSelect = "text";
+    const copy = el("button", {type:"button", class:"btn btn-sm", title:"Copy full spec",
+      "aria-label":"Copy full spec", text:"Copy"});
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns,"svg");
+    for (const [k,val] of Object.entries({viewBox:"0 0 24 24",width:"14",height:"14",fill:"none",stroke:"currentColor","stroke-width":"1.8","aria-hidden":"true"})) icon.setAttribute(k,val);
+    for (const attrs of [{x:8,y:8,width:12,height:12,rx:2},{x:4,y:4,width:12,height:12,rx:2}]) {
+      const rect=document.createElementNS(ns,"rect");
+      for(const [k,val] of Object.entries(attrs))rect.setAttribute(k,val);
+      icon.append(rect);
+    }
+    const label = el("span",{text:"Copy"});
+    copy.replaceChildren(icon,label);
+    copy.style.cssText = "display:inline-flex;align-items:center;gap:6px";
+    copy.addEventListener("click",async()=>{
+      try { await navigator.clipboard.writeText(fullText); label.textContent="Copied"; }
+      catch (_) { label.textContent="Copy failed"; }
+      setTimeout(()=>{label.textContent="Copy";},1800);
+    });
+    copy.style.cssText += ";position:absolute;top:8px;right:18px;z-index:1;background:var(--bg-raised)";
+    pre.style.paddingTop = "36px";
+    view.full=el("div",{},pre,copy);
+    view.full.style.position="relative";
+    view.fullText=fullText;
+    view.body.append(view.full);
+  }
+  box._summarySignature=signature;
   box.style.display = "";
+  trainingMotionWatch(box,"card");
 }
 
 // the sidebar run card's loss line: the run card's own loss, smoothed, about 60 points
+function sideSparkVisible() {
+  const card = $("sideRun");
+  return !document.hidden && !!card?.getClientRects().length;
+}
 function sideSpark(d) {
   const box = $("sideRunSpark");
-  if (!box) return;
+  if (!box || !sideSparkVisible() || box._sparkData === d) return;
+  box._sparkData = d;
   const pts = (d && d.points || []).map((p) => p[2]).filter((v) => isFinite(v));
   if (pts.length < 3) { box.replaceChildren(); box.style.display = "none"; return; }
   const sm = [];
@@ -2979,28 +6785,53 @@ function epochStepsLeft(p) {
 
 // the run's figures (the same from a web run and from a desktop run): the bar, the tiles, the sidebar
 function showProgress(p, state, name, extraNote) {
-  const pct = p ? p.percent : (["completed"].includes(state) ? 100 : 0);
+  // Older or partial progress payloads may omit percent. Keep the poll/UI alive
+  // and use the reported step counts when available instead of showing NaN.
+  const pct = Number.isFinite(p?.percent) ? p.percent :
+    (Number.isFinite(p?.step) && Number.isFinite(p?.total_steps) && p.total_steps > 0
+      ? 100 * p.step / p.total_steps : (state === "completed" ? 100 : 0));
   for (const id of ["runBar", "sideRunBar"]) $(id).style.width = pct.toFixed(1) + "%";
   for (const id of ["runBar", "sideRunBar"]) $(id).parentElement.dataset.state = state;
   $("runName").textContent = name || "";
+  const progress = ["running","starting","pausing","paused"].includes(state) ? Math.round(pct)+"%" : "";
+  const flat = $("trainingFlatProgress");
+  if (flat) {
+    const percent = Number.isFinite(pct) ? Math.min(100,Math.max(0,pct)) : 0;
+    const display = Math.round(percent)+"%";
+    flat.dataset.percent = String(percent);
+    flat.setAttribute("aria-valuenow",String(percent));
+    $("trainingProgressPercent").textContent=display;
+    trainingMotionWatch(flat,"progress");
+  }
+  if ($("trainingTabProgress")) $("trainingTabProgress").textContent = progress;
+  if ($("trainingEdgeProgress")) $("trainingEdgeProgress").textContent = progress;
+  if ($("trainingLeafEdge")) {
+    $("trainingLeafEdge").style.setProperty("--edge-progress",Math.min(100,Math.max(0,Number(pct)||0))+"%");
+    $("trainingLeafEdge").classList.toggle("has-progress",!!progress);
+  }
   $("sideRunName").textContent = name || "No run yet";
-  const tiles = $("runTiles");
-  tiles.innerHTML = "";
-  const tile = (k, v, title) => v ? tiles.append(el("div", {class: "run-tile", title: title || ""},
-    el("span", {text: k}), el("b", {text: v}))) : null;
-  if (p) {
-    tile("Epoch", p.epoch ? `${p.epoch} / ${p.total_epochs}` : "");
-    tile("Step", p.total_steps ? `${p.step} / ${p.total_steps}` : "");
+  const tiles = $("runTiles"), tileRows = [];
+  const awaitingProgress = ["starting", "running", "pausing", "paused"].includes(state);
+  const tile = (k,v,title) => {
+    const available = v !== null && v !== undefined && v !== "";
+    if (available || awaitingProgress) tileRows.push([k,available ? v : "—",
+      available ? title : [title,"Not reported by this run yet."].filter(Boolean).join(" ")]);
+  };
+  if (p || awaitingProgress) {
+    const q = p || {};
+    tile("Epoch", q.epoch != null && q.total_epochs ? `${q.epoch} / ${q.total_epochs}` : "");
+    tile("Step", q.step != null && q.total_steps ? `${q.step} / ${q.total_steps}` : "");
     tile("Steps left", epochStepsLeft(p),
       "Steps left in this epoch, out of the epoch's length. It keeps counting when a run goes past its planned total.");
-    tile("Speed", p.speed);
-    tile("Loss", p.loss);
-    tile("Time left", p.eta);
+    tile("Speed", q.speed);
+    tile("Loss", q.loss);
+    tile("Time left", q.eta);
   }
+  trainingKeyedTiles(tiles,tileRows);
   const live = ["running", "starting", "pausing"].includes(state);
   // the epoch and time left once training shows them; the stage (caching, a preview) until then
   $("sideRunText").textContent = (p && p.note) ||
-    (p && live && p.total_steps ? `Epoch ${p.epoch || "?"}/${p.total_epochs || "?"} · ${Math.round(p.percent)}%` +
+    (p && live && p.total_steps ? `Epoch ${p.epoch || "?"}/${p.total_epochs || "?"} · ${Math.round(pct)}%` +
       (p.eta ? ` · ${p.eta} left` : "") : "") || extraNote || "";
   $("runWhen").textContent = (p && p.note) || "";
 }
@@ -3012,11 +6843,28 @@ const perfLevel = (w) => w == null ? "" : w >= PERF_WAIT_SLOW ? "bad" : w >= PER
 function runPerf(perf, live) {
   const box = $("runPerf");
   if (!box) return;
-  box.innerHTML = "";
   const sm = !live && perf && perf.summary, v = sm || (live && perf && perf.live) || null;
-  if (!v || !Object.keys(v).length) return;
-  const chip = (label, value, level, title) => value == null ? null :
-    box.append(el("span", {class: "perf-chip" + (level ? " " + level : ""), title}, label + " ", el("b", {text: value})));
+  const cache = box._perfChips || (box._perfChips = new Map());
+  if (!v || !Object.keys(v).length) {box.replaceChildren();cache.clear();return;}
+  const wanted = new Set();
+  const groups=["activity","memory"].map(kind=>box.querySelector(`:scope > [data-perf-group="${kind}"]`)||el("div",{class:"perf-group","data-perf-group":kind}));
+  for(const group of groups)if(!group.parentNode)box.append(group);
+  const indices=[0,0];
+  const chip = (label,value,level,title) => {
+    if(value == null) return;
+    wanted.add(label);
+    let node=cache.get(label);
+    if(!node){
+      node=el("span",{class:"perf-chip"},label+" ",el("b",{text:String(value)}));
+      cache.set(label,node);
+    }
+    node.className="perf-chip"+(level?" "+level:"");
+    node.title=title||"";
+    trainingValue(node.lastElementChild,value);
+    const groupIndex=/^(Data wait|GPU|CPU|Disk)/.test(label)?0:1;
+    const group=groups[groupIndex], index=indices[groupIndex]++;
+    if(group.children[index]!==node)group.insertBefore(node,group.children[index]||null);
+  };
   const pct = (x) => x == null ? null : `${Math.round(x)}%`;
   const wait = sm ? v.wait_share : (v.wait_share != null ? v.wait_share : v.wait_share_run);
   chip(sm ? "Data wait (run)" : "Data wait", wait == null ? null : pct(100 * wait), perfLevel(wait),
@@ -3026,13 +6874,24 @@ function runPerf(perf, live) {
   chip(sm ? "GPU avg" : "GPU", v.gpu_util == null ? null : pct(v.gpu_util) + (v.gpu_w != null ? ` · ${Math.round(v.gpu_w)} W` : ""),
     v.gpu_util == null ? "" : v.gpu_util < PERF_GPU_LOW ? "warn" : "ok", "How busy the graphics card was, and its power draw");
   const vram = sm ? v.vram_peak_gb : v.vram_gb, tot = v.vram_total_gb;
-  chip(sm ? "VRAM peak" : "VRAM", vram == null ? null : `${vram.toFixed(1)}${tot ? " / " + tot.toFixed(0) : ""} GB`, "",
-    "Graphics card memory in use (all programs)");
+  chip(v.vram_source === "torch_reserved" ? (sm ? "Allocator peak" : "Allocator") : (sm ? "Dedicated VRAM peak" : "Dedicated VRAM"),
+    vram == null ? null : `${vram.toFixed(1)}${tot ? " / " + tot.toFixed(0) : ""} GB`, "",
+    v.vram_source === "torch_reserved" ? "PyTorch allocator reserved, not device-wide dedicated usage" : "Device-wide sampled dedicated memory");
+  const alloc = sm ? v.torch_allocated_peak_gib : v.torch_allocated_gib;
+  const reserved = sm ? v.torch_reserved_peak_gib : v.torch_reserved_gib;
+  chip(sm ? "Torch alloc peak" : "Torch allocated", alloc == null ? null : alloc.toFixed(2)+" GiB", "", "Training process tensor allocations; not device-wide");
+  chip(sm ? "Torch reserve peak" : "Torch reserved", reserved == null ? null : reserved.toFixed(2)+" GiB", "", "Training process caching allocator; peak sampled across reset intervals");
   chip(sm ? "CPU avg" : "CPU", pct(v.cpu), "", "How busy the processor was (all programs)");
   chip(sm ? "Disk avg" : "Disk", v.disk_mb_s == null ? null : `${Math.round(v.disk_mb_s)} MB/s`, "",
     "How fast the drives were read (all programs)");
   const held = perfLevel(sm && sm.wait_share) === "ok" && sm.gpu_util != null && sm.gpu_util < PERF_GPU_LOW;
-  if (sm && sm.hint) box.append(el("div", {class: "perf-hint " + (held ? "warn" : perfLevel(sm.wait_share)), text: sm.hint}));
+  for(const [label,node] of cache)if(!wanted.has(label)){node.remove();cache.delete(label);}
+  for(const group of groups)group.hidden=!group.children.length;
+  let hint=box.querySelector(":scope > .perf-hint");
+  if(sm && sm.hint){
+    if(!hint){hint=el("div",{class:"perf-hint"});box.append(hint);}
+    hint.className="perf-hint "+(held?"warn":perfLevel(sm.wait_share));hint.textContent=sm.hint;
+  } else hint?.remove();
 }
 
 // the run on show: the one training, else the LoRA name in the form
@@ -3082,6 +6941,7 @@ function previewFigure(it, prompts, eager, byEpoch) {
 }
 // the family's line on how this preview was made (the run's record), shown over it in the lightbox
 function withMode(fig, it) {
+  SampleBlur.mark(fig.querySelector(":scope > img"), it.path, it.time);
   const L = S.galleryLabels;
   if (L && it.epoch != null && (!it.run || it.run === L.run)) fig._mode = L.labels[String(it.epoch)] || "";
   return fig;
@@ -3115,26 +6975,72 @@ function previewGrid(items, prompts, eager) {
   const follow = (from, to) => from.addEventListener("scroll", () => {    // the echo finds them level and stops
     if (to.scrollLeft !== from.scrollLeft) to.scrollLeft = from.scrollLeft; });
   follow(top, wrap); follow(wrap, top);
-  new ResizeObserver(() => {
-    spacer.style.width = table.scrollWidth + "px";
-    top.hidden = table.scrollWidth <= wrap.clientWidth;
-  }).observe(table);
-  return el("div", {}, top, wrap);
+  const grid=el("div", {}, top, wrap);
+  const observer=new ResizeObserver(() => {
+    if (!grid.isConnected) return;
+    const width=table.scrollWidth+"px", hidden=table.scrollWidth<=wrap.clientWidth;
+    if(spacer.style.width!==width)spacer.style.width=width;
+    if(top.hidden!==hidden)top.hidden=hidden;
+  });
+  observer.observe(table);
+  grid._disposePreviewGrid=()=>observer.disconnect();
+  return grid;
+}
+
+function clearPreviewGallery(host) {
+  for(const child of host.children)child._disposePreviewGrid?.();
+  host.replaceChildren();
 }
 
 // the 15 s refresh: a refresh that fails says so under the previews (and in the console) instead of leaving the
 // gallery silently frozen at its last good draw - an app-window gallery once stopped at epoch 36 with no clue why
-async function galleryRefresh() {
+async function loadTrainingLatestPreviews(scheduled = false) {
+  const host=$("trainingLatestPreviews"), info=$("trainingLatestPreviewInfo");
+  if(!host || !info || $("trainingPreviewsDetail").hidden)return;
+  const r=S.run||{}, run=r.lora, out=r.output_dir;
+  const key=JSON.stringify([out,run,r.history_id]);
+  if(host._runKey!==key){host._runKey=key;host._previewSig=null;host.replaceChildren();}
+  if(!run||!out){info.textContent="No previews yet. They appear here as the run makes them.";return;}
+  if(host._loadingKey===key)return;
+  const token=beginViewRead("trainingPreviews", scheduled);
+  if(!token)return;
+  host._loadingKey=key;host._request=token;
+  const dir=out+(out.includes("\\")?"\\":"/")+"sample";
   try {
-    await loadGallery();
+    const g=await api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`, undefined, token.signal);
+    if(!currentViewRead("trainingPreviews",token,"training","trainingPreviewsDetail")||host._request!==token||JSON.stringify([S.run.output_dir,S.run.lora,S.run.history_id])!==key)return;
+    const items=(g.items||[]).filter(it=>it.run===run);
+    // The API returns newest files first; show the newest available epoch.
+    const epoch=items[0]?.epoch;
+    const latest=epoch!=null?items.filter(it=>it.epoch===epoch):items.slice(0,8);
+    const sig=JSON.stringify([key,latest,g.epoch_prompts,g.prompts,g.loras]);
+    info.textContent=latest.length?(epoch!=null?`Latest previews · Epoch ${epoch}`:"Latest previews"):"No previews yet. They appear here as the run makes them.";
+    if(host._previewSig===sig||[...host.querySelectorAll("video,audio")].some(m=>!m.paused))return;
+    host.replaceChildren(...latest.map(it=>previewFigure(withLora(it,g.loras,r.family),g.prompts,new Set(latest.slice(0,8)),g.epoch_prompts)));
+    host._previewSig=sig;
+  }catch(e){
+    if(host._request===token&&(!token.signal.aborted||token.timedOut)&&(!scheduled||(!document.hidden&&activeTab()==="training"&&!$("trainingPreviewsDetail").hidden)))info.textContent="Couldn't refresh previews: "+(token.timedOut?"request timed out":e.message);
+  }finally{finishViewRead("trainingPreviews",token);if(host._request===token)host._loadingKey=null;}
+}
+
+async function galleryRefresh() {
+  const request = loadGallery(true);
+  const requestId = S._galleryRequestId;
+  try {
+    if (await request === false || requestId !== S._galleryRequestId || document.hidden || activeTab() !== "samples") return;
     $("galleryError").textContent = "";
   } catch (e) {
+    if (requestId !== S._galleryRequestId) return;
     console.error("[gallery] refresh failed", e);
     $("galleryError").textContent = `Previews couldn't refresh: ${e && e.message || e}. Press F5 to reload the page.`;
   }
 }
 
-async function loadGallery() {
+async function loadGallery(scheduled = false) {
+  const request = beginViewRead("gallery", scheduled);
+  if (!request) return false;
+  const requestId = S._galleryRequestId = (S._galleryRequestId || 0) + 1;
+  try {
   // a job loaded into the form (Edit on a queued run, Start again) is the one shown, until Back to the run training
   // now or a run starts; otherwise the run training now (or the last one)
   // a loaded job that is the run training now (Continue loads it too) is simply the run now
@@ -3142,19 +7048,21 @@ async function loadGallery() {
   const vj = S.viewJob;
   const out = (vj && vj.output_dir) || S.run.output_dir || S.values.LORA_OUTPUT_DIR || S.outputDefault;   // empty = default
   const host = $("gallery");
-  if (!out) { host.innerHTML = ""; $("galleryControls").style.display = "none"; return; }
+  if (!out) { clearPreviewGallery(host); S.gal = null; $("galleryControls").style.display = "none"; return; }
   const sep = out.includes("\\") ? "\\" : "/";
   const dir = out + sep + "sample";
   // the run picked here stays picked until another run starts (or another job is loaded)
   const cur = vj ? vj.lora : currentRunName();
   if (S.galleryFor !== cur) { S.galleryRun = ""; S.galleryFor = cur; }
   const want = S.galleryRun || cur;
-  const get = (run) => api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`)
-    .catch(() => ({items: [], runs: [], prompts: []}));
+  const get = (run) => api(`/api/samples?dir=${encodeURIComponent(dir)}&run=${encodeURIComponent(run)}`, undefined, request.signal)
+    .catch(e => { if (request.signal.aborted) throw e; return {items: [], runs: [], prompts: []}; });
   let g = await get(want);
+  if (requestId !== S._galleryRequestId || !currentViewRead("gallery",request,"samples")) return false;
   let run = want;
   // a loaded job with no previews yet shows none, not another run's
   if (!vj && !g.items.length && g.runs.length && !g.runs.includes(want)) { run = g.runs[0]; g = await get(run); }
+  if (requestId !== S._galleryRequestId || !currentViewRead("gallery",request,"samples")) return false;
   // the shown run's own training folder (its record), for its likeness photos and Style score; a run Fizgig has no
   // record of falls back to the training folder set now, as before
   S.galDataset = g.dataset || (run === currentRunName() ? S.imageFolder || "" : "");
@@ -3174,12 +7082,12 @@ async function loadGallery() {
   // redrawn only when something changed (a new preview, another run or view), and never under a clip or song that
   // is playing - the 15 s refresh used to rebuild the gallery and stop it
   // (with each picture's prompt and the epochs' records: one written after its pictures appear still redraws)
-  const sig = [run, view, training(), ...g.items.map((it) => it.name + "@" + it.time + "@" + (it.prompt || "")),
-    JSON.stringify(g.epoch_prompts || {})].join("|");
+  const sig = JSON.stringify([dir, run, cur, !!vj, view, training(), S.fam && S.fam.key,
+    g.runs, g.items, g.prompts || [], g.epoch_prompts || {}, g.loras || {}, g.preview_labels || {}]);
   const playing = [...host.querySelectorAll("video, audio")].some((m) => !m.paused);
-  if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run)) {
+  if (S.gal && S.gal.sig === sig || (playing && S.gal && S.gal.run === run && S.gal.dir === dir)) {
     likenessShow(dir, g.items, run, view); styleShow(dir, g.items, run); return; }
-  host.innerHTML = "";
+  clearPreviewGallery(host);
   host.classList.toggle("gallery-as-grid", view === "grid");
   // the newest epoch's clips download at once (the ones you'll play); the rest when the pointer comes to them
   const epochs = g.items.map((it) => it.epoch).filter((e) => e != null);
@@ -3188,7 +7096,7 @@ async function loadGallery() {
   if (view === "grid" && g.items.length) host.append(previewGrid(g.items, g.prompts || [], eager));
   else for (const it of g.items.slice(0, 120))
     host.append(previewFigure(withLora(it, g.loras, S.fam && S.fam.key), g.prompts || [], eager, g.epoch_prompts));
-  S.gal = {items: g.items, run, sig};
+  S.gal = {items: g.items, run, dir, sig};
   likenessShow(dir, g.items, run, view);
   styleShow(dir, g.items, run);
   const others = g.runs.filter((r) => r !== run).length;
@@ -3198,6 +7106,12 @@ async function loadGallery() {
     vj ? `No previews of ${run} yet.` : "No previews yet. They appear here as the run makes them.";
   $("galleryInfo").replaceChildren(info, ...(vj ? [" · ", el("b", {text: "Showing the job you loaded."}), " ",
     el("a", {href: "#", text: "Back to the run training now", onclick: (e) => { e.preventDefault(); viewJob(null); }})] : []));
+  } catch(e) {
+    if (!request.signal.aborted) throw e;
+    if (request.timedOut && S._viewReads?.gallery === request && !document.hidden && activeTab() === "samples")
+      $("galleryError").textContent = "Previews couldn't refresh: request timed out.";
+    return false;
+  } finally { finishViewRead("gallery",request); }
 }
 
 // ---- the job the tabs show, and the pill that switches it --------------------------------------------------------
@@ -3243,8 +7157,12 @@ function ctxLock() {
   const on = ctxKind() === "run" && training();
   const parts = [$("trainingForm"), $("datasetsCard"), $("imageFolder").closest(".section-card"),
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
+  if(on)$("trainingModelDialog")?.close();
+  if(on)$("trainingDataDialog")?.close();
   for (const p of parts) if (p) p.inert = on;
+  if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
+  trainingSettingsLinks(); trainingSearch();
   document.body.classList.toggle("ctx-view", ctxKind() !== "draft");
 }
 
@@ -3353,12 +7271,10 @@ function jobPillShow() {
   ctxLock();                                   // a run that paused (or resumed) while on show: its form opens (or locks)
   const c = S.ctx, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
-  const show = !!live || items.length > 0 || c.kind !== "draft" || !!c.ended;
-  p.style.display = show ? "" : "none";
-  if (!show) { jobPillMenu(false); return; }
-  if (S.pillPlace && !p.classList.contains("dragging")) S.pillPlace();
-  // Always "Viewing: <what the tabs show>": a job's name, or "not yet queued" (the form is no job yet). After it,
-  // what that is doing (training, paused, queued 2, finished) - or, when it is no job yet, what is going on meanwhile
+  const show = sideQueueVisible({items},S.run);
+  $("sideQueue").hidden = !show;
+  if (!show) jobPillMenu(false);
+  // The selector names the current view; the queue header describes the queue itself.
   const same = ctxSetupIsRun(), doing = paused() ? "paused" : "training";
   const [name, state] = c.ended ? [c.lora, "finished"] :
     c.kind === "run" ? [c.lora, doing] :
@@ -3368,13 +7284,21 @@ function jobPillShow() {
     ["not yet queued", [live ? `${paused() ? "Paused" : "Training"}: ${S.run.lora}` : "",
       items.length ? `${items.length} queued` : ""].filter(Boolean).join(" · ")];
   p.classList.toggle("attention", !!c.ended);
-  $("jobPillText").replaceChildren(el("span", {class: "job-pill-label"}, el("b", {text: "Viewing: "}), name || "",
-    el("span", {class: "job-pill-state", text: " · " + state})), el("span", {class: "job-pill-caret", text: "▾"}));
-  $("jobPillText").title = c.ended
-    ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training. Press to switch.` : ".")
-    : (c.kind === "draft" && !same ? "These tabs show a run that is not yet queued or started. Press to look at a job instead."
-    : "The job these tabs show. Press to switch to another, or back to the normal view.") +
-      (window.innerWidth > 900 ? " Drag it to move it; double-click puts it back." : "");
+  const button=$("jobPillText"), draft=c.kind==="draft"&&!same;
+  const displayName=draft?"New run setup":name || "Current run";
+  // The paused-only queue already has a Paused badge: don't repeat it in the selector.
+  // A queued or finished view is distinct from the queue status and keeps its own label.
+  const displayState=draft?"Not queued":state==="paused"&&!items.length?"":state;
+  const signature=JSON.stringify([displayName,displayState]);
+  if(button.dataset.viewSig!==signature){
+    button.dataset.viewSig=signature;
+    button.replaceChildren(el("span",{class:"job-pill-label"},
+      el("span",{class:"job-pill-name",text:displayName}),
+      displayState?el("span",{class:"job-pill-state",text:displayState}):null),
+      el("span",{class:"job-pill-caret","aria-hidden":"true",text:"⌄"}));
+  }
+  button.setAttribute("aria-label","Viewing "+displayName+(state?", "+state:"")+". Switch run view");
+  button.title="Viewing "+displayName+(state?" · "+state:"")+". Press to switch views.";
   // the line at the top of each tab saying whose content it is, while it is another job's than your own setup
   const say = c.kind === "run" ? (c.ended ? `${c.lora} is finished` + (c.next ? `, and ${c.next} is training now.` : ".") +
       " These tabs still show it until you change tab or switch with the pill."
@@ -3389,21 +7313,29 @@ function jobPillShow() {
     let line = panel.querySelector(":scope > .ctx-line");
     if (!line) { line = el("div", {class: "ctx-line"}); panel.prepend(line); }
     line.textContent = say;
+    // When the queue disappears while viewing an active/finished run, keep a way back to the draft.
+    if (!show && c.kind === "run") line.append(" ", el("button",{type:"button",class:"btn btn-sm",
+      text:"Back to setup",onclick:()=>ctxSwitch({kind:"draft"})}));
     line.style.display = say ? "" : "none";
   }
   if (!$("jobPillMenu").hidden) jobPillMenu(true);         // open: its rows follow what changed
 }
 
 function jobPillMenu(open) {
-  const menu = $("jobPillMenu"), shade = $("jobPillShade");
+  const menu = $("jobPillMenu");
   if (!menu) return;
-  menu.hidden = shade.hidden = !open;
-  if (!open) return;
+  open = !!open && !$("sideQueue").hidden;
+  menu.hidden = !open;
+  $("jobPillText").setAttribute("aria-expanded",String(open));
+  if (!open) { S.jobPillMenuSig = null; return; }
   const c = S.ctx || {kind: "draft"}, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
   const row = (label, name, on, go, strong) => el("button", {class: "job-pill-row" + (on ? " on" : "") + (strong ? " strong" : ""),
-    type: "button", onclick: on ? () => jobPillMenu(false) : go},
-    el("span", {class: "job-pill-row-k", text: label}), el("span", {class: "job-pill-row-v", text: name || ""}));
+    type: "button", "aria-current": on?"true":null, onclick: on ? () => { jobPillMenu(false); $("jobPillText").focus(); } : go},
+    el("span",{class:"job-pill-row-copy"},
+      el("span", {class: "job-pill-row-v", text: name || label, title: name || label}),
+      name?el("span", {class: "job-pill-row-k", text: label}):null),
+    on?el("span",{class:"job-pill-check","aria-hidden":"true",text:"✓"}):null);
   const rows = [], same = ctxSetupIsRun();
   if (c.ended && live) rows.push(row("Switch this tab to", S.run.lora, false, () => ctxSwitch({kind: "run"}), true));
   if (c.ended) rows.push(row("Finished", c.lora, true));
@@ -3418,12 +7350,10 @@ function jobPillMenu(open) {
   // defaults, no name). There unless the form is that clean start already
   const clean = c.kind === "draft" && !S.imageFolder && !String((S.values || {}).LORA_NAME || "").trim();
   if (!clean) rows.push(row("Back to the normal view", "", false, ctxNormal));
-  menu.replaceChildren(...rows);
-  menu.classList.remove("up", "left");
-  if (window.innerWidth > 900) {                // the pill may have been dragged near an edge
-    const b = $("jobPill").getBoundingClientRect();
-    menu.classList.toggle("up", b.bottom + menu.offsetHeight + 12 > window.innerHeight && b.top > menu.offsetHeight + 12);
-    menu.classList.toggle("left", b.right - menu.offsetWidth < 8);
+  const sig = JSON.stringify([c.kind,c.id,c.key,c.ended,c.next,live,paused(),same,clean,activeTab(),items.map(it=>[it.id,it.lora])]);
+  if (sig !== S.jobPillMenuSig) {
+    S.jobPillMenuSig = sig;
+    menu.replaceChildren(...rows);
   }
 }
 
@@ -3480,7 +7410,7 @@ async function startupChoose(choice) {
     // whichever was chosen, the form is left as a clean start (no training folder, the model's defaults, no name):
     // what it held came from the session before, and is neither the run now going nor anything queued
     if (choice === "fresh") await ctxNormal();
-    else { await ctxNormal(true); showTab("training"); }
+    else { await ctxNormal(true); showTab("training"); trainingLeaf("training",{restore:false}); }
     if (r && r.form && choice === "continue") $("runStatus").textContent = "Carrying on from its last save.";
     pollRun();
   } catch (e) {
@@ -3563,6 +7493,7 @@ async function ctxNewLike() {
     jobPillShow();
     // to the top of the Training tab: the new run's settings start there, and the press came from the run card at
     // the bottom
+    trainingLeaf("settings",{restore:false});
     if (S.tabScroll) delete S.tabScroll["tab-training"];
     const pane = document.querySelector(".notebook-pane");
     if (pane) pane.scrollTop = 0;
@@ -3784,9 +7715,8 @@ function promptHash(t) {        // FNV-1a over UTF-8, the same as sample_pairs.p
   for (const b of new TextEncoder().encode(String(t || "").trim())) h = Math.imul(h ^ b, 0x01000193) >>> 0;
   return h.toString(16).padStart(8, "0");
 }
-function trainerPrompts(raw) {  // the lines the trainer reads (launch.py's rule)
-  return String(raw || "").split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"))
-    .map((l) => l.split(" --")[0].trim()).filter(Boolean);
+function trainerPrompts(raw) {  // the texts the trainer encodes (no per-line seed metadata)
+  return CaptionStudioTrainingPicks.eligibleLines(raw).map((line) => line.p);
 }
 function samplePairs() { try { const v = JSON.parse(S.values.SAMPLE_PAIRS || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
 function resolvePairs(raw) {    // sample_pairs.resolve: same index+hash, else moved hash, else edited in place / caption match, else stale
@@ -3896,14 +7826,13 @@ async function pairCaptions() {        // the training captions, read once per f
   return S.pairCaps;
 }
 function pairReplacePrompt(host, i, image, cap) {
-  const all = String(S.values.SAMPLE_PROMPT || "").split(/\r?\n/);
-  let n = -1, at = -1;
-  all.forEach((l, k) => { const t = l.trim(); if (at < 0 && t && !t.startsWith("#") && t.split(" --")[0].trim() && ++n === i) at = k; });
-  if (at < 0) return;
+  const raw = String(S.values.SAMPLE_PROMPT || "");
+  const all = raw.split(/\r?\n/);
+  const line = CaptionStudioTrainingPicks.eligibleLines(raw)[i];
+  if (!line) return;
   const clean = String(cap || "").replace(/\r?\n/g, " ").trim();
   if (!clean) return;
-  const tail = all[at].includes(" --") ? " --" + all[at].split(" --").slice(1).join(" --") : "";
-  all[at] = clean + tail;
+  all[line.rawIndex] = clean + line.suffix;
   S.values.SAMPLE_PROMPT = all.join("\n");
   const boxes = $("f_SAMPLE_PROMPT");             // the numbered prompt boxes redraw from the value
   if (boxes && boxes._sync) boxes._sync();
@@ -3968,8 +7897,8 @@ function valPicked(r) {
 function valPickRow(r, wrap) {
   const list = el("div", {class: "val-picks"});
   const clear = el("button", {class: "btn btn-sm", text: "Clear all", onclick: () => save([])});
-  const add = el("button", {class: "btn", text: "Pick images…", title: "Choose the training images to check (the Likeness picker: click to select or unselect, ✕ to close)",
-    onclick: () => likenessPicker({mode: "multi-toggle", title: "Validation loss: pick the training images to check",
+  const add = el("button", {class: "btn", text: "Pick images…", title: "Choose which images to validate",
+    onclick: () => likenessPicker({mode: "multi-toggle", title: "Pick validation images",
       picked: valPicked(r), onToggle: (names) => save(names)})});
   const draw = () => {
     const names = valPicked(r);
@@ -3979,7 +7908,7 @@ function valPickRow(r, wrap) {
       el("span", {class: "pair-name", text: n}),
       el("button", {class: "btn btn-sm pair-x", text: "✕", title: "Don't check this image",
         onclick: () => save(valPicked(r).filter((x) => x !== n))}))));
-    if (!names.length) list.append(el("span", {class: "field-hint", text: "None picked - Fizgig picks evenly from the main folder (Images to check)."}));
+    if (!names.length) list.append(el("span", {class: "field-hint", text: "None selected — Fizgig picks images automatically."}));
     clear.style.display = names.length ? "" : "none";
   };
   function save(names) { onValue(r, names); draw(); }
@@ -4118,6 +8047,7 @@ function rvShow(i) {
   if (!F.length) return;
   S.rv.i = Math.max(0, Math.min(i, F.length - 1));
   const fr = F[S.rv.i];
+  SampleBlur.mark($("rvImg"), fr.path, fr.time);
   $("rvImg").src = rvSrc(fr.path);
   $("rvSlider").value = S.rv.i;
   $("rvEpoch").textContent = `Epoch ${fr.epoch}` + (typeof fr.sim === "number" ? `  ·  likeness ${Math.round(fr.sim * 100)}%` : "");
@@ -4164,32 +8094,82 @@ function rvDownload(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 async function rvClip() {
+  if (S.rv.recording) return;
   if (S.rv.frames.length < 2) { $("rvStatus").textContent = "A clip needs at least two epochs."; return; }
   rvStop();
-  $("rvStatus").textContent = "Preparing frames…";
-  const loaded = (await Promise.all(S.rv.frames.map(rvLoad))).filter(Boolean);
-  if (loaded.length < 2) { $("rvStatus").textContent = "Couldn't load the frames."; return; }
-  const seq = $("rvPing").checked ? loaded.concat([...loaded].reverse().slice(1, -1)) : loaded;
-  const first = loaded[0].im, W = Math.min(1024, first.naturalWidth), H = Math.round(W * first.naturalHeight / first.naturalWidth);
-  const cv = el("canvas", {width: W, height: H}), g = cv.getContext("2d");
-  let mime = "video/webm;codecs=vp9";
-  if (!MediaRecorder.isTypeSupported(mime)) mime = "video/webm";
-  const rec = new MediaRecorder(cv.captureStream(30), {mimeType: mime, videoBitsPerSecond: 8000000});
-  const chunks = [];
-  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-  const done = new Promise((r) => { rec.onstop = r; });
-  const step = Number($("rvSpeed").value);
-  rec.start();
-  for (let i = 0; i < seq.length; i++) {
-    rvDraw(g, seq[i].im, seq[i].fr, W, H);
-    $("rvStatus").textContent = `Recording… ${i + 1}/${seq.length}`;
-    await new Promise((r) => setTimeout(r, step));
-  }
-  await new Promise((r) => setTimeout(r, 200));   // so the last frame lands
-  rec.stop(); await done;
+  const frames = [...S.rv.frames], ping = $("rvPing").checked, step = Number($("rvSpeed").value);
   const name = `${S.gal.run || "run"}_training_run.webm`;
-  rvDownload(new Blob(chunks, {type: "video/webm"}), name);
-  $("rvStatus").textContent = `Saved ${name} (${seq.length} frames). LoRA Royale saves MP4 and GIF.`;
+  S.rv.recording = true;
+  $("rvClip").disabled = true;
+  $("rvStatus").textContent = "Preparing frames…";
+  let rec, stream, pending, frame, second, cv;
+  const release = (item) => { if (item) item.im.removeAttribute("src"); };
+  try {
+    // Retain frame references, not decoded images. Decode the next frame
+    // during the current frame's dwell; even ping-pong needs only two images.
+    const good = [];
+    let forward = true, i = 0;
+    const nextFrame = async () => {
+      while (forward ? i < frames.length : i > 0) {
+        const fr = forward ? frames[i++] : good[i--];
+        const item = await rvLoad(fr);
+        if (item) {
+          if (forward) good.push(fr);
+          return item;
+        }
+      }
+      if (forward && ping) {
+        forward = false; i = good.length - 2;
+        return nextFrame();
+      }
+      return null;
+    };
+    frame = await nextFrame();
+    second = await nextFrame();
+    if (!frame || !second) { $("rvStatus").textContent = "Couldn't load the frames."; return; }
+    const first = frame.im, W = Math.min(1024, first.naturalWidth), H = Math.round(W * first.naturalHeight / first.naturalWidth);
+    cv = el("canvas", {width: W, height: H});
+    const g = cv.getContext("2d");
+    let mime = "video/webm;codecs=vp9";
+    if (!MediaRecorder.isTypeSupported(mime)) mime = "video/webm";
+    stream = cv.captureStream(30);
+    rec = new MediaRecorder(stream, {mimeType: mime, videoBitsPerSecond: 8000000});
+    const chunks = [];
+    let recordingError = false;
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    const done = new Promise((resolve) => {
+      rec.onstop = resolve;
+      rec.onerror = () => { recordingError = true; resolve(); };
+    });
+    rec.start();
+    let recorded = 0;
+    pending = Promise.resolve(second); second = null;
+    while (frame) {
+      if (recordingError) throw new Error("Recorder failed");
+      rvDraw(g, frame.im, frame.fr, W, H);
+      release(frame); frame = null;
+      $("rvStatus").textContent = `Recording… ${++recorded} / ${ping ? Math.max(2, frames.length * 2 - 2) : frames.length}`;
+      // A slow load can extend this dwell rather than omit a valid frame.
+      const [, loaded] = await Promise.all([new Promise((resolve) => setTimeout(resolve, step)), pending]);
+      frame = loaded; pending = frame ? nextFrame() : null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    if (rec.state !== "inactive") rec.stop();
+    await done;
+    if (recordingError) throw new Error("Recorder failed");
+    rvDownload(new Blob(chunks, {type: "video/webm"}), name);
+    $("rvStatus").textContent = `Saved ${name} (${recorded} frames). LoRA Royale saves MP4 and GIF.`;
+  } catch (err) {
+    $("rvStatus").textContent = "Couldn't record the clip: " + (err.message || err);
+  } finally {
+    release(frame); release(second);
+    if (pending) pending.then(release).catch(() => {});
+    if (rec && rec.state !== "inactive") rec.stop();
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    if (cv) { cv.width = 0; cv.height = 0; }
+    S.rv.recording = false;
+    $("rvClip").disabled = false;
+  }
 }
 async function rvFrame() {
   const fr = S.rv.frames[S.rv.i];
@@ -4205,14 +8185,21 @@ async function rvFrame() {
 const ckptName = (it) => el("span", {class: "checkpoint-name" + (it.starred ? " starred" : ""), text: it.name,
   title: it.starred ? "You starred this epoch's preview" : ""}, it.starred ? el("span", {class: "ckpt-star", text: " ★",
   "aria-label": "starred"}) : null);
-async function loadCheckpoints() {
+async function loadCheckpoints(scheduled = false) {
+  const request = beginViewRead("checkpoints", scheduled);
+  if (!request) return;
+  const requestId = S._checkpointRequestId = (S._checkpointRequestId || 0) + 1;
+  try {
   const out = S.run.output_dir || S.values.LORA_OUTPUT_DIR;
   const host = $("checkpoints");
-  if (!out) { host.innerHTML = ""; return; }
-  const r = await api("/api/checkpoints?dir=" + encodeURIComponent(out)).catch(() => ({items: []}));
+  if (!out) { host.innerHTML = ""; delete host._checkpointSignature; return; }
+  const r = await api("/api/checkpoints?dir=" + encodeURIComponent(out), undefined, request.signal).catch(() => null);
+  if (!r || !currentViewRead("checkpoints",request,"training") || requestId !== S._checkpointRequestId || out !== (S.run.output_dir || S.values.LORA_OUTPUT_DIR)) return;
+  const run = currentRunName();
+  const signature = JSON.stringify([out, run, !!S.ckptAll, S.fam && S.fam.key, training(), r.items]);
+  if (host._checkpointSignature === signature) return;
   host.innerHTML = "";
   const size = (b) => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + " GB" : (b / 2 ** 20).toFixed(0) + " MB";
-  const run = currentRunName();
   const mine = r.items.filter((it) => it.run === run);
   const shown = S.ckptAll ? r.items : mine;
   for (const it of shown) {
@@ -4232,6 +8219,8 @@ async function loadCheckpoints() {
     others ? el("a", {href: "#", class: "inline-link", text: S.ckptAll ? `Only ${run}'s` :
       `Show the ${others} from other runs in this folder`,
       onclick: (e) => { e.preventDefault(); S.ckptAll = !S.ckptAll; loadCheckpoints(); }}) : document.createTextNode(""));
+  host._checkpointSignature = signature;
+  } finally { finishViewRead("checkpoints",request); }
 }
 
 // the Previews so far card: what this run's previews render with (recorded by the trainer when the run started)
@@ -4268,8 +8257,13 @@ function newsCard() {
 }
 
 // ---- Start tab: your training data (the folders in the training data folder) ---------------------------------
+const datasetResponse=responseOrder();
 async function loadDatasets() {
-  try { S.datasets = await api("/api/datasets"); } catch (e) { return; }
+  const accept=datasetResponse();
+  let next;
+  try { next=await api("/api/datasets"); } catch (e) { return; }
+  if(!accept())return;
+  S.datasets=next;
   $("datasetsDesc").textContent = `A shortcut: the folders in ${S.datasets.root}, and the ones you've picked from ` +
     "anywhere else (outlined). Click one to make it the training folder above. For a folder that isn't listed " +
     "(another drive, or a subfolder), press Choose… above; to add a new one, upload it below.";
@@ -4369,13 +8363,59 @@ const RESULT_STATE = {running: "running", finished: "completed", failed: "failed
 const RESULT_LABEL = {running: "Running", finished: "Finished", failed: "Failed", stopped: "Stopped", paused: "Paused",
                       unknown: "Ended"};
 
+// List history immediately; checkpoint and log inspection is deliberately
+// separate and bounded. Superseded requests cannot repaint newer rows.
+async function loadRunDetails(runs, apply, current, request=api) {
+  for(let i=0;i<runs.length;i+=8){
+    if(!current())return;
+    const ids=runs.slice(i,i+8).map(r=>String(r.id));
+    try {
+      const d=await request("/api/runs?details=1&"+ids.map(id=>"id="+encodeURIComponent(id)).join("&"));
+      if(!current())return;
+      const byId=new Map((d.runs||[]).map(r=>[String(r.id),r]));
+      for(const id of ids)apply(id,byId.get(id)||null);
+    } catch(e) {
+      if(!current())return;
+      for(const id of ids)apply(id,null);
+    }
+  }
+}
+function closeHistoryLoss(box) {
+  box._lossRequest=null;
+  box.firstElementChild?._disposeLoss?.();
+  if(box.firstChild)box.replaceChildren();
+  box.style.display="none";
+}
+async function openHistoryLoss(box,id) {
+  closeHistoryLoss(box);
+  const request={};
+  box._lossRequest=request;
+  box.style.display="";box.textContent="Loading…";
+  const current=()=>box.isConnected && box._lossRequest===request;
+  try {
+    const data=await api("/api/runs/loss?id="+encodeURIComponent(id));
+    if(current())box.replaceChildren(lossGraph(data));
+  } catch(e) {
+    if(current())box.replaceChildren(el("div",{class:"problems",text:e.message}));
+  }
+}
 async function loadRuns() {
+  const seq=S._runsRequestId=(S._runsRequestId||0)+1;
+  const host=$("runsList"), current=()=>S._runsRequestId===seq;
+  if(!host.querySelector(".run-row"))host.replaceChildren(el("div",{class:"field-hint",text:"Loading runs…",role:"status"}));
   let r;
-  try { r = await api("/api/runs"); } catch (e) { S.runsToCurrent = false; return; }
+  try { r=await api("/api/runs?summary=1"); }
+  catch(e) {
+    if(!current())return;
+    S.runsToCurrent=false;
+    if(!host.querySelector(".run-row"))host.replaceChildren(el("div",{class:"field-hint",text:"Couldn't load runs. Use Reload to try again."}));
+    return;
+  }
+  if(!current())return;
   const toCurrent = S.runsToCurrent;      // read after the fetch: the tab's click sets it just after showTab
   S.runsToCurrent = false;
-  const host = $("runsList");
-  host.innerHTML = "";
+  const fragment=document.createDocumentFragment(), detailRows=new Map();
+  const pending=[];
   const famName = (k) => ((S.schema.families.find((f) => f.key === k) || {}).display_name) || k;
   const dur = (a, b) => { const m = Math.round(((b || Date.now() / 1000) - a) / 60);
     return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
@@ -4402,7 +8442,7 @@ async function loadRuns() {
     // Continue: on from the run's newest save, with its own settings (only when that save is still there); a run that
     // trained all it was set to asks how far to train first
     const contBox = el("div", {class: "field-row", style: "display:none"});
-    const cp = run.continue;
+    let cp = run.continue;
     let contGoing = false;
     const contGo = async (more) => {
       if (contGoing) return;
@@ -4419,7 +8459,7 @@ async function loadRuns() {
         pollRun();
         if (!x.queued) {                    // to the run card itself, as the sidebar's run opens it
           showTab("training");
-          setTimeout(() => document.querySelector(".run-card").scrollIntoView({behavior: "smooth", block: "start"}), 50);
+          trainingLeaf("training",{restore:false});
         } else loadRuns();
       } catch (e) { alertRow.textContent = e.message; } finally { contGoing = false; }
     };
@@ -4438,7 +8478,7 @@ async function loadRuns() {
         el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => { contBox.style.display = "none"; }}));
       contBox.style.display = "";
     };
-    const cont = cp ? el("button", {class: "btn btn-sm btn-primary",
+    const makeCont = () => cp ? el("button", {class: "btn btn-sm btn-primary",
       text: cp.done >= cp.of ? "Continue…" : "Continue",
       title: `Trains on from its newest save (${cp.unit} ${cp.done}${cp.of ? " of " + cp.of : ""}), with this run's own ` +
         "settings, into this same run" + (cp.done >= cp.of ? `. It has trained all its ${cp.unit}s, so you choose how ` +
@@ -4449,7 +8489,7 @@ async function loadRuns() {
           contAsk(`It has trained all ${cp.of} ${cp.unit}s.`);
         } else contGo("");
       }}) : null;
-    const contHint = cp ? el("span", {class: "field-hint",
+    const makeContHint = () => cp ? el("span", {class: "field-hint",
       text: `Saved at ${cp.unit} ${cp.done}${cp.of ? " of " + cp.of : ""}`}) : null;
     // Delete run follows Stop's two-click confirmation, in one fixed-width button.
     // Only saved run outputs/history are deleted; the training dataset is never touched.
@@ -4505,23 +8545,23 @@ async function loadRuns() {
         }
         notesBox.style.display = "";
       }});
-    const lgBox = el("div", {style: "display:none"});
-    const lgBtn = run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
+    const lgBox = el("div", {class:"history-loss-host",style: "display:none"});
+    const makeLgBtn = () => run.loss_graph ? el("button", {class: "btn btn-sm", text: "Loss graph",
       title: "The run's loss at every step: smoothing, log scale, the learning rate",
       onclick: async () => {
-        if (lgBox.style.display !== "none") { lgBox.style.display = "none"; return; }
-        lgBox.style.display = ""; lgBox.textContent = "Loading…";
-        try { lgBox.replaceChildren(lossGraph(await api("/api/runs/loss?id=" + encodeURIComponent(run.id)))); }
-        catch (e) { lgBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
+        if (lgBox.style.display !== "none") { closeHistoryLoss(lgBox); return; }
+        await openHistoryLoss(lgBox,run.id);
       }}) : null;
     // per-image loss (a family with the loss watch, when the run kept its log)
     const ilBox = el("div", {class: "il-box", style: "display:none"});
     const ilFam = S.schema.families.find((f) => f.key === run.family);
-    const ilBtn = !run.image_loss && ilFam && ilFam.loss_watch !== false ? el("button", {
+    const makeIlBtn = () => !run.image_loss && ilFam && ilFam.loss_watch !== false ? el("button", {
       class: "btn btn-sm btn-lilac is-off", text: "Per-image loss", "aria-disabled": "true",
       title: "This run didn't track it. " + IL_OFF_TIP}) :
       run.image_loss ? el("button", {class: "btn btn-sm btn-lilac", text: "Per-image loss", title: IL_ON_TIP,
-      onclick: async () => {
+        onclick:()=>void openCaptionLossReview(run.id)}) : null;
+    const makeIlChartsBtn=()=>run.image_loss ? el("button", {class: "btn btn-sm", text: "Loss charts",
+      title:"Show the per-image loss charts by epoch", onclick: async () => {
         if (ilBox.style.display !== "none") { ilBox.style.display = "none"; return; }
         ilBox.style.display = ""; ilBox.textContent = "Loading…";
         try { const load = imageLossLoad(run.id); imageLossPanel(ilBox, await load(), run, load); }
@@ -4529,14 +8569,29 @@ async function loadRuns() {
       }}) : null;
     // training maps (training/train_maps.py), when the run made them
     const tmBox = el("div", {class: "tm-box", style: "display:none"});
-    const tmBtn = run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
+    const makeTmBtn = () => run.train_maps ? el("button", {class: "btn btn-sm btn-lilac", text: "Training maps", title: TM_TIP,
       onclick: async () => {
-        if (tmBox.style.display !== "none") { tmBox.style.display = "none"; return; }
-        tmBox.style.display = ""; tmBox.textContent = "Loading…";
-        try { const load = trainMapsLoad(run.id); trainMapsPanel(tmBox, await load(), run, load); }
-        catch (e) { tmBox.replaceChildren(el("div", {class: "problems", text: e.message})); }
+        if (tmBox.style.display !== "none") { closeTrainMaps(tmBox); return; }
+        await openTrainMaps(tmBox,run,trainMapsLoad(run.id));
       }}) : null;
-    host.append(el("div", {class: "run-row", "data-result": run.result || ""},
+    const continueActions=el("span",{style:"display:contents"});
+    const logActions=el("span",{style:"display:contents"});
+    const refreshDetails=details=>{
+      if(!details){
+        logActions.replaceChildren(el("span",{class:"field-hint",text:"Saved-file checks unavailable. Reload to retry."}));
+        return;
+      }
+      Object.assign(run,details);cp=run.continue;
+      continueActions.replaceChildren(...[makeCont(),makeContHint()].filter(Boolean));
+      logActions.replaceChildren(...[makeLgBtn(),makeIlBtn(), makeIlChartsBtn(),makeTmBtn()].filter(Boolean));
+    };
+    if(Object.prototype.hasOwnProperty.call(run,"continue"))refreshDetails(run);
+    else {
+      logActions.append(el("span",{class:"field-hint",text:"Checking saved files…"}));
+      detailRows.set(String(run.id),refreshDetails);
+      pending.push(run);
+    }
+    fragment.append(el("div", {class: "run-row", "data-result": run.result || ""},
       el("div", {class: "run-row-head"},
         el("span", {class: "run-badge", "data-state": RESULT_STATE[run.result] || "idle", text: RESULT_LABEL[run.result] || run.result}),
         el("b", {text: run.lora || "(unnamed)"}),
@@ -4545,13 +8600,20 @@ async function loadRuns() {
         `${new Date(run.started_at * 1000).toLocaleString()} · ${dur(run.started_at, run.ended_at)}`, figs]
         .filter(Boolean).join("  ·  ")}),
       lossChart(run.curve),
-      el("div", {class: "field-row"}, cont, contHint, showFiles, lgBtn, ilBtn, tmBtn, notesBtn, again, del), contBox,
+      el("div", {class: "field-row"}, continueActions, showFiles, logActions, notesBtn, again, del), contBox,
       alertRow, notesBox, files,
       lgBox, ilBox, tmBox));
   }
-  if (!r.runs.length) host.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
+  if (!r.runs.length) fragment.append(el("div", {class: "field-hint", text: "No runs yet. Every run you start is listed here " +
     "with its results."}));
+  for(const box of host.querySelectorAll(".tm-box"))closeTrainMaps(box);
+  for(const box of host.querySelectorAll(".history-loss-host"))closeHistoryLoss(box);
+  host.replaceChildren(fragment);
   if (toCurrent) runsScrollToCurrent(host);
+  // Do not delay the first paint or basic actions for any checkpoint scan.
+  if(pending.length)requestAnimationFrame(()=>{
+    loadRunDetails(pending,(id,details)=>detailRows.get(id)?.(details),current);
+  });
 }
 // opened from its tab while a run trains: Runs & outputs goes to that run (the newest in Runs), not the queue above
 function runsScrollToCurrent(host) {
@@ -4641,8 +8703,8 @@ const IL_VERDICTS = {
   learning: ["var(--data-blue)", "Learning - hard but improving. Leave it alone."],
   mid: ["var(--text-secondary)", "Normal."],
   easy: ["var(--success)", "Learned - consistently easy. Gets a gentle x1.1 boost."]};
-const IL_ORDER = ["excluded", "stuck", "suspect", "watch", "warmup", "exhausted", "learning", "mid", "easy"];
-const IL_PROBLEMS = new Set(["excluded", "stuck", "suspect", "watch"]);
+const IL_ORDER = CaptionStudioLearning.verdictOrder;
+const IL_PROBLEMS = CaptionStudioLearning.problemVerdicts;
 const IL_PAGE = 48;
 
 // the per-image loss of a run, fetched fresh each time (the panel's Refresh and its dropdowns call it again)
@@ -4672,7 +8734,30 @@ const trainMapsLoad = (id) => (key, t) => api("/api/runs/train_maps?id=" + encod
 const tmPref = (k, dflt) => { try { return localStorage.getItem("fizgig.tm." + k) || dflt; } catch (e) { return dflt; } };
 const tmSetPref = (k, v) => { try { localStorage.setItem("fizgig.tm." + k, v); } catch (e) { /* private window */ } };
 
+function closeTrainMaps(box) {
+  box._tmRequest=null;
+  box._tmDispose?.();
+  box._tmDispose=null;
+  box._tmRunId=null;
+  if(box.firstChild)box.replaceChildren();
+  box.style.display="none";
+}
+async function openTrainMaps(box, run, load) {
+  closeTrainMaps(box);
+  const request={};
+  box._tmRequest=request;
+  box._tmRunId=run.id;
+  box.style.display="";box.textContent="Loading…";
+  const current=()=>box.isConnected && box._tmRequest===request;
+  try {
+    const meta=await load();
+    if(current())trainMapsPanel(box,meta,run,load);
+  } catch(e) {
+    if(current())box.replaceChildren(el("div",{class:"problems",text:e.message}));
+  }
+}
 function trainMapsPanel(box, meta, run, load) {
+  let disposed=false,fetchRevision=0,imageRevision=0;
   const st = {key: meta.keys[0], t: "all", kind: "learned", trig: "",
               i: Math.max(0, meta.epochs.length - 1), timer: null, img: null,
               bands: tmPref("scale", "bands") === "bands", grey: tmPref("picture", "grey") === "grey",
@@ -4683,12 +8768,17 @@ function trainMapsPanel(box, meta, run, load) {
               opacity: Math.max(0, Math.min(1.5, Number(tmPref("opacity", "1")) || 0))};
   const d = {...meta, epochs: []};
   const fetchOne = async () => {          // this picture + level's epochs (All levels: each level's, merged by epoch)
-    const ts = st.t === "all" ? d.timesteps.map(String) : [st.t];
-    const rs = await Promise.all(ts.map((t) => load(st.key, t)));
+    const revision=++fetchRevision, key=st.key, level=st.t;
+    const current=()=>!disposed && stage.isConnected && revision===fetchRevision && key===st.key && level===st.t;
+    const ts = level === "all" ? d.timesteps.map(String) : [level];
+    let rs;
+    try { rs=await Promise.all(ts.map((t)=>load(key,t))); }
+    catch(e) { if(current())throw e; return; }
+    if(!current())return;
     const by = new Map();
     for (const r of rs) for (const e of r.epochs) {
-      const row = by.get(e.epoch) || {epoch: e.epoch, maps: {[st.key]: {}}};
-      Object.assign(row.maps[st.key], (e.maps || {})[st.key] || {});
+      const row = by.get(e.epoch) || {epoch: e.epoch, maps: {[key]: {}}};
+      Object.assign(row.maps[key], (e.maps || {})[key] || {});
       by.set(e.epoch, row);
     }
     const atEnd = st.i >= d.epochs.length - 1;
@@ -4860,11 +8950,12 @@ function trainMapsPanel(box, meta, run, load) {
     legendHi.textContent = g.signed ? (g.share && st.learnedAs === "fixed" ? "20% better" : "better") : "more";
   };
   const showPic = () => {
-    const p = (d.images || {})[st.key];
+    const revision=++imageRevision, key=st.key;
+    const p = (d.images || {})[key];
     st.img = null;
     if (!p) { say.textContent = "The picture isn't in the training folder any more."; return; }
     const im = new Image();
-    im.onload = () => { st.img = im; draw(); };
+    im.onload = () => { if(!disposed && stage.isConnected && revision===imageRevision && st.key===key){st.img=im;draw();} };
     im.src = `/api/media?path=${encodeURIComponent(p)}&t=${encodeURIComponent(TOKEN)}`;
   };
   const chips = (items, cur, set) => el("span", {class: "tm-row"}, ...items.map(([v, label, tip]) =>
@@ -4904,7 +8995,7 @@ function trainMapsPanel(box, meta, run, load) {
   const step = (n) => { if (!d.epochs.length) return;
     st.i = Math.max(0, Math.min(d.epochs.length - 1, st.i + n)); scrub.value = String(st.i); draw(); };
   const onKey = (e) => {
-    if (!box.isConnected) { setBig(false); return; }
+    if (disposed || !stage.isConnected) { document.removeEventListener("keydown",onKey); return; }
     if (e.key === "Escape") { e.preventDefault(); setBig(false); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
@@ -4922,7 +9013,7 @@ function trainMapsPanel(box, meta, run, load) {
     play.textContent = "❚❚ Pause";
     if (st.i >= d.epochs.length - 1) st.i = 0;
     st.timer = setInterval(() => {
-      if (!box.isConnected) { clearInterval(st.timer); st.timer = null; return; }
+      if (disposed || !stage.isConnected) { clearInterval(st.timer); st.timer = null; return; }
       st.i = (st.i + 1) % Math.max(1, d.epochs.length); scrub.value = String(st.i); draw();
     }, 700);
   }});
@@ -4933,19 +9024,32 @@ function trainMapsPanel(box, meta, run, load) {
   const auto = el("input", {type: "checkbox"});
   auto.checked = tmPref("auto", "1") === "1";
   const autoLab = el("label", {class: "tm-auto", title: "Fetch each new epoch's maps as it lands"}, auto, " Auto-refresh");
-  let poll = null;
-  const stopPoll = () => { if (poll) { clearInterval(poll); poll = null; } };
+  let poll = null, pollRevision=0, pollBusy=false;
+  const stopPoll = () => { pollRevision++; if (poll) { clearInterval(poll); poll = null; } };
   const arm = () => {
     stopPoll();
-    if (!auto.checked || !d.live) return;
+    if (disposed || !stage.isConnected || !auto.checked || !d.live) return;
+    const revision=pollRevision;
+    const current=()=>!disposed && stage.isConnected && revision===pollRevision;
     poll = setInterval(async () => {
-      if (!box.isConnected) { stopPoll(); return; }
+      if (!current()) { if(revision===pollRevision)stopPoll(); return; }
+      if(pollBusy)return;
+      pollBusy=true;
       try {
         const m = await load();
+        if(!current())return;
         if ((m.epochs || []).length > d.epochs.length) await fetchOne();
-        if (!m.live) { stopPoll(); d.live = false; refresh.style.display = autoLab.style.display = "none"; }
+        if(current() && !m.live) { stopPoll(); d.live = false; refresh.style.display = autoLab.style.display = "none"; }
       } catch (e) { /* a missed poll: the next one tries again */ }
+      finally {pollBusy=false;}
     }, 10000);
+  };
+  box._tmDispose=()=>{
+    disposed=true;fetchRevision++;imageRevision++;
+    stopPoll();
+    if(st.timer){clearInterval(st.timer);st.timer=null;}
+    document.removeEventListener("keydown",onKey);
+    st.big=false;stage.classList.remove("tm-big");
   };
   auto.addEventListener("change", () => { tmSetPref("auto", auto.checked ? "1" : "0"); arm(); });
   box.replaceChildren(
@@ -5002,10 +9106,9 @@ function imageLossPanel(box, d, run, load) {
   let page = 0;
   const draw = () => {
     let list = show.value === "problems" ? imgs.filter((im) => IL_PROBLEMS.has(im.verdict)) : [...imgs];
-    const o = (v) => { const i = IL_ORDER.indexOf(v || "mid"); return i < 0 ? 2 : i; };
     list.sort(sort.value === "name" ? (a, b) => a.key.localeCompare(b.key) :
       sort.value === "easy" ? (a, b) => a.recent - b.recent :
-      sort.value === "verdict" ? (a, b) => o(a.verdict) - o(b.verdict) || b.recent - a.recent : (a, b) => b.recent - a.recent);
+      sort.value === "verdict" ? CaptionStudioLearning.compareVerdicts : (a, b) => b.recent - a.recent);
     const pages = Math.max(1, Math.ceil(list.length / IL_PAGE));
     page = Math.min(page, pages - 1);
     grid.replaceChildren(...list.slice(page * IL_PAGE, (page + 1) * IL_PAGE).map((im) => imageLossTile(im, ymax, run, d.live)));
@@ -5032,9 +9135,11 @@ function imageLossPanel(box, d, run, load) {
     headEl, plateau,
     el("div", {class: "field-hint", text: "Each line is one image's loss minus the dataset's average at the same noise level, " +
       "epoch by epoch. Above the dotted line it is harder than the rest; a line falling is the image being learned. " +
-      "All tiles share one scale." + (d.live ? " Edit caption fixes one while the run goes: the trainer re-encodes it at " +
+      "All tiles share one scale." + (d.live ? " Editing a caption in Captions queues it for re-encoding at " +
       "the next epoch and that image's history starts again - it should turn blue (learning) if the fix worked." : "")}),
-    el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Sort:"}), sort, show, refreshBtn), grid, pager);
+    el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Sort:"}), sort, show, refreshBtn,
+      run ? el("button",{class:"btn btn-sm btn-lilac",text:"Review in Captions",
+        onclick:()=>void openCaptionLossReview(run.id,show.value)}) : null), grid, pager);
   draw();
 }
 
@@ -5066,7 +9171,9 @@ function imageLossTile(im, ymax, run, live) {
       el("span", {class: "field-hint", text: ` now ${sign(im.recent)}`, title: "Mean over the last 5 epochs (the watch's window)"}),
       im.queued ? el("span", {class: "il-cap-state", text: "caption queued", title: "Waiting for the next epoch boundary, when the trainer re-encodes it"}) :
         im.applied != null ? el("span", {class: "il-cap-state done", text: `caption fixed at epoch ${im.applied}`}) : null),
-    svg, run ? imageLossCaption(im, run, live) : null);
+    svg, run && im.path ? el("button",{class:"btn btn-sm",text:"Edit in Captions",
+      onclick:()=>void openCaptionLossReview(run.id,im.verdict,im.path)}) :
+      run ? imageLossCaption(im, run, live) : null);
 }
 
 // one image's caption, edited from its tile (the desktop's Problem Images editor)
@@ -5230,7 +9337,8 @@ async function ryTravel(mode) {
 async function rySheet(confirm) {
   try {
     const r = await api("/api/royale/travel", {mode: "sheet", confirm: confirm === true, family: $("ryFamily").value, source: rySource(),
-      single: $("rySingle").value.trim(), i: royaleCurrent(), prompts: $("ryCPrompts").value, sheet_mode: $("ryCMode").value,
+      single: $("rySingle").value.trim(), folder: $("ryFolder").value.trim(), i: royaleCurrent(),
+      prompts: $("ryCPrompts").value, sheet_mode: $("ryCMode").value,
       epochs: $("ryCEpochs").value, trigger: $("ryCTrigger").value.trim(), seed: seedOf("ryCSeed"),
       width: Number($("ryCW").value), height: Number($("ryCH").value), row_labels: $("ryCRows").checked, brand: $("ryCTag").checked});
     if (r.confirm) {                  // a big sheet: say so first, as the desktop does
@@ -5960,7 +10068,7 @@ function lossChart(curve) {
 // ---- the loss graph: a run's loss at every step (the trainer's .fizgig_loss_<name>.jsonl), with smoothing, a log
 // scale and outliers clipped - its settings kept in this browser
 const LG_KEY = "fizgig_lossgraph";
-const LG_DEF = {smooth: 0.9, log: false, clip: true, lr: true, emean: false, ravg: false, val: false, vg: true};
+const LG_DEF = {smooth: 0.9, log: false, clip: true, lr: true, emean: false, ravg: false, val: false, vg: true, snapEpochs: true};
 const lgSet = () => { try { const s = {...LG_DEF, ...JSON.parse(localStorage.getItem(LG_KEY) || "{}")}; delete s.vgband; return s; } catch (e) { return {...LG_DEF}; } };
 const lgSave = (s) => { try { localStorage.setItem(LG_KEY, JSON.stringify(s)); } catch (e) { /* private window */ } };
 
@@ -6072,7 +10180,72 @@ function vgSwatch(gi) {
 const polFactorHidden = (line) => typeof line === "string" && line.includes("[polora] step ") && lgSet().pf === false;
 
 let lgClipN = 0;
-function lossGraph(data) {
+
+/* TRAINING_LOSS_UX_BEGIN */
+// Keep the display options attached to the original graph settings object.
+function trainingLossLegendButton(label,swatch,description,input,redraw) {
+  const button = el("button",{type:"button",class:"lg-series-button",title:description,
+    "aria-pressed":String(input.checked)},swatch,el("span",{text:label}));
+  button._sync = () => button.setAttribute("aria-pressed",String(input.checked));
+  button.addEventListener("click",()=>{input.checked=!input.checked;redraw();});
+  return button;
+}
+// The category graphs own detailed validation and learning-rate inspection.
+function trainingHoverFields(p) {
+  return [["Step",String(p[0])],["Epoch",String(p[1])],["Loss",p[2].toFixed(4)]];
+}
+// Plot the saved rolling score itself, not the graph's independently smoothed loss.
+function trainingSavedCheckpointMarker(saved, x0, x1, X, Y, VY, valVisible, bottom, mk, epochPoint = null) {
+  if(!saved || !["train","validation"].includes(saved.mode) ||
+      !Number.isSafeInteger(saved.step) || saved.step<x0 || saved.step>x1 ||
+      !Number.isSafeInteger(saved.epoch) || saved.epoch<0 ||
+      !Number.isFinite(saved.score) || saved.score<0)return null;
+  const x=X(epochPoint ? epochPoint[0] : saved.step), isVal=saved.mode==="validation";
+  // If the validation axis is hidden, retain the exact step on the bottom
+  // of the plot rather than mapping a validation score onto a loss axis.
+  const y=epochPoint ? Y(epochPoint[2]) : isVal?(valVisible?VY(saved.score):bottom):Y(saved.score);
+  if(!Number.isFinite(x)||!Number.isFinite(y))return null;
+  const points=Array.from({length:10},(_,i)=>{
+    const a=-Math.PI/2+i*Math.PI/5,r=i%2?3.675:8.4;
+    return (x+Math.cos(a)*r).toFixed(2)+","+(y+Math.sin(a)*r).toFixed(2);
+  }).join(" ");
+  const label="Automatic best checkpoint saved · "+(isVal?"Fixed validation loss":"Rolling training loss")+
+    " "+saved.score.toFixed(6)+" · Step "+saved.step+" · Epoch "+saved.epoch+
+    (epochPoint?" · Epoch average "+Number(epochPoint[2]).toPrecision(4):isVal&&!valVisible?" · Validation series hidden":"")+(saved.filename?" · "+saved.filename:"");
+  const star=mk("polygon",{points,class:"lg-best-checkpoint",role:"img","aria-label":label});
+  const title=mk("title",{});title.textContent=label;star.append(title);
+  return star;
+}
+function trainingStepDetail(data,latestStep) {
+  return String(data.steps??latestStep)+" steps"+(data.stride>1?" · every "+data.stride+"th step drawn":"");
+}
+function trainingValidationGroupValues(val,vgRows,nGroups) {
+  const v=val[val.length-1];
+  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
+  return group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[];
+}
+function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
+  const latest=pts[pts.length-1], best=em.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
+  const v=val[val.length-1], vb=val.reduce((a,b)=>!a||b[2]<a[2]?b:a,null);
+  const rows=[["Latest step loss",latest[2].toFixed(4),"Step "+latest[0],"raw"],
+    ["Smoothed loss",sm[sm.length-1].toFixed(4),"Step "+latest[0],"smooth"]];
+  if(best)rows.push(["Best epoch mean",best[2].toFixed(4),"Epoch "+best[1],"best"]);
+  if(v)rows.push(["Validation loss",v[2].toFixed(4),"Epoch "+v[1]+" · best "+vb[2].toFixed(4),"val"]);
+  if(latest[3]!=null&&Number.isFinite(Number(latest[3])))rows.push(["Learning rate",Number(latest[3]).toExponential(2),"Step "+latest[0],"lr"]);
+  return {rows,groups:trainingValidationGroupValues(val,vgRows,nGroups),
+    detail:trainingStepDetail(data,latest[0]),
+    stopped:data.stop?"Stopped early at step "+data.stop.step+" · final LoRA: step "+data.stop.best_step+" (epoch "+data.stop.best_epoch+")":""};
+}
+// Epoch axis entries are [epoch, end step], not equally spaced screen indices.
+function trainingEpochHover(ends, step, enabled) {
+  if (!enabled || !ends.length) return {step, epoch:null};
+  let best = ends[0];
+  for (const end of ends) if (Math.abs(end[1] - step) < Math.abs(best[1] - step)) best = end;
+  return {step:best[1], epoch:best[0]};
+}
+/* TRAINING_LOSS_UX_END */
+
+function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChange = null} = {}) {
   const box = el("div", {class: "loss-graph"});
   const pts = (data && data.points || []).filter((p) => isFinite(p[2]));
   if (pts.length < 2) {
@@ -6096,6 +10269,10 @@ function lossGraph(data) {
   const tog = (k) => { const i = el("input", {type: "checkbox"}); i.checked = !!set[k]; return i; };
   const emOn = tog("emean"), raOn = tog("ravg"), valOn = tog("val");
   const vgOn = el("input", {type: "checkbox"}); vgOn.checked = set.vg !== false;
+  const snapOn = el("input",{type:"checkbox"}); snapOn.checked=set.snapEpochs!==false;
+  snapOn.title="Snap the smaller training graphs to completed epoch boundaries. The combined graph stays step-based.";
+  const rawOn = el("input",{type:"checkbox"}); rawOn.checked=set.trainingRaw!==false;
+  const smoothOn = el("input",{type:"checkbox"}); smoothOn.checked=set.trainingSmooth!==false;
   const em = (data.epoch_mean || []).filter((p) => isFinite(p[2]));
   const ra = (data.running_avg || []).filter((p) => isFinite(p[1]));
   const val = (data.val || []).filter((p) => isFinite(p[2]));
@@ -6109,15 +10286,25 @@ function lossGraph(data) {
   const redraw = () => {
     Object.assign(set, {smooth: Number(smooth.value), log: log.checked, clip: clip.checked, lr: lrOn.checked, pf: pfOn.checked,
       emean: emOn.checked, ravg: raOn.checked, val: valOn.checked, vg: vgOn.checked});
+    if(trainingMotion) Object.assign(set,{trainingRaw:rawOn.checked,trainingSmooth:smoothOn.checked,snapEpochs:snapOn.checked});
     lgSave(set);
     legendFill();
     draw();
+    onSettingsChange?.();
   };
-  for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn]) i.addEventListener("input", redraw);
+  for (const i of [smooth, log, clip, lrOn, pfOn, emOn, raOn, valOn, vgOn, rawOn, smoothOn]) i.addEventListener("input", redraw);
+  // Snapping changes only the category charts, not the combined chart or its reveal.
+  snapOn.addEventListener("input",()=>{set.snapEpochs=snapOn.checked;lgSave(set);onSettingsChange?.();});
   // what each line and mark is
   const key = (cls, text) => el("span", {class: "lg-key"}, el("i", {class: "lg-sw " + cls}), text);
   const legend = el("div", {class: "lg-legend"});
-  const legendFill = () => legend.replaceChildren(...[
+  let seriesButtons=[], settingsPanel=null, dismissSettings=null, metrics=null, metadata=null;
+  const legendFill = () => {
+    if(trainingMotion) {
+      seriesButtons.forEach(b=>b._sync());
+      return;
+    }
+    legend.replaceChildren(...[
     key("lg-sw-raw", "loss at each step"), key("lg-sw-smooth", "smoothed loss"),
     hasLr && set.lr ? key("lg-sw-lr", "learning rate (right-hand scale)") : null,
     hasPf && pfOn.checked ? key("lg-sw-pf", "PoLoRA factor size (its own right-hand scale, green)") : null,
@@ -6130,9 +10317,62 @@ function lossGraph(data) {
     ...(set.val && hasVal && set.vg && hasGroups ? Array.from({length: nGroups}, (_x, gi) =>
       el("span", {class: "lg-key"}, vgSwatch(gi), `validation group ${gi + 1}`)) : []),
     em.length ? key("lg-sw-best", "lowest epoch loss") : null, key("lg-sw-epoch", "end of an epoch (e1 is the end of epoch 1)")].filter(Boolean));
+  };
   legendFill();
   const tip = (node, text) => { node.title = text; return node; };
-  box.append(el("div", {class: "field-row loss-graph-ctl"},
+  if(trainingMotion) {
+    box.classList.add("training-loss-compact");
+    const definitions=[
+      ["Smoothed","lg-sw-smooth","Exponential moving average of step loss. Adjust smoothing in graph settings.",smoothOn,true],
+      ["Epoch avg","lg-sw-emean","Mean loss of every step in an epoch.",emOn,em.length>0],
+      ["Running avg","lg-sw-ravg","Kohya-style running mean, which can drift down without improvement.",raOn,ra.length>0],
+      ["Validation","lg-sw-val","Fixed validation loss, using the same images, noise and seed. May have its own teal axis.",valOn,hasVal],
+      ["LR","lg-sw-lr","Learning rate on the right-hand scale.",lrOn,hasLr],
+      ["PoLoRA factor","lg-sw-pf","Factor size on its own right-hand scale; also controls its log lines.",pfOn,hasPf],
+      ["Val. groups","lg-sw-val","Show each validation group's offset trend alongside the validation mean. Exact group values are in the readout.",vgOn,hasGroups]
+    ];
+    for(const [label,cls,description,input,available] of definitions)if(available||label!=="PoLoRA factor"){
+      const swatch=label==="Val. groups"?vgSwatch(0):el("i",{class:"lg-sw "+cls,"aria-hidden":"true"});
+      const b=trainingLossLegendButton(label,swatch,description,input,redraw);
+      b.disabled=!available;
+      seriesButtons.push(b);legend.append(b);
+    }
+    legend.append(el("span",{class:"lg-static-key",title:"Lowest completed epoch mean, not the best saved checkpoint."},el("i",{class:"lg-sw lg-sw-best"}),"Best epoch"));
+    const groupsButton=seriesButtons[seriesButtons.length-1];
+    if(groupsButton){
+      const sync=groupsButton._sync;
+      groupsButton._sync=()=>{sync();groupsButton.disabled=!hasGroups||!valOn.checked;};
+    }
+    legendFill();
+    const smoothingValue=el("output",{text:Number(smooth.value).toFixed(2)});
+    smooth.setAttribute("aria-label","Loss smoothing");
+    smooth.addEventListener("input",()=>smoothingValue.textContent=Number(smooth.value).toFixed(2));
+    settingsPanel=el("details",{class:"lg-settings"},
+      el("summary",{class:"lg-settings-trigger",title:"Graph display options"},
+        el("span",{class:"lg-settings-symbol","aria-hidden":"true",text:"≡"}),"Graph settings"),
+      el("div",{class:"lg-settings-glass"},
+        el("div",{class:"lg-settings-head"},el("span",{text:"Graph settings"}),el("button",{type:"button",class:"lg-settings-close","aria-label":"Close graph settings",text:"×",
+          onclick:()=>{settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}})),
+        el("div",{class:"lg-settings-body"},
+          el("div",{class:"lg-smoothing-head"},el("span",{text:"Smoothing"}),smoothingValue),smooth,
+          tip(ctl("Step loss",rawOn),"Show individual training steps. Hiding this line does not change the graph scale."),
+          ctl("Log scale",log),ctl("Clip outliers",clip),
+          ctl("Snap to epochs",snapOn))));
+    dismissSettings=e=>{
+      if(settingsPanel.open&&!settingsPanel.contains(e.target))settingsPanel.open=false;
+    };
+    document.addEventListener("pointerdown",dismissSettings,true);
+    settingsPanel.addEventListener("keydown",e=>{
+      if(e.key==="Escape"&&settingsPanel.open){e.preventDefault();e.stopPropagation();settingsPanel.open=false;settingsPanel.querySelector("summary").focus();}
+    });
+    metrics=el("div",{class:"lg-metrics"});
+    metadata=el("div",{class:"lg-metadata"});
+    read.classList.add("lg-header-inspector");
+    legend.setAttribute("role","group");
+    legend.setAttribute("aria-label","Training loss series");
+    box.append(el("div",{class:"lg-compact-header"},legend,read,settingsPanel),
+      svgHost,metrics,el("div",{class:"lg-summary-row"},metadata));
+  } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
     hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
       "\"[polora] step\" lines): one switch for both") : null),
@@ -6248,8 +10488,8 @@ function lossGraph(data) {
       steps = mk("g", {"clip-path": `url(#${id})`, class: "lg-steps-fit"});   // faded: the trends lead
       svg.append(steps);
     }
-    steps.append(mk("polyline", {class: "lg-raw", points: pts.map((p) => `${X(p[0]).toFixed(1)},${YS(p[2]).toFixed(1)}`).join(" ")}));
-    steps.append(mk("polyline", {class: "lg-smooth", points: pts.map((p, i) => `${X(p[0]).toFixed(1)},${YS(sm[i]).toFixed(1)}`).join(" ")}));
+    if(!trainingMotion||rawOn.checked)steps.append(mk("polyline", {class: "lg-raw", points: pts.map((p) => `${X(p[0]).toFixed(1)},${YS(p[2]).toFixed(1)}`).join(" ")}));
+    if(!trainingMotion||smoothOn.checked)steps.append(mk("polyline", {class: "lg-smooth", points: pts.map((p, i) => `${X(p[0]).toFixed(1)},${YS(sm[i]).toFixed(1)}`).join(" ")}));
     const line = (cls, sp, yi, y = Y) => { if (sp.length > 1) svg.append(mk("polyline", {class: cls,
       points: sp.map((p) => `${X(p[0]).toFixed(1)},${y(p[yi]).toFixed(1)}`).join(" ")})); };
     const dots = (cls, sp, yi, label, y = Y) => sp.forEach((p) => {
@@ -6344,14 +10584,37 @@ function lossGraph(data) {
     if (hasLr && set.lr && lrPts.length > 1) axisT(W - 4, "LR", "lg-axis-title lg-lr-axis", "end");
     const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
     svg.append(cursor);
-    const say = (i) => read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
+    if(trainingMotion){
+      const saved=trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,VY,set.val&&hasVal,H-B,mk);
+      if(saved)svg.append(saved);
+    }
+    const say = (i) => {
+      if(trainingMotion){
+        const fields=trainingHoverFields(pts[i]);
+        read.replaceChildren(...fields.map(([k,v])=>el("span",{class:"lg-inspector-value"},el("span",{text:k}),el("b",{text:v}))));
+        return;
+      }
+      read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
       `(smoothed ${sm[i].toFixed(4)})` + (pts[i][3] != null ? ` · LR ${Number(pts[i][3]).toExponential(2)}` : "");
-    const base = () => read.textContent = `${data.steps} steps` +
+    };
+    const base = () => {
+      if(trainingMotion){
+        read.replaceChildren();
+        return;
+      }
+      read.textContent = `${data.steps} steps` +
       (bi >= 0 ? ` · lowest epoch loss ${em[bi][2].toFixed(4)} (epoch ${em[bi][1]})` : "") + (data.stride > 1 ? ` · every ${data.stride}th step drawn` : "") +
       (set.val && hasVal ? ` · validation ${val[val.length - 1][2].toFixed(4)} (best ${Math.min(...val.map((p) => p[2])).toFixed(4)})` : "") +
       (set.val && hasVal && set.vg && hasGroups && gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`)
         ? ` · groups ${gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`).map((x) => (x == null ? "-" : x.toFixed(4))).join(" / ")}` : "") +
       (data.stop ? ` · stopped early at step ${data.stop.step}, final LoRA = step ${data.stop.best_step} (epoch ${data.stop.best_epoch})` : "");
+    };
+    if(trainingMotion){
+      const stats=trainingLossStats(data,pts,sm,em,val,vgRows,nGroups);
+      metrics.replaceChildren(...trainingMetricSlots(stats.rows));
+      metadata.parentElement.hidden=!stats.stopped;
+      metadata.replaceChildren(...(stats.stopped?[el("span",{class:"lg-stop-note",text:stats.stopped})]:[]));
+    }
     svg.addEventListener("pointermove", (ev) => {
       const r = svg.getBoundingClientRect(), x = x0 + (x1 - x0) * Math.min(1, Math.max(0, ((ev.clientX - r.left) / r.width * W - L) / (W - L - R)));
       let i = 0;
@@ -6360,28 +10623,484 @@ function lossGraph(data) {
       say(i);
     });
     svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; base(); });
+    const firstDraw = !svgHost.firstChild;
     svgHost.replaceChildren(svg);
+    if (trainingMotion) {
+      svgHost.dataset.trainingMotion="loss";
+      if(svgHost._trainingReveal) trainingLossRevealPaint(svgHost,performance.now());
+      else if(firstDraw && !reveal) {
+        svgHost._trainingEntered=true;
+        trainingAnimate(svg,[{opacity:.72},{opacity:1}],{duration:260});
+      } else if(!svgHost._trainingEntered) trainingMotionWatch(svgHost,"loss");
+    }
     base();
   }
-  requestAnimationFrame(draw);               // once it is on the page and has a width
+  let disposed = false;
   let lastW = 0;
-  new ResizeObserver(() => { const w = svgHost.clientWidth; if (w && Math.abs(w - lastW) > 8) { lastW = w; draw(); } })
-    .observe(svgHost);
+  const drawIfMounted = () => { if (!disposed && box.isConnected && !svgHost.firstChild) { lastW=svgHost.clientWidth; draw(); } };
+  requestAnimationFrame(drawIfMounted);     // once it is on the page and has a width
+  const observer = new ResizeObserver(() => {
+    if (!box.isConnected) { if(disposed) observer.disconnect(); return; }
+    const w = svgHost.clientWidth;
+    if (w && Math.abs(w-lastW)>8) { lastW=w; draw(); }
+  });
+  observer.observe(svgHost);
+  box._disposeLoss = () => {
+    disposed=true; observer.disconnect();
+    if(dismissSettings)document.removeEventListener("pointerdown",dismissSettings,true);
+    if (trainingMotion) { trainingLossRevealStop(svgHost); trainingMotionObserver?.unobserve(svgHost); }
+  };
   return box;
 }
 
+// One top-layer dialog, independent of the layered workspace's clipping and stacking contexts.
+let fgGraphDialog = null;
+function fgExpandButton(title, state, data) {
+  const btn = el("button",{type:"button",class:"btn btn-sm fg-graph-expand",text:"↗",
+    title:"Expand "+title,"aria-label":"Expand "+title,"aria-haspopup":"dialog"});
+  btn.addEventListener("click",()=>openTrainingGraph(title,state,data,btn));
+  return btn;
+}
+function closeTrainingGraph() {
+  if (fgGraphDialog?.dialog.open) fgGraphDialog.dialog.close();
+}
+function openTrainingGraph(title,state,data,trigger) {
+  if (fgGraphDialog?.dialog.open) return;
+  const dialog=el("dialog",{class:"fg-graph-dialog","aria-label":title});
+  const close=el("button",{type:"button",class:"btn fg-graph-dialog-close",text:"↙",
+    title:"Restore graph (Esc)","aria-label":"Restore graph"});
+  const content=el("div",{class:"fg-graph-dialog-content"});
+  dialog.append(el("div",{class:"fg-graph-dialog-header"},
+    el("div",{class:"fg-graph-dialog-title"},el("span",{text:"Training  /  Graphs"}),el("strong",{text:title})),close),content,
+    el("div",{class:"fg-graph-dialog-footer",text:"Move across the graph to inspect values · Esc to restore"}));
+  const current={dialog,content,title,state,trigger,grid:null,close};
+  fgGraphDialog=current;
+  close.addEventListener("click",()=>dialog.close());
+  dialog.addEventListener("click",ev=>{if(ev.target===dialog)dialog.close();});
+  dialog.addEventListener("close",()=>{
+    current.grid?._disposeExpanded?.();
+    dialog.remove();
+    if(fgGraphDialog===current)fgGraphDialog=null;
+    const replacement=[...document.querySelectorAll(".fg-graph-expand")].find(b=>b.title==="Expand "+title);
+    (trigger.isConnected?trigger:replacement)?.focus({preventScroll:true});
+  },{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  updateTrainingGraph(state,data);
+  close.focus({preventScroll:true});
+}
+function updateTrainingGraph(state,data) {
+  const current=fgGraphDialog;
+  if(!current?.dialog.open)return;
+  if(current.state!==state){closeTrainingGraph();return;}
+  // Recreate the selected view from the same fresh samples and saved view settings.
+  const focused=current.content.contains(document.activeElement)?document.activeElement:null;
+  const selected=focused?.closest(".fg-segmented")?focused.textContent:null;
+  current.grid?._disposeExpanded?.();
+  current.grid=splitTrainingGraphs(data,state,current.title);
+  current.content.replaceChildren(current.grid);
+  if(!current.grid.querySelector(".fg-category-card")){closeTrainingGraph();return;}
+  if(selected)[...current.content.querySelectorAll(".fg-segmented button")].find(b=>b.textContent===selected)?.focus({preventScroll:true});
+}
+const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
+
+function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
+  const grid = el("div", {class:"fg-category-grid" + (onlyTitle ? " fg-category-fullscreen" : "")});
+  grid._disposeExpanded = () => grid.querySelectorAll(".loss-graph-plot").forEach(p=>p._fgResizeObserver?.disconnect());
+  const valid = (v) => v != null && Number.isFinite(Number(v));
+  const rows = (a, i) => (a || []).filter(p => valid(p[0]) && valid(p[i]));
+  const pts = rows(data.points, 2), em = rows(data.epoch_mean, 2), ra = rows(data.running_avg, 1);
+  const val = rows(data.val, 2), lr = rows(pts, 3), pf = rows(data.polora, 1);
+  if (pts.length < 2) return el("div", {class: "field-hint", text: "The graphs fill in as the run trains."});
+  const settings = lgSet();
+  const x0 = Math.min(pts[0][0], val.length ? val[0][0] : pts[0][0]);
+  const x1 = Math.max(pts[pts.length - 1][0], val.length ? val[val.length - 1][0] : x0);
+  const starts = data.epochs || [], emAt = new Map(em.map(p => [p[1], p[0]]));
+  const ends = starts.map((p, i) => [p[0], emAt.get(p[0]) ?? (i + 1 < starts.length ? starts[i + 1][1] - 1 : null)])
+    .filter(p => p[1] != null && p[1] >= x0 && p[1] <= x1);
+  const series = (name, cls, source, yi, dots = false, parts = null) => ({
+    name, cls, dots, parts: (parts || [source]).map(part => part.map(p => [Number(p[0]), Number(p[yi])]))
+  });
+  const lowest = (a) => a.reduce((best, p) => !best || p[2] < best[2] ? p : best, null);
+  const ns = "http://www.w3.org/2000/svg";
+  const mk = (tag, attrs) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+  const fmt = (v, rate) => rate ? Number(v).toExponential(2) : Number(v).toPrecision(4);
+  function chart(title, lines, options = {}, target = grid) {
+    if (onlyTitle && title !== onlyTitle) return;
+    const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
+    if (!onlyTitle && options.externalHeading) panel.classList.add("fg-category-no-heading");
+    const legend = el("div", {class: "lg-legend"});
+    const read = el("div", {class: "field-hint loss-graph-read"});
+    const host = el("div", {class: "loss-graph-plot"});
+    if (!options.externalHeading || onlyTitle)
+      panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), ...(onlyTitle ? [] : [fgExpandButton(title,dashboard,data)])));
+    panel.append(host, legend, read);
+    target.append(panel);
+    if (!lines.some(s => s.parts.some(p => p.length))) {
+      dashboard.signalStyles ||= trainingSignalStyles();
+      host.append(trainingWaitingContent(options.empty || "Awaiting data",false,!!S.run?.running,dashboard.signalStyles[title] || "signal-field"));
+      legend.append(...lines.map(s=>trainingShellKey(s.name,"lg-sw-"+s.cls.replace("lg-",""))));
+      if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
+      host.classList.add("fg-category-empty","fg-wait-plot");
+      return;
+    }
+    let lastSize = "";
+    const draw = () => {
+    // Match the actual content box in both dashboard and popup; avoid letterboxing.
+    const W = host.clientWidth, H = host.clientHeight;
+    if(W<100 || H<100)return; // hidden disclosure / tab, observed again when shown
+    const size = W + ":" + H;
+    if(size===lastSize)return;
+    const firstDraw = !lastSize;
+    lastSize=size;
+    legend.replaceChildren();
+    const L = 62, R = 14, T = 12, B = 27;
+    const log = !!options.log;
+    const tf = v => log ? Math.log10(Math.max(v, 1e-8)) : v;
+    const values = lines.flatMap(s => s.parts.flatMap(p => p.map(q => q[1])));
+    let range = options.range || trendRange(options.fit || values, log, options.minFrac || 0.05);
+    if (!range) range = [0, 1];
+    const [lo, hi] = range;
+    const X = x => L + (W - L - R) * (x1 === x0 ? .5 : (x - x0) / (x1 - x0));
+    const Y = v => T + (H - T - B) * (1 - (tf(v) - lo) / (hi - lo));
+    const svg = mk("svg", {viewBox: `0 0 ${W} ${H}`, class: "loss-graph-svg", role: "img", "aria-label": title});
+    const addText = (x, y, label, anchor = "end") => {
+      const n = mk("text", {x, y, class: "lg-axis", "text-anchor": anchor});
+      n.textContent = label; svg.append(n);
+    };
+    for (const f of [0, .5, 1]) {
+      const v = lo + (hi - lo) * f, y = T + (H - T - B) * (1 - f);
+      svg.append(mk("line", {x1: L, x2: W - R, y1: y, y2: y, class: "lg-grid"}));
+      addText(L - 6, y + 4, fmt(log ? 10 ** v : v, options.rate));
+    }
+    const every = Math.max(1, Math.ceil(ends.length / 8));
+    ends.forEach(([ep, step], i) => {
+      svg.append(mk("line", {x1: X(step), x2: X(step), y1: T, y2: H - B, class: "lg-epoch"}));
+      if (i % every === 0) addText(X(step) - 2, H - 8, "e" + ep);
+    });
+    if (!ends.length) { addText(L, H - 8, String(x0), "start"); addText(W - R, H - 8, String(x1)); }
+    const id = "lg-clip-" + (++lgClipN), cp = mk("clipPath", {id});
+    cp.append(mk("rect", {x: L, y: T, width: W - L - R, height: H - T - B}));
+    svg.append(cp);
+    const plot = mk("g", {"clip-path": "url(#" + id + ")", class:"fg-category-series"}); svg.append(plot);
+    const entries = [];
+    for (const s of lines) {
+      const all = s.parts.flat().sort((a,b)=>a[0]-b[0]);
+      if (!all.length) continue;
+      const groupValue=s.group!=null?options.groupValues?.[s.group]?.[1]:null;
+      legend.append(el("span", {class: "lg-key"}, s.group != null ? vgSwatch(s.group) :
+        el("i", {class: "lg-sw lg-sw-" + s.cls.replace("lg-", "")}), s.name,
+        groupValue!=null?el("b",{class:"lg-group-latest",text:groupValue,title:"Latest validation check"}):null));
+      entries.push([s, all]);
+      for (const part of s.parts) {
+        if (part.length > 1) plot.append(mk("polyline", {class: s.cls,
+          points: part.map(p => X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1)).join(" ")}));
+        if (s.dots || part.length === 1) for (const p of part) {
+          const dot = s.group != null ? vgMark(mk, s.group, X(p[0]), Y(p[1]), "lg-vg-dot lg-vg-dot-" + (s.group + 1)) :
+            mk("circle", {cx: X(p[0]), cy: Y(p[1]), r: 3, class: s.cls + "-dot", fill: "var(--accent)"});
+          const t = mk("title", {}); t.textContent = s.name + " · step " + p[0] + ": " + fmt(p[1], options.rate);
+          dot.append(t); plot.append(dot);
+        }
+      }
+    }
+    if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
+    if (options.best) {
+      const p = options.best;
+      const dot = mk("circle", {cx: X(p[0]), cy: Y(p[2]), r: 5, class: "lg-best"});
+      const t = mk("title", {}); t.textContent = "Best · step " + p[0] + ": " + fmt(p[2]);
+      dot.append(t); plot.append(dot);
+    }
+    if (data.stop && data.stop.step >= x0 && data.stop.step <= x1) {
+      const x = X(data.stop.step);
+      const mark = mk("line", {x1: x, x2: x, y1: T, y2: H - B, class: "lg-stop"});
+      const t = mk("title", {}); t.textContent = "Early stop at step " + data.stop.step; mark.append(t); svg.append(mark);
+    }
+    const cursor = mk("line", {y1: T, y2: H - B, class: "lg-cursor", style: "display:none"});
+    const hoverLabel = mk("g", {class:"lg-hover-values",style:"display:none;pointer-events:none", "aria-hidden":"true"});
+    const hoverBg = mk("rect", {rx:5, fill:"var(--bg-raised)", stroke:"var(--border)"});
+    // Reuse one text node per visible series. The full inspector below the
+    // graph still reports all series and their exact sampled steps.
+    const maxHoverRows = Math.max(1,Math.floor((H-B-T-8)/14));
+    const hoverRows = Array.from({length:Math.min(entries.length,maxHoverRows)},(_,i)=>
+      mk("text", {x:8,y:15+i*14,fill:"var(--text-primary)", "font-size":11, "font-weight":600}));
+    hoverLabel.append(hoverBg,...hoverRows);
+    svg.append(cursor,hoverLabel);
+    if (options.savedEpoch) {
+      const star = trainingSavedCheckpointMarker(data.best_checkpoint,x0,x1,X,Y,Y,false,H-B,mk,options.savedEpoch);
+      if (star) svg.insertBefore(star,hoverLabel);
+    }
+    host.replaceChildren(svg);
+    host._categoryKey = title;
+    if (host._trainingReveal) trainingLossRevealPaint(host,performance.now());
+    if (onlyTitle || dashboard.seen.has(title) || options.modeChange) host._trainingEntered = true;
+    else host.dataset.trainingMotion = "loss";
+    if (!onlyTitle && options.modeChange && firstDraw) requestAnimationFrame(()=>trainingAnimate(svg,[{opacity:.45},{opacity:1}],{duration:180}));
+    else if (!host._trainingEntered) requestAnimationFrame(()=>trainingMotionWatch(host,"loss"));
+    const base = () => { read.textContent = entries.map(([s, a]) => s.name + " " + fmt(a[a.length - 1][1], options.rate)).join(" · "); };
+    const nearest = (a, step) => {
+      let l = 0, h = a.length - 1;
+      while (l < h) { const m = Math.floor((l + h) / 2); if (a[m][0] < step) l = m + 1; else h = m; }
+      return l > 0 && Math.abs(a[l-1][0] - step) <= Math.abs(a[l][0] - step) ? a[l-1] : a[l];
+    };
+    svg.addEventListener("pointermove", ev => {
+      const r = svg.getBoundingClientRect();
+      if (!r.width) return;
+      const pointerX = (ev.clientX-r.left)/r.width*W;
+      const rawStep = x0 + (x1 - x0) * Math.max(0, Math.min(1, (pointerX-L)/(W-L-R)));
+      const {step} = trainingEpochHover(ends,rawStep,settings.snapEpochs!==false);
+      const cx = X(step);
+      cursor.setAttribute("x1", cx); cursor.setAttribute("x2", cx); cursor.style.display = "";
+      const samples = entries.map(([s,a])=>({name:s.name,point:nearest(a, step)}));
+      const labels = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate));
+      read.textContent = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate)+" (step "+point[0]+")").join(" · ");
+      // The cursor can still snap to epochs, but the badge describes the
+      // data on this particular chart, even with snapping disabled.
+      hoverLabel.style.display = hoverRows.length ? "" : "none";
+      if (hoverRows.length) {
+        const room = Math.max(1,W-L-R-16);
+        let textWidth = 0;
+        hoverRows.forEach((node,i)=>{
+          node.textContent = i===hoverRows.length-1 && labels.length>hoverRows.length
+            ? "+"+(labels.length-i)+" more below" : labels[i];
+          node.removeAttribute("textLength");
+          node.removeAttribute("lengthAdjust");
+          const natural = node.getComputedTextLength();
+          if(natural>room){node.setAttribute("textLength",room);node.setAttribute("lengthAdjust","spacingAndGlyphs");}
+          textWidth = Math.max(textWidth,Math.min(room,natural));
+        });
+        const width = Math.ceil(textWidth)+16, height = 8+14*hoverRows.length;
+        hoverBg.setAttribute("width",width);hoverBg.setAttribute("height",height);
+        const px = Math.max(L,Math.min(W-R-width,cx+9+width<=W-R ? cx+9 : cx-width-9));
+        const py = Math.max(T,Math.min(H-B-height,(ev.clientY-r.top)/(r.height||H)*H-height-6));
+        hoverLabel.setAttribute("transform","translate("+px+" "+py+")");
+      }
+    });
+    svg.addEventListener("pointerleave", () => { cursor.style.display = "none"; hoverLabel.style.display = "none"; base(); });
+    base();
+    };
+    const observer=new ResizeObserver(()=>{if(host.isConnected)draw();});
+    host._fgResizeObserver=observer;
+    observer.observe(host);
+    requestAnimationFrame(()=>{if(host.isConnected)draw();});
+  }
+  let avg = null;
+  const smooth = pts.map(p => [p[0], avg = avg == null ? Number(p[2]) : settings.smooth * avg + (1 - settings.smooth) * Number(p[2])]);
+  let fit = pts.map(p => Number(p[2])).concat(smooth.map(p => p[1]));
+  if (settings.clip && pts.length > 20) {
+    const sorted = pts.map(p => Number(p[2])).sort((a,b) => a-b);
+    fit = [sorted[Math.floor(sorted.length*.01)], sorted[Math.ceil(sorted.length*.99)-1]].concat(smooth.map(p => p[1]));
+  }
+
+  // One validation category, with separately fitted views of real loss values.
+  // Keep sections separate if a resume changes the validation configuration.
+  const sections = valSections(val);
+  const average = series("Average", "lg-val", val, 2, true, sections);
+  const vgRows = (data.val_groups || []).filter(g => Array.isArray(g[2]));
+  const nGroups = vgRows.reduce((m,g) => Math.max(m,g[2].length),0);
+  const groups = nGroups > 1 && val.length ? Array.from({length: nGroups}, (_,gi) => ({
+    ...series("Group " + (gi+1), "lg-vg lg-vg-" + (gi+1), [], 2, true, valGroupParts(val,vgRows,gi)), group: gi
+  })).filter(s => s.parts.some(p => p.length)) : [];
+  const validationPanel = el("div", {class:"fg-validation-card"});
+  const validationBody = el("div", {class:"fg-validation-body"});
+  const modes = [["all", "All"], ["average", "Avg. validation"], ["groups", "Groups"]];
+  const toolbar = el("div", {class:"fg-segmented"});
+  toolbar.setAttribute("aria-label", "Validation graph view");
+  const indicator = el("span",{class:"fg-segment-indicator","aria-hidden":"true"});
+  toolbar.append(indicator);
+  const buttons = modes.map(([id, label]) => {
+    const btn = el("button", {class: "btn btn-sm", type: "button", text: label,
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow});
+    if (id === "groups" && !groups.length) { btn.disabled = true; btn.title = "No validation group data"; }
+    toolbar.append(btn);
+    btn.addEventListener("click", () => showValidation(id, true));
+    return [id, btn];
+  });
+  let mode = "all";
+  try {
+    const saved = localStorage.getItem(TRAIN_VALIDATION_MODE);
+    if (modes.some(([id]) => id === saved)) mode = saved;
+  } catch (_) {}
+  function showValidation(next, persist = false) {
+    if (next === "groups" && !groups.length) next = "all";
+    if (persist) try { localStorage.setItem(TRAIN_VALIDATION_MODE, next); } catch (_) {}
+    for (const [id, btn] of buttons) {
+      btn.setAttribute("aria-pressed", String(id === next));
+      btn.style.fontWeight = id === next ? "600" : "";
+    }
+    indicator.style.transform = "translateX(" + (100 * modes.findIndex(([id])=>id===next)) + "%)";
+    const lines = next === "average" ? [average] : next === "groups" ? groups : [average, ...groups];
+    for (const old of validationBody.querySelectorAll(".loss-graph-plot")) {
+      trainingLossRevealStop(old); trainingMotionObserver?.unobserve(old); old._fgResizeObserver?.disconnect();
+    }
+    if (persist) dashboard.seen.add("Validation loss");
+    validationBody.replaceChildren();
+    chart("Validation loss", lines, {log: settings.log, minFrac: .01,
+      best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      groupValues:trainingValidationGroupValues(val,vgRows,nGroups),
+      empty: "No validation checks recorded yet.", modeChange:persist, externalHeading:!onlyTitle}, validationBody);
+    if(onlyTitle && persist) dashboard.refreshCategories?.();
+  }
+  if(!onlyTitle || onlyTitle==="Validation loss"){
+    if(onlyTitle)validationPanel.append(toolbar, validationBody);
+    else validationPanel.append(el("div",{class:"fg-card-heading fg-validation-heading"},
+      el("span",{text:"Validation loss"}),toolbar,fgExpandButton("Validation loss",dashboard,data)),validationBody);
+    grid.append(validationPanel);
+    showValidation(mode);
+  }
+  chart("Epoch & running averages", [series("Epoch average", "lg-emean", em, 2, true), series("Running average", "lg-ravg", ra, 1)],
+    {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), savedEpoch: data.best_checkpoint ? em.find(p => Number(p[1]) === data.best_checkpoint.epoch) : null, empty: "Waiting for epoch averages.", stepDetail:trainingStepDetail(data,pts[pts.length-1][0])});
+  chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
+  chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
+  if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  return grid;
+}
+
+// Category charts are supplementary; the existing compact combined chart remains authoritative.
+function trainingLossDashboard(data, {reveal = false, state}) {
+  const root = el("div",{class:"fg-training-dashboard"});
+  const categories = el("div",{class:"fg-category-area"});
+  const remember = () => {
+    for (const plot of categories.querySelectorAll(".loss-graph-plot")) {
+      if (plot._trainingEntered && plot._categoryKey) state.seen.add(plot._categoryKey);
+      trainingLossRevealStop(plot);
+      plot._fgResizeObserver?.disconnect();
+      trainingMotionObserver?.unobserve(plot);
+    }
+  };
+  const refresh = () => {
+    remember();
+    categories.replaceChildren(splitTrainingGraphs(data,state));
+    requestAnimationFrame(trainingMotionScan);
+  };
+  state.refreshCategories=refresh;
+  const combined = lossGraph(data,{trainingMotion:true,reveal,onSettingsChange:refresh});
+  root.append(combined,categories);
+  refresh();
+  root._disposeLoss = () => { combined._disposeLoss?.(); remember(); };
+  return root;
+}
+
 // the run card's graph: the run training now (here or in the desktop app), every 10 s while it trains
-async function runLossTick(training) {
-  const now = Date.now();
-  if (!training && S.lossDone) return;
-  if (training && now - (S.lossAt || 0) < 10000) return;
-  S.lossAt = now; S.lossDone = !training;
-  const d = await api("/api/runs/loss?live=1").catch(() => null);
-  sideSpark(d); // the sidebar sparkline stays current even when Training is not open
+function drawTrainingLoss(d) {
   if (activeTab() !== "training" || document.hidden) return;
   const host = $("runLoss");
-  if (!d || !d.points || d.points.length < 2) { host.replaceChildren(); return; }
-  host.replaceChildren(lossGraph(d));
+  const graph = host.firstElementChild;
+  const runKey = trainingGraphKey(S.run);
+  const sameRun = host._categoryState?.runKey === runKey;
+  const placeholder=graph?.classList.contains("fg-training-placeholder");
+  if(host._signalRunKey!==runKey || !host._signalStyles){
+    host._signalRunKey=runKey;host._signalStyles=trainingSignalStyles();
+  }
+  if (!trainingHasLoss(d)) {
+    const info=trainingStartupInfo(S.run,d);
+    const signature=JSON.stringify([runKey,info?.idle,info?.live,info?.failed,info?.status]);
+    if(placeholder&&host._startupSignature===signature) {
+      graph.querySelector(".fg-wait-message").textContent=info.live?"Waiting for training data":info.title;
+      return;
+    }
+    closeTrainingGraph();
+    graph?._disposeLoss?.();
+    host.replaceChildren(...(info?[trainingStartupPlaceholder(info,host._signalStyles)]:[]));
+    host._startupSignature=signature;
+    host._lossSignature=null;host._lossData=null;host._lossRevealed=false;host._categoryState=null;
+    return;
+  }
+  if (sameRun && (host._lossData === d && graph)) return;
+  // Don't replace an actual graph control while the user is adjusting it.
+  // A placeholder must never prevent the first real data or a different run.
+  if (sameRun && !placeholder && (graph?.querySelector(".lg-settings[open]") || graph?.contains(document.activeElement) || graph?.matches(":hover"))) return;
+  const graphBegan = typeof performance !== "undefined" ? performance.now() : 0;
+  const signature = JSON.stringify(d);
+  if (sameRun && (host._lossSignature === signature && graph)) {host._lossData=d;return;}
+  // Keep an in-progress entrance intact; the next poll can use the newer cached data.
+  if (sameRun && graph && [...graph.querySelectorAll(".loss-graph-plot")].some(plot=>plot._trainingReveal)) return;
+  // The new series is rendered using its own real axes. Do not tween data
+  // coordinates across a changed scale or fabricate intermediate loss values.
+  const newRun = !sameRun || host._categoryState.step > d.points[d.points.length-1][0];
+  if (newRun) {
+    closeTrainingGraph();
+    host._categoryState = {runKey,seen:new Set(),signalStyles:host._signalStyles};
+    host._lossRevealed = false;
+  }
+  host._categoryState.step = d.points[d.points.length-1][0];
+  const oldPlot = graph?.querySelector(".loss-graph-plot");
+  if (!newRun && oldPlot?._trainingEntered) host._lossRevealed = true;
+  const reveal = !host._lossRevealed;
+  graph?._disposeLoss?.();
+  host.replaceChildren(trainingLossDashboard(d,{reveal,state:host._categoryState}));
+  host._lossSignature = signature;
+  host._lossData = d;
+  updateTrainingGraph(host._categoryState,d);
+  // Only measure actual reconstruction. Never change the graph's data,
+  // render quality or cadence to make the diagnostic number smaller.
+  if (graphBegan && typeof performance !== "undefined") {
+    const ms = performance.now() - graphBegan;
+    const perf = S.runtimeGraphPerf ||= {count:0,total:0,max:0};
+    perf.count++; perf.total += ms; perf.max = Math.max(perf.max,ms);
+  }
+}
+// The wire protocol patches the exact server-downsampled series, not raw
+// training steps. Reject a mismatched base or malformed delta atomically.
+function applyLiveLossResponse(response, revision, previous) {
+  if (!response || typeof response !== "object" || Array.isArray(response)) return null;
+  if (response.loss_protocol !== 1) {
+    return Array.isArray(response.points) ? {data:response,revision:""} : null; // older server
+  }
+  if (typeof response.revision !== "string" || !/^[0-9a-f]{64}$/.test(response.revision)) return null;
+  if (response.unchanged === true) {
+    return previous && revision === response.revision ? {data:previous,revision} : null;
+  }
+  if (response.data && Array.isArray(response.data.points)) return {data:response.data,revision:response.revision};
+  if (!previous || !revision || response.base !== revision || !response.tails || !response.meta ||
+      typeof response.tails !== "object" || Array.isArray(response.tails) ||
+      typeof response.meta !== "object" || Array.isArray(response.meta)) return null;
+  const fields = new Set(["points","epochs","epoch_mean","running_avg","val","val_groups","polora"]);
+  const data = {...response.meta};
+  for (const [name,patch] of Object.entries(response.tails)) {
+    if (!fields.has(name) || Object.prototype.hasOwnProperty.call(response.meta,name) ||
+        !Array.isArray(patch) || patch.length!==2 || !Number.isSafeInteger(patch[0]) ||
+        patch[0]<0 || !Array.isArray(patch[1])) return null;
+    const old = previous[name];
+    if (patch[0] > (Array.isArray(old) ? old.length : 0)) return null;
+    data[name]=(Array.isArray(old)?old.slice(0,patch[0]):[]).concat(patch[1]);
+  }
+  if (!Array.isArray(data.points)) return null;
+  return {data,revision:response.revision};
+}
+async function runLossTick(training) {
+  const now = Date.now(), key=trainingGraphKey(S.run);
+  if(S.trainingLossKey!==key) {
+    S.lossRequest?.controller?.abort();
+    S.trainingLossKey=key;S.trainingLossData=null;S.trainingLossRevision="";S.lossAt=0;S.lossDone=false;S.lossRequest=null;
+  }
+  // Restore the latest cached sparkline when its sidebar becomes visible.
+  sideSpark(S.trainingLossData);
+  // Show the actual current stage without waiting on the throttled data fetch.
+  drawTrainingLoss(S.trainingLossData);
+  if (document.hidden || (activeTab() !== "training" && !sideSparkVisible())) return;
+  if(S.lossRequest || (!training&&S.lossDone) || (training&&now-(S.lossAt||0)<10000))return;
+  const controller=new AbortController(), request={key,controller};S.lossRequest=request;S.lossAt=now;
+  const revision=S.trainingLossData ? (S.trainingLossRevision||"") : "";
+  const timer=setTimeout(()=>controller.abort(),30000);
+  let response;
+  try {response=await api("/api/runs/loss?live=1&loss_protocol=1"+(revision?"&revision="+encodeURIComponent(revision):""),undefined,controller.signal);}
+  catch (_) {return;}
+  finally {clearTimeout(timer);if(S.lossRequest===request)S.lossRequest=null;}
+  if(controller.signal.aborted || S.trainingLossKey!==key || trainingGraphKey(S.run)!==key || S.lossRequest)return;
+  const next=applyLiveLossResponse(response,revision,S.trainingLossData);
+  if(!next){
+    // Preserve the last good chart; the next poll requests a complete snapshot.
+    S.trainingLossRevision="";S.lossAt=0;return;
+  }
+  S.lossDone=!training;
+  if(next.data===S.trainingLossData && next.revision===S.trainingLossRevision)return;
+  S.trainingLossData=next.data;S.trainingLossRevision=next.revision;
+  sideSpark(next.data);
+  drawTrainingLoss(next.data);
 }
 
 // a form value as the tab shows it: the row's default while it's never been set
@@ -6447,7 +11166,7 @@ async function loadIntoForm(s) {
   saveState();
   // the Samples gallery follows this job (its previews and likeness scores) until Back or a run starts
   viewJob({lora: S.values.LORA_NAME || "", output_dir: S.values.LORA_OUTPUT_DIR || S.outputDefault || ""});
-  showTab("training");
+  showTab("training"); trainingLeaf("settings",{restore:false});
 }
 
 // a queued run being edited: Add to queue saves it back in its place
@@ -6490,9 +11209,14 @@ async function runFiles(run) {
 
 // ---- Download your outputs tab ------------------------------------------------------------------------------
 async function loadOutputs() {
+  const requestId = S._outputsRequestId = (S._outputsRequestId || 0) + 1;
   const all = !$("outFizgigOnly").checked;
   let r;
-  try { r = await api("/api/outputs" + (all ? "?all=1" : "")); } catch (e) { $("outSummary").textContent = e.message; return; }
+  try { r = await api("/api/outputs" + (all ? "?all=1" : "")); } catch (e) {
+    if (requestId === S._outputsRequestId) $("outSummary").textContent = e.message;
+    return;
+  }
+  if (requestId !== S._outputsRequestId || all !== !$("outFizgigOnly").checked) return;
   S.outputs = r;
   renderOutputs();
 }
@@ -6652,6 +11376,7 @@ async function loadPrep() {
   pollPrep();
   lookPoll();
   maskInfo();
+  detectorResume();
 }
 
 // Image Prep's Make masks (fizgig/dataset/automask.py through prep_jobs.start_masks): the same job and log as a prep run
@@ -6685,21 +11410,25 @@ function downloadFailedText(err) {
 }
 
 async function maskInfo() {
-  if (!S.imageFolder) { $("maskInfo").textContent = ""; return; }
+  const revision=S.prep.maskInfoRevision=(S.prep.maskInfoRevision||0)+1, folder=S.imageFolder;
+  if (!folder) { $("maskInfo").textContent = ""; return; }
   // the editor follows the folder, and the masks a run just made
   if ($("maskEdit").open && S.me && !S.me.dirty && (S.me.folder !== (S.me.studioFolder||S.imageFolder) || S.me.wantList)) {
     S.me.wantList = false; meOpen();
   }
-  const r = await api("/api/masks/info?folder=" + encodeURIComponent(S.imageFolder)).catch(() => null);
-  if (!r) return;
+  const r = await api("/api/masks/info?folder=" + encodeURIComponent(folder)).catch(() => null);
+  if (!r || revision!==S.prep.maskInfoRevision || folder!==S.imageFolder) return;
   if (!$("maskKinds").childElementCount) {
     const sv = S.prepSaved || {};
     $("maskSam").checked = !!sv.maskSam;
     $("maskSamDrawn").checked = !!sv.maskSamDrawn;
     if (sv.maskSamInclude != null) $("maskSamInclude").value = sv.maskSamInclude;
     if (sv.maskSamExclude != null) $("maskSamExclude").value = sv.maskSamExclude;
+    $("maskRmbg").checked = !!sv.maskRmbg && !sv.maskSam;
     $("maskMethod").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
-      $("maskSam").checked = b.dataset.sam === "1"; maskSamSave(); maskShow(S.prep.maskOpts || r); }));
+      $("maskSam").checked = b.dataset.sam === "1"; $("maskRmbg").checked = b.dataset.sam === "2";
+      maskSamSave(); maskShow(S.prep.maskOpts || r); }));
+    maskRmbgInit(r, sv);
     const who = (r.who || {})[sv.maskWho] ? sv.maskWho : "photo";
     for (const [k, label] of Object.entries(r.who || {photo: "Real people (photos)"}))
       $("maskWho").append(el("button", {class: "btn" + (k === who ? " active" : ""), "data-who": k, text: label,
@@ -6710,18 +11439,22 @@ async function maskInfo() {
     $("maskSamDrawn").addEventListener("change", () => { maskSamDrawnWords(S.prep.maskOpts || r); maskSamSave();
       maskShow(S.prep.maskOpts || r); });
     $("maskSamPreview").addEventListener("click", maskSamPreview);
-    // Just hide the watermarks: its own radio, beside the finder's kinds (quick) or the words (SAM 3.1)
+    // Explicit subject/watermark mode; keep the stored subject method when switching.
     $("maskWmOnly").checked = !!sv.maskWmOnly;
-    $("maskWmTrace").checked = sv.maskWmTrace !== false;
+    $("maskWmTrace").checked = sv.maskWmTrace === true || (sv.maskWmTrace == null && !!r.sam?.path);
     if (sv.maskWmScore != null) $("maskWmScore").value = sv.maskWmScore;
     $("maskWmScoreVal").textContent = Number($("maskWmScore").value).toFixed(2);
     $("maskWmScore").addEventListener("input", () => {
       $("maskWmScoreVal").textContent = Number($("maskWmScore").value).toFixed(2); });
     $("maskWmScore").addEventListener("change", () => { S.prepSaved = {...(S.prepSaved || {}),
       maskWmScore: Number($("maskWmScore").value)}; api("/api/state", {prep: S.prepSaved}).catch(() => {}); });          // on unless turned off (needs SAM 3.1)
-    $("maskWmTrace").addEventListener("change", () => { S.prepSaved = {...(S.prepSaved || {}),
-      maskWmTrace: $("maskWmTrace").checked}; api("/api/state", {prep: S.prepSaved}).catch(() => {}); });
+    $("maskWmMethod").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+      $("maskWmTrace").checked = b.dataset.trace === "1";
+      S.prepSaved = {...(S.prepSaved || {}), maskWmTrace: $("maskWmTrace").checked};
+      api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r);
+    }));
     $("maskWatermarks").addEventListener("change", () => maskShow(S.prep.maskOpts || r));
+    $("maskSubject").addEventListener("change", () => maskShow(S.prep.maskOpts || r));
     const wmPick = (on) => { $("maskWmOnly").checked = on;
       if (on) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
       else if (!document.querySelector('input[name="maskKind"]:checked')) {
@@ -6730,14 +11463,24 @@ async function maskInfo() {
       }
       S.prepSaved = {...(S.prepSaved || {}), maskWmOnly: on};
       api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r); };
-    $("maskWmOnly").addEventListener("change", () => wmPick(true));
+    $("maskWmMode").addEventListener("click", () => wmPick(true));
+    $("maskWmBack").addEventListener("click", () => wmPick(false));
+    $("maskWmInstall").addEventListener("click", maskWatermarkInstall);
+    $("maskWmConfirm").addEventListener("change", () => maskWatermarkInstallShow(S.prep.maskOpts || r));
+    $("maskWmConfigure").addEventListener("click", async () => {
+      const opts=await api("/api/prep/options").catch(()=>null);
+      if(opts?.face_settings)faceSettingsShow(opts.face_settings);
+      $("prepChars").style.display="";
+      $("prepChars").open = true; $("prepDetectorsBox").open = true;
+      $("prepDetectorsBox").scrollIntoView({block:"center",behavior:"smooth"});
+    });
     $("maskSamWords").addEventListener("change", () => wmPick(false));
     const saved = (S.prepSaved || {}).maskKind || "person";
     for (const [k, label] of Object.entries(r.kinds)) {
       $("maskKinds").append(el("label", {class: "radio-label"}, el("input", {type: "radio", name: "maskKind", value: k,
         checked: k === saved && !sv.maskWmOnly, onchange: () => { $("maskWmOnly").checked = false;
           S.prepSaved = {...(S.prepSaved || {}), maskKind: k, maskWmOnly: false};
-          api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(r); }}), " ",
+          api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(S.prep.maskOpts || r); }}), " ",
         el("span", {class: "mask-kind-label", "data-kind": k, text: label})),
         el("div", {class: "field-hint radio-hint", "data-kind-hint": k, text: MASK_HINTS[k] || ""}));
     }
@@ -6761,18 +11504,46 @@ function maskSamDrawnWords(r) {
 function maskSamShow(r) {
   const on = $("maskSam").checked, sam = r.sam || {}, f = sam.fetch || {}, wm = $("maskWmOnly").checked;
   $("maskSamBox").style.display = on && !wm ? "" : "none";
-  $("maskSamWordsRow").style.display = on ? "" : "none";
+  $("maskSamWordsRow").style.display = on && !wm ? "" : "none";
+  $("maskMethodStep").style.display = wm ? "none" : "";
+  $("maskMethod").style.display = wm ? "none" : "";
+  $("maskTargetStep").style.display = wm ? "none" : "";
+  $("maskOptionsStep").style.display = wm ? "none" : "";
+  for (const [id, active] of [["maskWmBack", !wm], ["maskWmMode", wm]]) {
+    $(id).classList.toggle("active", active);
+    $(id).setAttribute("aria-pressed", String(active));
+  }
   $("maskSamWords").checked = on && !wm;
-  $("maskKinds").style.display = on ? "none" : "";
-  $("maskWhoBox").style.display = on || wm ? "none" : "";
-  $("maskMethod").querySelectorAll("button").forEach((b) => b.classList.toggle("active", (b.dataset.sam === "1") === on));
+  const rb = $("maskRmbg").checked;
+  $("maskKinds").style.display = on || rb || wm ? "none" : "";
+  $("maskWhoBox").style.display = on || wm || rb ? "none" : "";
+  $("maskMethod").querySelectorAll("button").forEach((b) => {
+    const active = b.dataset.sam === (rb ? "2" : on ? "1" : "0");
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
   const who = maskWho();
-  $("maskMethodHint").textContent = on ? "Meta's Segment Anything: type what to mask (\"person\", \"hair\", " +
+  $("maskMethodHint").textContent = rb ? "Bria's RMBG-3.0: a Fibo 2.0 edit that paints a soft alpha matte, the " +
+    "best at fur, hair and whiskers. No typing; it masks the whole subject. An 8B model: about 17 GB of downloads " +
+    "with the FP8 file, an NVIDIA card, and several seconds a picture. Its weights are for non-commercial use " +
+    "(CC BY-NC 4.0)." + (wm ? " Just hide the watermarks uses only the watermark detectors, either way." : "") :
+    on ? "Meta's Segment Anything: type what to mask (\"person\", \"hair\", " +
     "\"the dog\") and it finds it, with sharper edges. A 1.75 GB download, once; it runs on the GPU." :
     "Finds the person or character for you, no typing: pick who's in your pictures, then what the masks show. " +
     "Small and quick, on the CPU." + (wm ? " Just hide the watermarks uses only the watermark detectors, either way." : "");
+  const help = $("maskMethodHint");
+  help.title = help.textContent;
+  help.textContent = wm ? "Existing masks are preserved unless Replace masks is enabled." :
+    rb ? "Soft foreground or background mattes · NVIDIA GPU · non-commercial weights" :
+    on ? "Specify what to learn or exclude using words." : "Automatic person or character masks.";
+  help.style.display = wm ? "none" : "";
   $("maskWhoHint").textContent = MASK_WHO_HINTS[who] || "";
-  $("maskRunHint").textContent = wm ? "It runs the watermark detectors on the CPU, a fraction of a second a picture." :
+  $("maskRunHint").textContent = wm ? ($("maskWmTrace").checked ?
+    "YOLO finds the watermarks; SAM refines their shapes." : "YOLO runs on the CPU, a fraction of a second per picture.") :
+    rb ? ($("maskRmbgRefinish").checked ? "It remakes the masks from the saved mattes on the CPU, no model." :
+      "It runs on the GPU: the text encoder reads every picture first, then RMBG-3.0 paints the mattes, several " +
+      "seconds a picture (INT8 with some blocks streamed from RAM on a 12 GB card; loading it needs about 20 GB " +
+      "of free RAM). Make masks when nothing is training.") :
     on ? "It runs on the GPU, a fraction of a second a picture once loaded (several " +
     "seconds a picture without a GPU). Make masks when nothing is training." :
     who === "drawn" ? "It runs on the CPU, about half a second a picture." :
@@ -6782,8 +11553,11 @@ function maskSamShow(r) {
   $("maskSamDrawnHint").textContent = "SAM then keeps finds it's 40% sure of instead of 50%, and Only my subject " +
     "outlines each figure as a character instead of a person. Ticked while Mask these says \"person\", it fills in \"" +
     (sam.drawn_words || []).join(", ") + "\".";
-  const st = $("maskSamState");
-  st.style.display = on && !wm ? "" : "none";
+  const st = $("maskSamState"), subjectSam = on && !wm;
+  const watermarkSam = (wm || $("maskWatermarks").checked) && $("maskWmTrace").checked;
+  const mount = $(subjectSam ? "maskSamSubjectMount" : "maskSamWatermarkMount");
+  if (st.parentElement !== mount) mount.append(st);
+  st.style.display = subjectSam || watermarkSam ? "" : "none";
   if (f.state === "running") {
     st.replaceChildren(`Downloading SAM 3.1: ${f.gb} of ${f.of} GB …`);
     clearTimeout(S.prep.samTimer);
@@ -6798,12 +11572,13 @@ function maskSamShow(r) {
         " Needed once, before the first masks."}));
   }
   maskCharShow(r);
-  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running;
+  maskRmbgShow(r);
+  $("maskSamPreview").disabled = !!maskBlocked(r) || S.prep.running || !!S.prep.previewBusy || (rb && !wm && $("maskRmbgRefinish").checked);
 }
 // the character finder's file (drawn and furry pictures): downloaded from here, like SAM 3.1
 function maskCharShow(r) {
   const ch = r.chars || {}, f = ch.fetch || {}, st = $("maskCharState");
-  const want = !$("maskSam").checked && !$("maskWmOnly").checked && maskWho() !== "photo";
+  const want = !$("maskSam").checked && !$("maskRmbg").checked && !$("maskWmOnly").checked && maskWho() !== "photo";
   st.style.display = want ? "" : "none";
   if (!want) return;
   if (f.state === "running") {
@@ -6821,10 +11596,164 @@ function maskCharShow(r) {
         " Needed once, before the first masks."}));
   }
 }
+// RMBG-3.0 on the masks card (dataset/rmbgmask.py): its model file, the edge settings, the download of what's missing
+function maskRmbgInit(r, sv) {
+  const rm = r.rmbg || {}, sel = $("maskRmbgVariant");
+  for (const [k, v] of Object.entries(rm.variants || {})) sel.append(el("option", {value: k, text: v.label}));
+  sel.value = (rm.variants || {})[sv.maskRmbgVariant] ? sv.maskRmbgVariant : (rm.default || "fp8");
+  const kind = sv.maskRmbgKind === "background" ? "background" : "subject";
+  document.querySelectorAll('input[name="maskRmbgKind"]').forEach((i) => { i.checked = i.value === kind; });
+  const edge = sv.maskRmbgEdge === "hard" ? "hard" : "soft";
+  $("maskRmbgEdge").querySelectorAll("button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.edge === edge);
+    b.addEventListener("click", () => {
+      $("maskRmbgEdge").querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
+      maskRmbgSave(); maskShow(S.prep.maskOpts || r); });
+  });
+  if (sv.maskRmbgThreshold != null) $("maskRmbgThresh").value = sv.maskRmbgThreshold;
+  if (sv.maskRmbgGrow != null) $("maskRmbgGrow").value = sv.maskRmbgGrow;
+  if (sv.maskRmbgFeather != null) $("maskRmbgFeather").value = sv.maskRmbgFeather;
+  if (sv.maskRmbgMp != null) $("maskRmbgMp").value = String(sv.maskRmbgMp);
+  const vals = () => {
+    $("maskRmbgThreshVal").textContent = Number($("maskRmbgThresh").value).toFixed(2);
+    $("maskRmbgGrowVal").textContent = $("maskRmbgGrow").value + " px";
+    $("maskRmbgFeatherVal").textContent = $("maskRmbgFeather").value + " px";
+  };
+  vals();
+  for (const id of ["maskRmbgThresh", "maskRmbgGrow", "maskRmbgFeather"]) {
+    $(id).addEventListener("input", vals);
+    $(id).addEventListener("change", maskRmbgSave);
+  }
+  for (const id of ["maskRmbgVariant", "maskRmbgMp", "maskRmbgRefinish"])
+    $(id).addEventListener("change", () => { maskRmbgSave(); maskShow(S.prep.maskOpts || r); });
+  document.querySelectorAll('input[name="maskRmbgKind"]').forEach((i) => i.addEventListener("change", () => {
+    $("maskWmOnly").checked = false;                  // back from Just hide the watermarks
+    S.prepSaved = {...(S.prepSaved || {}), maskWmOnly: false};
+    if (!document.querySelector('input[name="maskKind"]:checked')) {     // and the quick finder's choice with it
+      const k = document.querySelector(`input[name="maskKind"][value="${S.prepSaved.maskKind || "person"}"]`);
+      if (k) k.checked = true;
+    }
+    maskRmbgSave(); maskShow(S.prep.maskOpts || r); }));
+}
+function maskRmbgEdge() {
+  const b = $("maskRmbgEdge").querySelector("button.active");
+  return b ? b.dataset.edge : "soft";
+}
+function maskRmbgOpts() {
+  const hard = maskRmbgEdge() === "hard";
+  return {variant: $("maskRmbgVariant").value || "fp8",
+    kind: (document.querySelector('input[name="maskRmbgKind"]:checked') || {}).value || "subject",
+    threshold: hard ? Number($("maskRmbgThresh").value) : null, grow: Number($("maskRmbgGrow").value),
+    feather: Number($("maskRmbgFeather").value), megapixels: Number($("maskRmbgMp").value) || 1};
+}
+// /api/masks/make's names for them (its "kind" is the quick finder's)
+function maskRmbgRunOpts() {
+  if (!$("maskRmbg").checked) return {};
+  const o = maskRmbgOpts();
+  return {variant: o.variant, rmbg_kind: o.kind, threshold: o.threshold, grow: o.grow, feather: o.feather,
+    megapixels: o.megapixels, refinish: $("maskRmbgRefinish").checked};
+}
+function maskRmbgSave() {
+  const o = maskRmbgOpts();
+  S.prepSaved = {...(S.prepSaved || {}), maskRmbg: $("maskRmbg").checked, maskRmbgVariant: o.variant,
+    maskRmbgKind: o.kind, maskRmbgEdge: maskRmbgEdge(), maskRmbgThreshold: Number($("maskRmbgThresh").value),
+    maskRmbgGrow: o.grow, maskRmbgFeather: o.feather, maskRmbgMp: o.megapixels};
+  api("/api/state", {prep: S.prepSaved}).catch(() => {});
+}
+function maskRmbgBlocked(r) {
+  if ($("maskRmbgRefinish").checked) return "";
+  const rm = r.rmbg || {}, v = (rm.variants || {})[$("maskRmbgVariant").value] || {};
+  if (!rm.gpu) return "RMBG-3.0 needs an NVIDIA card.";
+  if ((v.missing || []).length) return "Download RMBG-3.0 first.";
+  return "";
+}
+function maskRmbgShow(r) {
+  const rb = $("maskRmbg").checked, wm = $("maskWmOnly").checked, rm = r.rmbg || {}, f = rm.fetch || {};
+  $("maskRmbgModelBox").style.display = rb && !wm ? "" : "none";
+  $("maskRmbgBox").style.display = rb && !wm ? "" : "none";
+  $("maskRmbgEdges").style.display = wm ? "none" : "";
+  if (!rb) return;
+  const kinds = [...document.querySelectorAll('input[name="maskRmbgKind"]')];
+  if (wm) kinds.forEach((i) => { i.checked = false; });
+  else if (!kinds.some((i) => i.checked))
+    kinds.forEach((i) => { i.checked = i.value === ((S.prepSaved || {}).maskRmbgKind || "subject"); });
+  const hard = maskRmbgEdge() === "hard";
+  $("maskRmbgThreshRow").style.display = hard ? "" : "none";
+  $("maskRmbgEdgeHint").textContent = hard ? "Everything the matte has at or above the threshold is learned in " +
+    "full, the rest not at all. Lower keeps more of the fur's see-through tips." :
+    "The matte as RMBG-3.0 paints it: the see-through fur and hair at its edge are learned partly (Masked " +
+    "training reads grey as part weight).";
+  const st = $("maskRmbgState"), v = (rm.variants || {})[$("maskRmbgVariant").value] || {};
+  const left = v.missing || [], gb = left.reduce((a, m) => a + m[1], 0);
+  if (f.state === "running") {
+    st.replaceChildren(`Downloading RMBG-3.0's files: ${f.gb} of ${f.of} GB …`);
+    clearTimeout(S.prep.rmbgTimer);
+    S.prep.rmbgTimer = setTimeout(maskInfo, 2000);
+  } else if (!left.length) {
+    st.replaceChildren(rm.gpu ? "RMBG-3.0, its text encoder and autoencoder are downloaded." :
+      "Downloaded, but there's no NVIDIA card here to run it. The Quick finder's Drawn or furry characters runs on " +
+      "the CPU.");
+  } else {
+    st.replaceChildren(el("button", {class: "btn btn-primary",
+      text: f.state === "failed" ? "Try the download again" : `Download RMBG-3.0 (${gb.toFixed(1)} GB)`,
+      onclick: async () => {
+        await api("/api/masks/rmbg_fetch", {variant: $("maskRmbgVariant").value}).catch((e) => { st.textContent = e.message; });
+        maskInfo(); }}), el("span", {class: "field-hint", text: f.state === "failed" ? downloadFailedText(f.error) :
+        " Needed once: " + left.map((m) => `${m[0]} (${m[1]} GB)`).join(", ") + "." +
+        (v.gated ? " Bria's repo is gated: accept its form on Hugging Face and log in first." : "")}));
+  }
+}
+// Watermark installation stays on Image Prep. Credentials are one-time only.
+function maskWatermarkInstallShow(r) {
+  const w=r.watermark||{}, f=w.fetch||{}, models=w.models||[];
+  detectorLog("Watermark detectors", f);
+  const want=$("maskWmOnly").checked||$("maskWatermarks").checked, running=f.state==="running"||!!S.prep.wmInstalling;
+  const built=models.filter(m=>!m.custom), missing=built.some(m=>!m.installed);
+  const needs=built.some(m=>!m.installed||!m.on);
+  $("maskWmSetup").style.display=want||running?"":"none";
+  const ready=models.filter(m=>m.usable&&m.on).map(m=>m.label).join(", ");
+  const invalid=models.filter(m=>m.installed&&!m.usable).map(m=>m.label).join(", ");
+  const result=(ready?"Ready: "+ready:"No enabled, usable watermark detector.")+(invalid?" · Unreadable: "+invalid:"");
+  $("maskWmInstallStatus").textContent=running?(f.message||"Starting installation…")+
+    (f.total?" · "+(f.done/1048576).toFixed(1)+" / "+(f.total/1048576).toFixed(1)+" MiB":""):
+    [result,S.prep.wmError||(f.state==="failed"?f.message:"")].filter(Boolean).join(" · ");
+  $("maskWmInstallForm").style.display=needs&&!running?"":"none";
+  $("maskWmDownloadConsent").style.display=missing?"":"none";
+  $("maskWmInstall").textContent=missing?"Download watermark detectors":"Enable watermark detectors";
+  $("maskWmInstall").disabled=running||S.prep.running||(missing&&!$("maskWmConfirm").checked);
+  if(running){
+    clearTimeout(S.prep.wmTimer);
+    S.prep.wmTimer=setTimeout(maskInfo,1500);
+  }
+}
+async function maskWatermarkInstall(){
+  if(S.prep.wmInstalling)return;
+  S.prep.wmInstalling=true;
+  S.prep.wmError="";
+  const token=$("maskWmToken").value, confirmed=$("maskWmConfirm").checked;
+  $("maskWmToken").value="";
+  maskShow(S.prep.maskOpts||{});
+  try{
+    const ans=await api("/api/masks/watermark_fetch",{token,confirmed});
+    if(S.prep.maskOpts?.watermark)S.prep.maskOpts.watermark.fetch=ans.fetch;
+  }catch(e){S.prep.wmError=e.message;}
+  finally{
+    S.prep.wmInstalling=false;
+    await maskInfo();
+    if(S.prep.maskOpts)maskShow(S.prep.maskOpts);
+  }
+}
 // why Make masks / Preview can't go yet ("" when they can)
 function maskBlocked(r) {
   if (!r.pictures) return "No pictures in the training folder.";
+  if ($("maskWmOnly").checked || $("maskWatermarks").checked) {
+    const w=r.watermark||{};
+    if (S.prep.wmInstalling || w.fetch?.state==="running") return "Installing watermark detectors…";
+    if (!w.ready) return "Install or enable a watermark detector first.";
+    if ($("maskWmTrace").checked && !(r.sam || {}).path) return "Download SAM 3.1 first, or choose YOLO.";
+  }
   if ($("maskWmOnly").checked) return "";
+  if ($("maskRmbg").checked) return maskRmbgBlocked(r);
   if ($("maskSam").checked) return (r.sam || {}).path ? "" : "Download SAM 3.1 first.";
   const who = maskWho(), kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   if (who !== "drawn" && !r.available) return "Needs the ai-edge-litert package (run update_fizgig).";
@@ -6833,27 +11762,44 @@ function maskBlocked(r) {
   return "";
 }
 async function maskSamPreview() {
-  const wm = $("maskWmOnly").checked, sam = $("maskSam").checked && !wm;
-  $("maskSamPrevState").textContent = wm ? "Finding watermarks …" : sam ? "Finding them (the first time loads SAM 3.1, a few seconds) …" :
+  if (S.prep.previewBusy || S.prep.running || !S.imageFolder) return;
+  S.prep.previewBusy = true;
+  const folder = S.imageFolder;
+  const wm = $("maskWmOnly").checked, sam = $("maskSam").checked && !wm, rb = $("maskRmbg").checked && !wm;
+  const combined = !wm && $("maskWatermarks").checked;
+  const subjectOnly = !wm && $("maskSubject").checked;
+  const previewScope = combined || subjectOnly ? " Subject preview only; extra exclusions are applied when making masks." : "";
+  $("maskRun").disabled = true;
+  $("maskSamPrevState").textContent = wm ? "Finding watermarks …" : rb ? "Making two mattes (it loads the text " +
+    "encoder, then RMBG-3.0: a minute or two) …" : sam ? "Finding them (the first time loads SAM 3.1, a few seconds) …" :
     "Finding them …";
   $("maskSamPreview").disabled = true;
   try {
     // two pictures not shown yet in this folder, until every one has been: then a fresh round
     if (S.prep.samShownFor !== S.imageFolder) { S.prep.samShown = []; S.prep.samShownFor = S.imageFolder; }
     const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
-    const r = sam ? await api("/api/masks/sam_preview", {folder: S.imageFolder, include: $("maskSamInclude").value,
+    const r = rb ? await api("/api/masks/rmbg_preview", {folder: S.imageFolder, shown: S.prep.samShown,
+      ...maskRmbgOpts()}) : sam ? await api("/api/masks/sam_preview", {folder: S.imageFolder, include: $("maskSamInclude").value,
       exclude: $("maskSamExclude").value, drawn: $("maskSamDrawn").checked, shown: S.prep.samShown}) :
       await api("/api/masks/quick_preview", {folder: S.imageFolder, kind, who: maskWho(), shown: S.prep.samShown,
         wm_only: wm, overwrite: $("maskReplace").checked, wm_trace: wmTrace(), wm_score: Number($("maskWmScore").value)});
+    if (folder !== S.imageFolder || wm !== $("maskWmOnly").checked ||
+        (!wm && (sam !== $("maskSam").checked || rb !== $("maskRmbg").checked))) {
+      $("maskSamPrevState").textContent = "Settings changed. Preview again.";
+      return;
+    }
     S.prep.samShown = r.fresh ? r.fresh : [...S.prep.samShown, ...r.pictures.map((p) => p.name)];
     const by = (p) => !sam && !wm && maskWho() === "auto" ? (p.by === "photo" ? " · photo" : " · character") : "";
     $("maskSamPreviews").replaceChildren(...r.pictures.map((p) => el("figure", {class: "mask-sam-shot"},
       el("img", {src: p.src, alt: p.name}),
       el("figcaption", {text: maskShotCaption(p, wm) + by(p)}))));
     $("maskSamPrevState").textContent = "Blue is what the LoRA learns; nothing is saved yet. Press again for two " +
-      `more (${Math.min(S.prep.samShown.length, r.of)} of ${r.of} seen).`;
+      `more (${Math.min(S.prep.samShown.length, r.of)} of ${r.of} seen).` + previewScope;
   } catch (e) { $("maskSamPrevState").textContent = e.message; }
-  $("maskSamPreview").disabled = false;
+  finally {
+    S.prep.previewBusy = false;
+    if (S.prep.maskOpts) maskShow(S.prep.maskOpts);
+  }
 }
 // a preview's caption: p.cover is the share the LoRA learns (blue). Watermarks: the share left out, or just the note
 // when none was found (never "100% masked" for a picture with no mask).
@@ -6867,7 +11813,8 @@ function maskShotCaption(p, wm) {
 function wmTrace() { return $("maskWmTrace").checked && !$("maskWmTrace").disabled; }
 function maskSamSave() {
   S.prepSaved = {...(S.prepSaved || {}), maskSam: $("maskSam").checked, maskSamInclude: $("maskSamInclude").value,
-    maskSamExclude: $("maskSamExclude").value, maskSamDrawn: $("maskSamDrawn").checked, maskWho: maskWho()};
+    maskSamExclude: $("maskSamExclude").value, maskSamDrawn: $("maskSamDrawn").checked, maskWho: maskWho(),
+    maskRmbg: $("maskRmbg").checked};
   api("/api/state", {prep: S.prepSaved}).catch(() => {});
 }
 // the kinds follow Who's in your pictures: a character's names and hints, the clothes ones off for drawn pictures
@@ -6894,33 +11841,42 @@ function maskShow(r) {
   if (!$("maskSam").checked) maskKindsShow(r);
   if (wm) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
-  maskSamShow(r);
-  const sam = $("maskSam").checked, who = maskWho();
-  $("maskInfo").textContent = !r.available && !sam && !wm && who !== "drawn" ? "Making masks needs an update: run update_fizgig to add its one new " +
+  const sam = $("maskSam").checked, who = maskWho(), rb = $("maskRmbg").checked;
+  $("maskInfo").textContent = !r.available && !sam && !rb && !wm && who !== "drawn" ? "Making masks needs an update: run update_fizgig to add its one new " +
     "package (ai-edge-litert)." : r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
   const subj = $("maskSubject");
-  subj.disabled = wm || !r.baselines || !r.faces || (!sam && (kind === "not_faces" || kind === "background"));
+  subj.disabled = wm || rb || !r.baselines || !r.faces || (!sam && (kind === "not_faces" || kind === "background"));
   if (subj.disabled) subj.checked = false;
   const chars = (sam ? $("maskSamDrawn").checked : who !== "photo") ? " For characters, also set the face finder and " +
-    "look match to Anime/furry/drawn (under 1 · What to do, Anime/furry/drawn characters)." : "";
+    "look match to Anime/furry/drawn under Detection settings." : "";
   const wmBox = $("maskWatermarks"), wmHint = $("maskWmHint");
   wmHint.dataset.text = wmHint.dataset.text || wmHint.textContent;
   // Just hide the watermarks ticks it and locks it on; any other choice gives back what it was before
   if (wm && wmBox.dataset.before == null) { wmBox.dataset.before = wmBox.checked ? "1" : ""; wmBox.checked = true; }
   else if (!wm && wmBox.dataset.before != null) { wmBox.checked = wmBox.dataset.before === "1"; delete wmBox.dataset.before; }
   wmBox.disabled = wm;
+  maskSamShow(r);
   wmHint.textContent = wm ? "On, as part of Just hide the watermarks." : wmHint.dataset.text;
+  wmBox.closest("label").style.display = wm ? "none" : "";
+  wmHint.style.display = wm ? "none" : "";
+  subj.closest("label").style.display = wm ? "none" : "";
+  $("maskSubjectHint").style.display = wm ? "none" : "";
+  maskWatermarkInstallShow(r);
   // Trace watermark shape: for either watermark choice, when SAM 3.1 is downloaded
   const samHere = !!(r.sam || {}).path, tr = $("maskWmTrace");
   $("maskWmTraceBox").style.display = wm || wmBox.checked ? "" : "none";
   tr.disabled = !samHere;
-  if (!samHere) tr.checked = false;
-  else if (tr.dataset.seen == null) { tr.checked = (S.prepSaved || {}).maskWmTrace !== false; tr.dataset.seen = "1"; }
-  $("maskWmTraceHint").textContent = samHere ? "SAM 3.1 outlines the watermark inside each box the detectors find, " +
-    "so only the letters or logo are blacked out, not the whole box. Off, or where SAM finds nothing: the whole box. " +
-    "Fast on a GPU, a few seconds a picture on the CPU." :
-    "Needs SAM 3.1: choose SAM 3.1 under 1 and press Download. Until then the whole box is blacked out.";
-  $("maskSubjectHint").textContent = wm ? "Not for Just hide the watermarks: nobody is looked for." : (sam ? (!r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
+  $("maskWmMethod").querySelectorAll("button").forEach((b) => {
+    const active = b.dataset.trace === (tr.checked ? "1" : "0");
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", String(active));
+  });
+  const traceHint = $("maskWmTraceHint");
+  traceHint.textContent = tr.checked ? (samHere ? "Refines the detected boxes into outlines." :
+    "Download SAM 3.1 here, or select YOLO to continue without it.") : "Blacks out the full detected rectangle.";
+  traceHint.title = "SAM traces the letters or logo inside each YOLO box. If SAM finds nothing, the full box is used.";
+  $("maskSubjectHint").textContent = wm ? "Not for Just hide the watermarks: nobody is looked for." :
+    rb ? "Not for RMBG-3.0: it masks every subject in the picture. Paint out anyone else in the mask editor." : (sam ? (!r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines, and keeps only what's on them." :
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.") :
     kind === "not_faces" ? "Not for Everything but the faces: every face is left out." :
@@ -6929,7 +11885,12 @@ function maskShow(r) {
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines; everyone else counts as background." :
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.") +
     (r.faces && r.baselines && !subj.disabled ? chars : "");
-  $("maskRun").disabled = !!maskBlocked(r) || S.prep.running;
+  const blocked=maskBlocked(r);
+  $("maskRun").disabled = !!blocked || S.prep.running || !!S.prep.previewBusy;
+  $("maskSamPreview").disabled=!!blocked||S.prep.running||!!S.prep.previewBusy||(!wm&&rb&&$("maskRmbgRefinish").checked);
+  $("maskSamPreview").textContent = !wm && ($("maskWatermarks").checked || subj.checked) ? "Preview subject masks" : "Preview masks";
+  $("maskRun").title=blocked;
+  $("maskSamPreview").title=blocked;
 }
 // Make masks' Stop asks twice, like the training Stop: the first press turns it into "Confirm stop" for 30 s
 const MASK_STOP = {timer: null};
@@ -6950,6 +11911,7 @@ function maskStopClick() {
   $("maskState").textContent = "Stopping after this picture…";
 }
 async function maskRun() {
+  if (S.prep.previewBusy || S.prep.running || S.prep.detectorConverting || S.prep.wmInstalling) return;
   if (!S.imageFolder) { $("maskState").textContent = "Choose the training folder on the Start tab first."; return; }
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   try {
@@ -6957,7 +11919,7 @@ async function maskRun() {
       sam: $("maskSam").checked, include: $("maskSamInclude").value, exclude: $("maskSamExclude").value,
       drawn: $("maskSamDrawn").checked, who: maskWho(), overwrite: $("maskReplace").checked,
       watermarks: $("maskWatermarks").checked, wm_only: $("maskWmOnly").checked, wm_trace: wmTrace(),
-      wm_score: Number($("maskWmScore").value)});
+      wm_score: Number($("maskWmScore").value), rmbg: $("maskRmbg").checked, ...maskRmbgRunOpts()});
     S.prep.masking = true;
     $("maskLog").textContent = ""; $("maskLog").style.display = "";
     $("prepLog").textContent = ""; S.prep.logSize = 0;
@@ -8570,6 +13532,8 @@ function prepTaggerShow() {
 }
 
 async function prepSummary() {
+  const request = S.prep.summaryRequest = (S.prep.summaryRequest || 0) + 1;
+  const folder = S.imageFolder;
   const p = prepSettings(), faceOn = ["Auto Prep (Face Crops)", "Face Crop Only"].includes(p.mode);
   document.querySelectorAll(".prep-face select, .prep-face input").forEach((i) => {
     i.disabled = !faceOn || (!S.prep.opts.face_tools && !(i.id === "prepFind" || (i.id === "prepFace" && prepOther()))); });
@@ -8587,39 +13551,98 @@ async function prepSummary() {
   if (crops) $("prepNoFaces").style.display = "none";
   else $("prepNoFaces").style.display = S.prep.opts.face_tools ? "none" : "";
   $("prepMpHint").textContent = crops ? "MP" : "MP (larger images shrink to fit; smaller are left alone)";
-  $("prepRunTitle").textContent = crops ? "2 · Run it" : "3 · Run it";
-  if (!S.imageFolder) { $("prepSummary").textContent = ""; return; }
-  const r = await api(`/api/prep/summary?folder=${encodeURIComponent(S.imageFolder)}&mode=${encodeURIComponent(p.mode)}` +
+  $("prepRunTitle").textContent = crops ? "Run detail crops" : "Run preparation";
+  if (!folder) {
+    $("prepSummary").textContent = "Choose a training folder to see the preparation summary.";
+    $("prepMain").style.display = "";
+    $("prepAudioOnly").style.display = "none";
+    $("prepNav").hidden = false;
+    return;
+  }
+  const r = await api(`/api/prep/summary?folder=${encodeURIComponent(folder)}&mode=${encodeURIComponent(p.mode)}` +
     `&face=${encodeURIComponent(p.face)}&find=${encodeURIComponent(p.find)}` +
     `&mp=${p.mp}&replace=${p.replace ? 1 : 0}&crops_only=${p.crops_only ? 1 : 0}&min_face=${encodeURIComponent(p.min_face)}&train_mp=${encodeURIComponent(S.values.DATASET_MEGAPIXELS || "")}`).catch(() => null);
-  if (!r) return;
+  if (!r || request !== S.prep.summaryRequest || folder !== S.imageFolder) return;
   $("prepAudioOnly").style.display = r.audio_only ? "" : "none";
   $("prepMain").style.display = r.audio_only ? "none" : "";
+  $("prepNav").hidden = !!r.audio_only;
   $("prepSummary").replaceChildren(...r.lines.map((t) => el("div", {text: t})));
   $("prepMpWarn").textContent = r.warn || "";
-  if (!S.prep.running) $("prepRun").textContent = crops ? "✨ Make Detail Crops Now" :
-    r.count ? `✨ Prepare ${r.count} Image${r.count === 1 ? "" : "s"} Now` : "✨ Prepare Images Now";
+  if (!S.prep.running) $("prepRun").textContent = crops ? "Make detail crops" :
+    r.count ? `Prepare ${r.count} image${r.count === 1 ? "" : "s"}` : "Prepare images";
 }
 
+function prepProgressRender(id, label, count, percent) {
+  $(id).hidden = false;
+  $(id+"Label").textContent = label;
+  $(id+"Count").textContent = count;
+  const bar = $(id+"Bar");
+  if (percent == null) bar.removeAttribute("value");
+  else bar.value = Math.max(0, Math.min(100, percent));
+}
+function prepJobProgress(r) {
+  if (!r.kind || r.state === "idle") return;
+  const p = r.progress || {};
+  const known = p.total != null;
+  const done = (p.offset || 0) + (p.done || 0);
+  const total = known ? (p.offset || 0) + p.total + (p.extra || 0) : null;
+  const percent = known && total > 0 ? Math.min(100, 100*done/total) : r.state === "done" ? 100 :
+    r.state === "failed" || r.state === "stopped" ? 0 : null;
+  const state = r.state === "done" ? "Complete" : r.state === "failed" ? "Failed" :
+    r.state === "stopped" ? "Stopped" : known && done === total ? "Finalizing…" : p.label || "Preparing…";
+  const count = known ? `${done} / ${total} ${p.extra || p.offset ? "image passes" : "images"} · ${Math.floor(percent || 0)}%` : "";
+  prepProgressRender("prepJobProgress", state, count, percent);
+  if (r.kind === "mask") prepProgressRender("maskJobProgress", state, count, percent);
+  else $("maskJobProgress").hidden = true;
+}
 async function pollPrep() {
   clearTimeout(S.prep.timer);
+  const revision=S.prep.pollRevision=(S.prep.pollRevision||0)+1;
   const r = await api("/api/prep/status?since=" + S.prep.logSize).catch(() => null);
+  // Explicit start/stop and tab refreshes supersede older offset reads.
+  // Only the current response may append log text or arm the next timer.
+  if(revision!==S.prep.pollRevision)return;
   if (r) {
-    if (r.size < S.prep.logSize) { $("prepLog").textContent = ""; S.prep.logSize = 0; }
+    if (r.started && S.prep.logStarted !== r.started) {
+      const oldOffset = S.prep.logSize;
+      S.prep.logStarted = r.started;
+      $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0;
+      if (oldOffset) {
+        // A new job began elsewhere: fetch its complete log before using offsets.
+        S.prep.timer = setTimeout(pollPrep, 0);
+        return;
+      }
+    }
+    if (r.size < S.prep.logSize) {
+      $("prepLog").textContent = ""; $("maskLog").textContent = ""; S.prep.logSize = 0;
+      S.prep.timer = setTimeout(pollPrep, 0);
+      return;
+    }
     if (r.log) { $("prepLog").textContent += r.log; $("prepLog").scrollTop = $("prepLog").scrollHeight; }
+    if (r.kind === "mask") { S.prep.masking = true; $("maskLog").style.display = ""; }
+    else if (r.kind === "prep") { S.prep.masking = false; $("maskLog").style.display = "none"; }
     if (r.log && S.prep.masking) { $("maskLog").textContent += r.log; $("maskLog").scrollTop = $("maskLog").scrollHeight; }
     S.prep.logSize = r.size;
     const was = S.prep.running;
     S.prep.running = r.state === "running";
+    prepJobProgress(r);
+    $("prepLogState").textContent = S.prep.running ? "Working…" : r.state === "done" ? "Done" : r.state === "failed" ? "Error" : r.state === "stopped" ? "Stopped" : "";
+    if (!S.prep.masking && ((!was && S.prep.running) || r.state === "failed")) $("prepOutputDetails").open = true;
     $("prepRun").disabled = S.prep.running || !!prepBlocked();
     $("prepRun").title = S.prep.running ? "" : prepBlocked();
-    if (S.prep.running) $("prepRun").textContent = "Preparing…";
+    if (S.prep.maskOpts) {
+      const blocked = !!maskBlocked(S.prep.maskOpts);
+      $("maskRun").disabled = blocked || S.prep.running || !!S.prep.previewBusy;
+      $("maskSamPreview").disabled = blocked || S.prep.running || !!S.prep.previewBusy ||
+        (!$("maskWmOnly").checked && $("maskRmbg").checked && $("maskRmbgRefinish").checked);
+    }
+    if (S.prep.running) $("prepRun").textContent = S.prep.masking ? "Masking…" : "Preparing…";
     $("prepState").textContent = S.prep.running ? "Working on the Fizgig computer: you can leave this page." :
-      r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see the log." : "";
+      r.state === "done" ? "Done." : r.state === "stopped" ? "Stopped." : r.state === "failed" ? "It stopped with an error: see the log." : "";
     if (S.prep.masking) {
       $("maskState").textContent = S.prep.running ? "Making masks on the Fizgig computer: you can leave this page." :
-        r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see below." : "";
-      $("maskRun").disabled = S.prep.running;
+        r.state === "done" ? "Done." : r.state === "stopped" ? "Stopped." : r.state === "failed" ? "It stopped with an error: see below." : "";
+      $("maskRun").disabled = S.prep.running || !!S.prep.previewBusy || !!(S.prep.maskOpts && maskBlocked(S.prep.maskOpts));
       $("maskStop").style.display = S.prep.running ? "" : "none";
       if (!S.prep.running) maskStopReset();
     }
@@ -8629,6 +13652,7 @@ async function pollPrep() {
 }
 
 async function prepRun() {
+  if (S.prep.previewBusy || S.prep.running || S.prep.detectorConverting || S.prep.wmInstalling) return;
   if (!S.imageFolder) { $("prepState").textContent = "Choose the training folder on the Start tab first."; return; }
   const p = prepSettings(), block = prepBlocked();
   if (block) { $("prepState").textContent = block; return; }
@@ -8682,6 +13706,88 @@ function faceSettingsShow(f, msg) {
 }
 // Body-part and watermark detectors: one compact row per model (name, what it finds, Installed / Missing, buttons);
 // Choose… and Upload… set the file; the saved path is kept in prefs (no path box shown)
+// User-selected .pt imports start directly; .onnx continues through normal settings.
+const detectorPt = p => /\.pt$/i.test(String(p||"").trim().replace(/"$/,""));
+const detectorAccept = () => pageIsElsewhere() ? ".onnx" : ".onnx,.pt";
+function detectorUploadName(name){
+  const ext=name.slice(name.lastIndexOf(".")), stem=name.slice(0,-ext.length).slice(0,80);
+  const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+  return `${stem}-${nonce}${ext}`;
+}
+// Keep detector history separate from the preparation job's offset-based log.
+function detectorLog(kind, st) {
+  if (!st || !st.id) return;
+  const logs = S.prep.detectorLogs ||= {};
+  const previous = logs[kind];
+  const lines = st.history?.length ? st.history : [st.message].filter(Boolean);
+  const tail = st.total && st.state === "running" ? ` (${(st.done/1048576).toFixed(1)} / ${(st.total/1048576).toFixed(1)} MiB)` : "";
+  const changed = !previous || previous.id !== st.id || previous.state !== st.state || previous.message !== st.message;
+  logs[kind] = {id: st.id, state: st.state, lines, tail, message: st.message, done: st.done, total: st.total,
+    updated: changed ? (S.prep.detectorLogSequence = (S.prep.detectorLogSequence || 0) + 1) : previous.updated};
+  const active = Object.values(logs).sort((a,b) => Number(b.state === "running") - Number(a.state === "running") || b.updated - a.updated)[0];
+  const byteProgress = active.state === "running" && active.total > 0;
+  prepProgressRender("prepConversionProgress", active.message || active.lines.at(-1) || "Converting…",
+    byteProgress ? active.tail.trim() : active.state === "running" ? "Working…" : active.state === "done" ? "Complete" : "Failed",
+    byteProgress ? 100*active.done/active.total : active.state === "done" ? 100 : active.state === "failed" ? 0 : null);
+  const box = $("prepDetectorLogBox"), log = $("prepDetectorLog");
+  box.hidden = false;
+  const content = Object.entries(logs).map(([name, entry]) =>
+    "[" + name + "] " + entry.lines.join("\n[" + name + "] ") + entry.tail).join("\n");
+  if (log.textContent !== content) {
+    log.textContent = content;
+    log.scrollTop = log.scrollHeight;
+  }
+  if ((st.state === "running" && previous?.id !== st.id) || (st.state === "failed" && (previous?.id !== st.id || previous?.state !== "failed")))
+    $("prepOutputDetails").open = true;
+}
+async function detectorFollow(job){
+  const msg=$("prepFaceMsg");
+  S.prep.detectorConverting=true;
+  try{
+    for(;;){
+      const st=await api("/api/prep/detector_import_status");
+      if(st.id!==job.id)throw new Error("Detector conversion status changed. Reopen Image Prep.");
+      msg.textContent=st.message;
+      detectorLog("Local YOLO", st);
+      if(st.state==="failed")throw new Error(st.message);
+      if(st.state==="done"){
+        const opts=await api("/api/prep/options");
+        if(document.activeElement?.blur)document.activeElement.blur();
+        faceSettingsShow(opts.face_settings,st.message);
+        prepSummary();maskInfo();return true;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1200));
+    }
+  }catch(e){msg.textContent=e.message;return false;}
+  finally{S.prep.detectorConverting=false;}
+}
+async function detectorResume(){
+  if(S.prep.detectorConverting)return;
+  const st=await api("/api/prep/detector_import_status").catch(()=>null);
+  if(S.prep.detectorConverting||!st||!st.id)return;
+  if(st.state==="running")return detectorFollow(st);
+  if(st.state==="done"||st.state==="failed"){
+    $("prepFaceMsg").textContent=st.message;
+    detectorLog("Local YOLO", st);
+  }
+}
+async function detectorImport(path,target,saveOnnx){
+  if(S.prep.detectorConverting){
+    $("prepFaceMsg").textContent="A detector conversion is in progress. Try again when it finishes.";
+    return false;
+  }
+  if(!detectorPt(path))return saveOnnx(path);
+  S.prep.detectorConverting=true;
+  const msg=$("prepFaceMsg");
+  msg.textContent="Preparing detector conversion…";
+  try{
+    const job=await api("/api/prep/detector_import",{path,target});
+    detectorLog("Local YOLO", {...job, message:"Preparing detector conversion"});
+    return await detectorFollow(job);
+  }catch(e){msg.textContent=e.message;return false;}
+  finally{S.prep.detectorConverting=false;}
+}
+
 function detectorsShow(models) {
   const box = $("prepDetectors");
   if (box.contains(document.activeElement)) return;          // never redraw under the typing
@@ -8695,8 +13801,8 @@ function detectorsShow(models) {
       `${m.label} switched ${tog.checked ? "on" : "off"}.`));
     // hidden holder for the saved path: Choose… starts there and Upload… writes into it
     const input = el("input", {type: "hidden", value: m.saved || ""});
-    const set = (p) => faceSettingsSave({detectors: {[m.key]: p}});
-    const up = uploadButton({kind: "path", key: `DETECTOR_${m.key}`, accept: ".onnx"}, input, set);
+    const set = (p) => detectorImport(p,{type:"builtin",key:m.key},q=>faceSettingsSave({detectors:{[m.key]:q},detector_on:{[m.key]:true}}));
+    const up = uploadButton({kind:"path",key:`DETECTOR_${m.key}`,accept:detectorAccept(),detector:true},input,set);
     if (m.custom) {
       // Remove asks twice, like Stop: the first click turns it into "Confirm remove" for 5 s
       const rm = el("button", {class: "btn btn-sm det-remove", text: "Remove",
@@ -8719,7 +13825,7 @@ function detectorsShow(models) {
       continue;
     }
     const acts = el("td", {class: "det-acts"},
-      el("button", {class: "btn btn-sm", text: "Choose…", title: "Pick the .onnx on the machine running Fizgig",
+      el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
         onclick: () => pick(input.value || m.default.replace(/[\\/][^\\/]*$/, ""), false, (p) => { input.value = p; set(p); })}),
       up.btn, up.status);
     if (m.download && !m.installed) acts.append(el("button", {class: "btn btn-sm", text: "Download",
@@ -8730,30 +13836,50 @@ function detectorsShow(models) {
         catch (e) { $("prepFaceMsg").textContent = e.message; }
       }}));
     else if (!m.installed) acts.append(el("a", {href: m.page, target: "_blank", rel: "noopener", text: "Get it",
-      title: "The model's page: download the .pt, convert it once, then Choose… or Upload…"}));
+      title: "The model's page: download the .pt, then Choose… or Upload…"}));
     table.append(el("tr", {class: m.on === false ? "det-off" : ""}, el("td", {}, tog),
       el("td", {class: "det-name", text: m.label, title: m.saved || m.default}),
       el("td", {class: "field-hint", text: m.finds}),
       el("td", {class: "det-state", text: m.installed ? "✓ Installed" : "– Missing"}), acts));
   }
   // Add model: your own YOLO / ADetailer .onnx (a file or a folder holding one), body parts or watermarks
-  const addPath = el("input", {type: "text", class: "w-path", placeholder: "Your model's .onnx, or its folder"});
+  const addPath = el("input", {type: "text", class: "w-path", placeholder: "Your .onnx, .pt or model folder"});
   const addName = el("input", {type: "text", placeholder: "Name (optional)"});
-  const addKind = el("select", {}, el("option", {value: "body", text: "Body parts"}),
+  const addKind = el("select", {}, el("option", {value: "", text: "Choose detector type…"}), el("option", {value: "body", text: "Body parts"}),
     el("option", {value: "watermark", text: "Watermarks"}));
+  const captureCustom = () => ({kind:addKind.value,label:addName.value.trim()});
+  const addModel = (p,original,destination=captureCustom()) => {
+    const kind=destination.kind;
+    if(!kind){$("prepFaceMsg").textContent="Choose Body parts or Watermarks first.";return false;}
+    const label=destination.label||(original?original.replace(/\.(pt|onnx)$/i,""):"");
+    return detectorImport(p,{type:"custom",kind,label},
+      q=>faceSettingsSave({detector_add:{path:q,label,kind}},"Model added to the list."));
+  };
+  const addUpload=uploadButton({kind:"path",key:"CUSTOM_DETECTOR",accept:detectorAccept(),detector:true,captureDestination:captureCustom},addPath,addModel);
   const add = el("div", {class: "field-row prep-opts det-add"}, el("span", {class: "field-label", text: "Add model:"}),
-    addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Pick the .onnx on the machine running Fizgig",
-      onclick: () => pick(addPath.value, false, (p) => { addPath.value = p; })}),
-    addName, addKind, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
+    addKind, addName, addPath, el("button", {class: "btn btn-sm", text: "Choose…", title: "Choose an ONNX or YOLO .pt detector",
+      onclick: () => {
+        const destination=captureCustom();
+        pick(addPath.value, false, (p) => { addPath.value = p; if(detectorPt(p))addModel(p,undefined,destination); });
+      }}),
+    addUpload.btn, addUpload.status, el("button", {class: "btn btn-sm", text: "Add model", onclick: () => {
       if (!addPath.value.trim()) { $("prepFaceMsg").textContent = "Pick a model file or folder first."; return; }
-      faceSettingsSave({detector_add: {path: addPath.value.trim(), label: addName.value.trim(), kind: addKind.value}},
-        "Model added to the list.");
+      addModel(addPath.value.trim());
     }}));
+  const customPicker=addUpload.btn.querySelector("input");
+  const syncCustomDestination=()=>{
+    const disabled=!addKind.value;
+    for(const button of add.querySelectorAll("button"))button.disabled=disabled;
+    customPicker.disabled=disabled;
+    addUpload.btn.setAttribute("aria-disabled",String(disabled));
+  };
+  addKind.addEventListener("change",syncCustomDestination);
+  syncCustomDestination();
   box.append(table, add);
 }
 async function faceSettingsSave(changes, msg) {
-  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); }
-  catch (e) { $("prepFaceMsg").textContent = e.message; }
+  try { faceSettingsShow(await api("/api/prep/face_settings", changes), msg); prepSummary(); maskInfo(); return true; }
+  catch (e) { $("prepFaceMsg").textContent = e.message; return false; }
 }
 function faceSettingsWire() {
   // the YOLO detectors section remembers whether it was open (closed the first time)
@@ -8772,13 +13898,13 @@ function faceSettingsWire() {
   });
   $("prepIdentity").addEventListener("change", () => faceSettingsSave({identity: $("prepIdentity").value}));
   // the YOLO face model: the standard path row (type, Choose… on the Fizgig machine, or Upload… from this device)
-  const input = $("prepYolo"), set = (p) => faceSettingsSave({yolo_model: p});
+  const input = $("prepYolo"), set = (p) => detectorImport(p,{type:"face"},q=>faceSettingsSave({yolo_model:q}));
   input.addEventListener("change", () => set(input.value.trim()));
   const row = $("prepYoloPick");
   row.append(el("button", {class: "btn", text: "Choose…", title: "Pick from what is on the machine running Fizgig",
     onclick: () => pick(input.value || ((S.prep.face || {}).local_model || "").replace(/[\\/][^\\/]*$/, ""), false,
       (p) => { input.value = p; set(p); })}));
-  const up = uploadButton({kind: "path", key: "FACE_YOLO_MODEL", accept: ".onnx"}, input, set);
+  const up = uploadButton({kind:"path",key:"FACE_YOLO_MODEL",accept:detectorAccept(),detector:true},input,set);
   row.append(up.btn);
   $("prepYoloRow").append(up.status);
 }
@@ -8866,9 +13992,14 @@ async function lookScan() {
 
 async function lookPoll() {
   clearTimeout(S.prep.lookTimer);
+  const revision=S.prep.lookPollRevision=(S.prep.lookPollRevision||0)+1;
   if (S.prep.intro == null) S.prep.intro = $("lookStatus").textContent;    // the card's own words, for a new folder
   const r = await api("/api/look/status").catch(() => null);
-  if (!r) return;
+  if (revision!==S.prep.lookPollRevision) return;
+  if (!r) {
+    if(S.prep.lookRunning)S.prep.lookTimer=setTimeout(lookPoll,1000);
+    return;
+  }
   S.prep.look = r;
   // a scan that just finished saved the 3 baselines: the masks card's Only my subject can be ticked now (#242)
   const wasRunning = S.prep.lookRunning;
@@ -8986,6 +14117,13 @@ function presetSaveOpen() {
 }
 
 function wirePrep() {
+  $("prepNav").querySelectorAll("[data-prep-jump]").forEach((button) => button.addEventListener("click", () => {
+    const target = $(button.dataset.prepJump);
+    if (!target) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({block: "start", behavior: reduced ? "instant" : "smooth"});
+    if (target.id === "maskEdit") void meDialogShow();
+  }));
   document.querySelectorAll('input[name="prepMode"], input[name="prepReplace"]').forEach((r) =>
     r.addEventListener("change", () => { prepSummary(); savePrepSoon(); }));
   for (const id of ["prepMp", "prepFace", "prepPadding", "prepMinFace", "prepCropsOnly"]) $(id).addEventListener("change", () => { prepSummary(); savePrepSoon(); });
@@ -10744,8 +15882,30 @@ function refStrength(t) { const x = Number(String(t).trim()); return String(t).t
 // a seed box: its number (0 is a seed too), 42 when it holds none
 function seedOf(id) { const n = parseInt($(id).value, 10); return Number.isFinite(n) ? n : 42; }
 
+// All blocks +/-: the same grid as the sliders, leaving locks, donor
+// strengths, and the primary enable state alone (upstream Fizgig #441).
+function studioNudgeBlocks(blocks, locks, touched, step, min, max) {
+  let changed = false;
+  for (const [id, b] of Object.entries(blocks)) {
+    const current = Number(b.ps);
+    if (locks.has(id) || (touched && !touched.has(id)) || !Number.isFinite(current)) continue;
+    const next = Math.max(min, Math.min(max, Math.round((current + step) * 20) / 20)) || 0;
+    if (next !== current) { b.ps = next; changed = true; }
+  }
+  return changed;
+}
 function studioBulk(kind) {
   const L = S.st.layout;
+  if (kind === "up" || kind === "down") {
+    if (!L) return;
+    const frank = studioFrankAsked();
+    const touched = S.st.ready ? S.st.primaryBlocks : null;
+    if (studioNudgeBlocks(S.st.blocks, S.st.locks, touched, kind === "up" ? 0.05 : -0.05,
+                          frank ? 0 : -3, frank ? 1 : 3)) {
+      studioSync(); studioCommit(); studioSchedule(); stRemember();
+    }
+    return;
+  }
   // Min / Max as the desktop reads them: within the sliders' -3..3, a box that isn't a number its default, in order
   const bound = (id, d) => { const t = $(id).value.trim(), x = Number(t);
     return t === "" || !isFinite(x) ? d : Math.max(studioFrankAsked() ? 0 : -3,
@@ -11133,7 +16293,13 @@ async function studioPoll() {
     $("stReport").style.display = pr.report ? "" : "none";
     $("stReport").href = `/api/studio/report?t=${encodeURIComponent(TOKEN)}`;
   }
-  if (st.saved && st.saved.out !== S.st.savedShown) { S.st.savedShown = st.saved.out; studioSavedSay(st.saved); }
+  const savedKey = st.saved && (st.saved.n ?? st.saved.out);
+  if (st.saved && savedKey !== S.st.savedShown) { S.st.savedShown = savedKey; studioSavedSay(st.saved); }
+  const se = st.save_error; // Upstream #413: failed save belongs in the card as well as status.
+  if (se && se.n !== S.st.saveErrShown) {
+    S.st.saveErrShown = se.n;
+    $("stSaveMsg").replaceChildren(el("div", {class: "problems", text: `Couldn't save: ${se.msg}`}));
+  }
   const active = st.state === "loading" || st.rendering || st.pending;
   if ($("tab-studio").classList.contains("active")) S.st.poll = setTimeout(studioPoll, active ? 400 : 2000);
 }
@@ -11183,6 +16349,12 @@ function studioSavedSay(sv) {
   if (s.keys_in != null) lines.push(`Keys: ${s.keys_in} → ${s.keys_out}`);
   for (const [k, t] of [["dropped_blocks", "Dropped blocks"], ["rescaled_blocks", "Rescaled blocks"], ["blended_blocks", "Donor-blended blocks"]])
     if (s[k] && s[k].length) lines.push(`${t} (${s[k].length}): ${s[k].join(", ")}`);
+  if (s.mix_rank?.groups) {
+    const m = s.mix_rank;
+    lines.push(`Compacted ${m.groups} mix groups. Max group rank: ${m.from_max} → ${m.to_max}. Minimum retained weight-update energy: ${(100 * m.min_energy).toFixed(3)}% (before export rounding).`);
+  } else if (s.mix_rank) {
+    lines.push("No eligible mix rank was reduced. Saved with the existing export.");
+  }
   if (s.use_at != null) lines.push(`Use it at strength ${s.use_at}.`);
   $("stSaveMsg").replaceChildren(el("pre", {class: "field-hint st-saved", text: lines.join("\n")}));
 }
@@ -11191,7 +16363,8 @@ async function studioSave(overwrite) {
   const st = studioState();
   const includeDonor = S.st.donor && Object.values(S.st.blocks).some((b) => b.de);
   try {
-    const r = await api("/api/studio/save", {studio_session: studioSession(), out: $("stOut").value.trim(), state: st, include_donor: includeDonor, overwrite: !!overwrite});
+    const r = await api("/api/studio/save", {studio_session: studioSession(), out: $("stOut").value.trim(),
+      state: st, include_donor: includeDonor, compact_mix: $("stCompactMix").checked, overwrite: !!overwrite});
     if (r.exists) {
       $("stSaveMsg").replaceChildren(el("div", {class: "field-row"}, el("span", {class: "field-hint", text: "That file is there already."}),
         el("button", {class: "btn btn-sm btn-danger", text: "Replace it", onclick: () => studioSave(true)})));
@@ -11578,23 +16751,74 @@ S.cap = {page: 0, items: [], opts: null, lastState: "", tagMin: {}, tagChar: {}}
 
 // the folder the Captions tab works on (its tools take the folder's largest detail crops in too, server side)
 function capFolder() {
-  return S.imageFolder;
+  return S.cap.lossReview?.browseFolder || S.imageFolder;
+}
+const capFamily=()=>S.cap.lossReview?.family||S.family;
+const capWorkspaceExt=()=>S.cap.lossReview?.ext||capExt();
+const captionMapKey=(ext=capWorkspaceExt())=>String(capFolder()||"")+"|"+ext+(S.cap.lossReview?.id?"|run:"+S.cap.lossReview.id:"");
+
+async function openCaptionLossReview(runId,status="all",focus="") {
+  if(!runId)return;
+  const request={}, origin=activeTab();
+  S.cap.lossReviewRequest=request;
+  try {
+    if(S.cap.imageEditing && !(await captionImageClose()))return;
+    const data=await captionLoadRequest("Run loss review",10000,
+      signal=>api("/api/captions/learning_status?run="+encodeURIComponent(runId),undefined,signal));
+    if(S.cap.lossReviewRequest!==request||activeTab()!==origin)return;
+    const review=data.review;
+    if(!review?.folder||review.id!==runId)throw new Error("That run’s dataset is unavailable.");
+    const ext=String(review.ext || ".txt").trim().replace(/^([^.])/,".$1");
+    const match=focus?CaptionStudioLearning.forPath(CaptionStudioLearning.index(data.images),focus):null;
+    const root=CaptionStudioLearning.pathKey(review.folder).replace(/\/+$/,"");
+    // A clicked image can belong to a second subject outside the main root.
+    // Only a path returned for this run may select that image's folder.
+    const browseFolder=match&&!CaptionStudioLearning.pathKey(match.path).startsWith(root+"/")
+      ? match.path.replace(/[^/\\]+$/,"") : review.folder;
+    S.cap.lossReview={...review,browseFolder,ext:/^\.[A-Za-z0-9_]{1,12}$/.test(ext)?ext:".txt"};
+    S.cap.studioReviewFocus=match?.path||"";
+    S.cap.studioReviewHint=focus&&!match?"This image is no longer in the reviewed run’s dataset.":"";
+    $("capView").value="studio";
+    $("capSearch").value="";
+    $("capFilter").value="all";
+    S.cap.studioQuery="";
+    S.cap.page=0;
+    S.cap.studioExploreMode="list";
+    S.cap.studioLearningColors=true;
+    S.cap.studioLearningFilter=CaptionStudioLearning.statusOptions.some(([v])=>v===status)?status:"all";
+    captionLearningEnsureFolder();
+    S.cap.learningMap=CaptionStudioLearning.index(data.images);
+    S.cap.learningRun=data.run||null;
+    S.cap.learningAutoActive=!!data.auto_enable;
+    S.cap.learningAt=Date.now();
+    showTab("captions");
+  }catch(e){
+    if(S.cap.lossReviewRequest===request&&activeTab()===origin)alert(e.message);
+  }
 }
 // the folder one listed file is in: the training folder, or its largest detail crop folder
-const capItemFolder = (it) => it.path.slice(0, it.path.length - it.name.length - 1);
+// The listing name may include a display-only relative subfolder. Filesystem
+// operations must use the actual file's parent and basename.
+const capItemName = it => String(it.name).split("/").at(-1);
+const capItemFolder = it => {
+  const p=String(it.path),name=capItemName(it),end=p.length-name.length-1;
+  const folder=p.slice(0,end);
+  return end===0||/^[A-Za-z]:$/.test(folder)?p.slice(0,end+1):folder;
+};
 
 function capSettings() {
   return {trigger: $("capTrigger").value, model: $("capModel").value, task: $("capTask").value,
     tokens: $("capTokens").value, overwrite: $("capOverwrite").checked, songWords: $("capSongWords").value,
     skipCjk: $("capSkipCjk").checked, perPage: $("capPerPage").value, concept: $("capConcept").value.trim(),
     tagMin: S.cap.tagMin, tagChar: S.cap.tagChar, tagMax: $("capTagMax").value, tagStyle: $("capTagStyle").value,
-    tagRatings: $("capTagRatings").checked,
+    tagRatings: $("capTagRatings").checked, frames: $("capFrames").value,
     threshold: $("capThreshold").value, leaveOut: $("capLeaveOut").value, underscores: $("capUnderscores").checked,
     extras: (S.capSaved || {}).extras || {}, studioAi: S.cap.studioAi || (S.capSaved || {}).studioAi || {}};
 }
 const saveCapSoon = debounce(() => { S.capSaved = capSettings(); api("/api/state", {captions: S.capSaved}).catch(() => {}); }, 600);
 // the chosen captioner's description (fizgig/captioners/registry.py), and whether it follows an instruction
 const capDesc = () => ((S.cap.opts && S.cap.opts.captioners) || []).find((c) => c.label === $("capModel").value);
+const capClipLimit = () => S.cap.opts?.clips ? Number(capDesc()?.frames) || 1 : 1;
 const qwenOn = () => !!(capDesc() || {}).instruction;
 const qwenTask = () => (S.cap.opts?.instruction_tasks || []).find((t) => t.label === $("capTask").value);
 // the chosen captioner's own caption type (JoyCaption's Straightforward...), when one is picked in the task menu
@@ -11645,9 +16869,9 @@ function capSentShow() {                         // the line under the ticks: ex
 }
 
 
-async function loadCaptionOptions(signal, family=S.family) {
+async function loadCaptionOptions(signal, family=capFamily()) {
   const o = await api("/api/captions/options?family=" + encodeURIComponent(family),undefined,signal);
-  if(signal?.aborted||family!==S.family)return;
+  if(signal?.aborted||family!==capFamily())return;
   S.cap.opts=o;
   const saved = S.capSaved || {};
   const model = $("capModel");
@@ -11669,6 +16893,7 @@ async function loadCaptionOptions(signal, family=S.family) {
   if (saved.perPage) { $("capPerPage").value = saved.perPage; CAP_PAGE = Number(saved.perPage) || 12; }
   fillTasks(saved.task);
   if (saved.tokens) $("capTokens").value = saved.tokens;
+  $("capFrames").value = ["4", "8"].includes(String(saved.frames)) ? String(saved.frames) : "1";
   S.cap.tagMin = {...(saved.tagMin || {})}; S.cap.tagChar = {...(saved.tagChar || {})};
   $("capTagMax").value = saved.tagMax || o.tag_max || 255;
   $("capTagStyle").value = saved.tagStyle === "underscores" ? "underscores" : "spaces";
@@ -11701,6 +16926,7 @@ function capKindRows() {
   const pictures = media.includes("photo") || media.includes("clip");
   const t = capTagger();
   const show = (id, on) => { const row = $(id) && $(id).closest(".field-row"); if (row) row.style.display = pictures && on ? "" : "none"; };
+  show("capFrames", capClipLimit() > 1);
   if (t) {
     show("capTask", false);
     show("capTokens", false);
@@ -11749,7 +16975,7 @@ function capTagState() {
 }
 
 async function capTagRefresh() {
-  const o = await api("/api/captions/options?family=" + encodeURIComponent(S.family)).catch(() => null);
+  const o = await api("/api/captions/options?family=" + encodeURIComponent(capFamily())).catch(() => null);
   if (o && o.taggers && S.cap.opts) S.cap.opts.taggers = o.taggers;
   capTagState();
 }
@@ -11866,9 +17092,11 @@ const capExt = () => {                    // Training > Other Options > Caption 
 };
 
 function capJobBody(extra = {}) {
-  return {family: S.family, folder: capFolder(), model: $("capModel").value, task: $("capTask").value, ext: capExt(),
+  const frames = Number($("capFrames").value);
+  return {family: capFamily(), folder: capFolder(), model: $("capModel").value, task: $("capTask").value, ext: capWorkspaceExt(),
     instruction: capInstruction(),
     max_tokens: Number($("capTokens").value) || 120,
+    ...([4, 8].includes(frames) && frames <= capClipLimit() ? {clip_frames: frames} : {}),
     threshold: Number($("capThreshold").value) || 0.35, leave_out: $("capLeaveOut").value,
     underscores: $("capUnderscores").checked,
     trigger: $("capTrigger").value, overwrite: $("capOverwrite").checked, ...capTagBody(), ...extra};
@@ -11885,10 +17113,11 @@ async function capRun(path, body) {
 
 // while captioning runs: the captions written so far fill in every few seconds - never over one you're editing
 async function captionsLive() {
-  if (!S.imageFolder || !document.querySelector("#tab-captions.active")) return;
-  const r = await api(`/api/captions?folder=${encodeURIComponent(capFolder())}&ext=${encodeURIComponent(capExt())}&family=${encodeURIComponent(S.family || "")}`)
+  if (!capFolder() || !document.querySelector("#tab-captions.active") || $("tab-captions").dataset.captionLoad!=="ready") return;
+  const requestKey=JSON.stringify([capFolder(),capWorkspaceExt(),capFamily(),S.cap.loadSerial]);
+  const r = await api(`/api/captions?folder=${encodeURIComponent(capFolder())}&ext=${encodeURIComponent(capWorkspaceExt())}&family=${encodeURIComponent(capFamily() || "")}`)
     .catch(() => null);
-  if (!r || !r.items) return;
+  if (!r || !r.items || requestKey!==JSON.stringify([capFolder(),capWorkspaceExt(),capFamily(),S.cap.loadSerial]) || $("tab-captions").dataset.captionLoad!=="ready") return;
   const now = new Map(r.items.map((i) => [i.path, i]));
   for (const it of S.cap.items) {
     const n = now.get(it.path);
@@ -11935,15 +17164,15 @@ async function pollCaptions() {
       document.querySelector("#tab-captions.active")) loadCaptions(); // don't index a hidden tab
   else if (busy && Date.now() - (S.cap.liveAt || 0) > 5000) { S.cap.liveAt = Date.now(); captionsLive(); }
   S.cap.lastState = st.state;
-  if(S.imageFolder && $("capView")?.value==="studio" && document.querySelector("#tab-captions.active")) {
-    api("/api/captions/live_status?folder="+encodeURIComponent(S.imageFolder)).then(status=>{
+  if(capFolder() && $("capView")?.value==="studio" && document.querySelector("#tab-captions.active")) {
+    api("/api/captions/live_status?folder="+encodeURIComponent(capFolder())).then(status=>{
       S.cap.liveStatus=status;
       S.cap.studioStatusRefresh?.();
     }).catch(()=>{});
   }
   // Probe even when the colors are off, so a newly started watched run can
   // enable them without asking the user to visit the Training tab first.
-  if(S.imageFolder&&$("capView")?.value==="studio"&&
+  if(capFolder()&&$("capView")?.value==="studio"&&
       document.querySelector("#tab-captions.active"))
     captionLearningRefresh();
   if (busy || document.querySelector("#tab-captions.active")) S.cap.timer = setTimeout(pollCaptions, busy ? 1500 : 5000);
@@ -11976,6 +17205,8 @@ function captionInitialState(state,detail=""){
   const grid=$("captionsGrid");
   grid.hidden=state!=="ready";
   grid.inert=state!=="ready";
+  const drawer=tab.querySelector(".caption-tools-drawer");
+  if(drawer)drawer.inert=state!=="ready";
   $("captionInitialState").hidden=state==="ready";
   if(state!=="ready"){
     S.cap.studioStatusClose?.();
@@ -12159,7 +17390,7 @@ async function loadCaptions() {
   const serial=S.cap.loadSerial=(S.cap.loadSerial||0)+1;
   const current=()=>serial===S.cap.loadSerial;
   const tab=$("tab-captions");
-  const key=()=>JSON.stringify([String(S.imageFolder||""),capExt(),S.family||""]);
+  const key=()=>JSON.stringify([String(capFolder()||""),capWorkspaceExt(),capFamily()||"",S.cap.lossReview?.id||""]);
   const datasetKey=key();
   const valid=()=>{
     if(!current())return false;
@@ -12168,7 +17399,7 @@ async function loadCaptions() {
     if(tab.classList.contains("active"))void loadCaptions().catch(console.warn);
     return false;
   };
-  const sameWorkspace=tab.dataset.captionLoad==="ready"&&S.cap.studioMountedDataset===datasetKey;
+  const sameWorkspace=S.cap.studioMountedDataset===datasetKey;
   const stage=detail=>{
     if(current()){
       const node=$("captionInitialDetail");
@@ -12181,41 +17412,52 @@ async function loadCaptions() {
   // A dataset switch must not leave Image Prep mounted on the former folder.
   if(S.cap?.imageEditing&&!S.cap.imageClosing){
     const normalized=p=>String(p||"").replace(/\\/g,"/").replace(/\/+$/,"").toLowerCase();
-    const old=normalized(S.cap.imageEditing.folder),currentFolder=normalized(S.imageFolder);
+    const old=normalized(S.cap.imageEditing.folder),currentFolder=normalized(capFolder());
     if(!currentFolder||(old!==currentFolder&&!old.startsWith(currentFolder+"/"))){
       if(!(await captionImageClose()))
         throw new Error("Finish and close the previous dataset's picture editor first.");
       if(!valid())return;
     }
   }
-  if (!S.cap.opts || S.cap.optsFamily !== S.family) {
+  if (!S.cap.opts || S.cap.optsFamily !== capFamily()) {
     stage("Checking caption model options…");
     await captionLoadRequest("Caption model options",8000,signal=>loadCaptionOptions(signal))
       .catch(e=>{if(current()){S.cap.opts=null;$("capModelHint").textContent="Couldn't get the caption models: "+e.message;}});
     if(!valid())return;
-    if(S.cap.opts)S.cap.optsFamily=S.family;
+    if(S.cap.opts)S.cap.optsFamily=capFamily();
   }
   pollCaptions();
-  $("captionExt").value = capExt();         // the files this tab writes and reads are the ones training reads
-  const historyDataset=String(S.imageFolder||"")+"|"+capExt();
+  $("captionExt").disabled=!!S.cap.lossReview;
+  const reviewContext=$("captionLossReviewContext");
+  reviewContext.hidden=!S.cap.lossReview;
+  if(S.cap.lossReview){
+    const review=S.cap.lossReview;
+    $("captionLossReviewName").textContent="Loss review: "+(review.name||"Training run")+
+      (S.cap.studioReviewHint?" · "+S.cap.studioReviewHint:"");
+  }
+  $("captionExt").value = capWorkspaceExt();         // the files this tab writes and reads are the ones training reads
+  const historyDataset=String(capFolder()||"")+"|"+capWorkspaceExt();
   if(S.cap.studioDatasetKey!==historyDataset){
     S.cap.studioDatasetKey=historyDataset;
     S.cap.studioSelection?.clear();
     S.cap.studioSelectionAnchor=null;
     S.cap.studioPath=null;
     S.cap.studioQuery="";
-    S.cap.studioLearningFilter="all";
+    S.cap.studioConstellationReturn=null;
+    S.cap.studioConstellationRefresh=null;
+    S.cap.studioExplorePickedTag=null;
+    if(!S.cap.lossReview)S.cap.studioLearningFilter="all";
     // Chronological history is scoped to one dataset/extension, never write to
     // another dataset when the Start tab's folder changes.
     S.cap.studioHistory={key:historyDataset,past:[],future:[],busy:false};
   }
-  const zipUrl = (caps) => `/api/datasets/zip?folder=${encodeURIComponent(S.imageFolder || "")}&captions=${caps ? 1 : 0}` +
-    `&ext=${encodeURIComponent(capExt())}&t=${encodeURIComponent(TOKEN)}`;
+  const zipUrl = (caps) => `/api/datasets/zip?folder=${encodeURIComponent(capFolder() || "")}&captions=${caps ? 1 : 0}` +
+    `&ext=${encodeURIComponent(capWorkspaceExt())}&t=${encodeURIComponent(TOKEN)}`;
   $("dsZip").href = zipUrl(false); $("dsZipCaps").href = zipUrl(true);
-  for (const id of ["dsZip", "dsZipCaps"]) $(id).style.display = S.imageFolder ? "" : "none";
-  $("capFolder").textContent = (S.imageFolder ? `Folder: ${S.imageFolder}  (set on the Start tab)` :
-    "Choose the training folder on the Start tab first.") + subfoldersHint();
-  if (!S.imageFolder) {
+  for (const id of ["dsZip", "dsZipCaps"]) $(id).style.display = capFolder() ? "" : "none";
+  $("capFolder").textContent = (capFolder() ? `Folder: ${capFolder()}${S.cap.lossReview?" (reviewed run)":"  (set on the Start tab)"}` :
+    "Choose the training folder on the Start tab first.") + (S.cap.lossReview?"":subfoldersHint());
+  if (!capFolder()) {
     S.cap.items=[];
     S.cap.studioStageDispose?.();
     captionAiControlsRestore();
@@ -12224,14 +17466,14 @@ async function loadCaptions() {
     captionInitialState("empty");
     return;
   }
-  const ext = $("captionExt").value.trim() || ".txt",folderAtRequest=String(S.imageFolder);
+  const ext = $("captionExt").value.trim() || ".txt",folderAtRequest=String(capFolder());
   stage("Discovering dataset images…");
   scan={id:typeof crypto!=="undefined"&&crypto.randomUUID?crypto.randomUUID():
     Date.now().toString(36)+"-"+Math.random().toString(36).slice(2),controller:new AbortController(),serverDone:false};
   S.cap.studioScan=scan;
   const items=[],browser=captionScanBrowser(items);
   await captionProgressiveScan(
-    `/api/captions/scan?folder=${encodeURIComponent(folderAtRequest)}&ext=${encodeURIComponent(ext)}&family=${encodeURIComponent(S.family||"")}&id=${encodeURIComponent(scan.id)}`,
+    `/api/captions/scan?folder=${encodeURIComponent(folderAtRequest)}&ext=${encodeURIComponent(ext)}&family=${encodeURIComponent(capFamily()||"")}&id=${encodeURIComponent(scan.id)}`,
     scan,event=>{
       if(!current()||key()!==datasetKey){scan.controller.abort();return;}
       if(event.type==="manifest")stage("Indexing "+event.total.toLocaleString()+" images…");
@@ -12255,7 +17497,7 @@ async function loadCaptions() {
     }catch(e){throw new Error("Could not check reviewed images in "+folder+": "+e.message);}
   }));
   if(!valid())return;
-  const reviewed=new Set(items.filter(it=>reviewLookup.get(capItemFolder(it))?.has(it.name)).map(it=>it.path));
+  const reviewed=new Set(items.filter(it=>reviewLookup.get(capItemFolder(it))?.has(capItemName(it))).map(it=>it.path));
   stage("Indexing dataset tags ("+items.length.toLocaleString()+" images)…");
   const delimiter=S.cap.studioDelimiter||(typeof localStorage!=="undefined"&&localStorage.getItem("fizgig_caption_separator"))||",";
   S.cap.studioDelimiter=delimiter;
@@ -12269,7 +17511,12 @@ async function loadCaptions() {
     S.cap.studioSelection.clear();
     kept.selected.forEach(path=>S.cap.studioSelection.add(path));
   }
-  S.cap.studioPath=kept.active;
+  const focus=S.cap.studioReviewFocus;
+  const target=focus && (items.find(it=>it.path===focus) ||
+    items.find(it=>CaptionStudioLearning.pathKey(it.path)===CaptionStudioLearning.pathKey(focus)));
+  S.cap.studioPath=target?.path||kept.active;
+  if(target)S.cap.studioJumpToPath=target.path;
+  S.cap.studioReviewFocus="";
   S.cap.studioSelectionAnchor=kept.anchor;
   S.cap.items=items;
   S.cap.studioReviewed=reviewed;
@@ -12292,14 +17539,10 @@ async function loadCaptions() {
     .catch(e=>console.warn("Caption live status:",e.message));
   }catch(error){
     if(current()&&key()!==datasetKey){valid();return;}
-    if(current()&&!sameWorkspace){
+    if(current()){
       console.error("Caption Workbench initialization:",error);
+      // A failed review refresh is not permission to reopen a stale editable view.
       captionInitialState("error",error.message||String(error));
-    }
-    if(current()&&sameWorkspace){
-      captionInitialState("ready");
-      console.warn("Caption Workbench refresh:",error);
-      throw error;
     }
   }finally{
     if(scan&&S.cap.studioScan===scan)cancelCaptionScan();
@@ -12310,13 +17553,15 @@ const CAP_LEARNING_REFRESH_MS = 30000;
 // The loss watch already computes every verdict. Caption Workbench only reads
 // its small snapshot; one optional outline never changes the selected border.
 function captionLearningEnsureFolder() {
-  const folder=String(S.imageFolder||"");
-  if(S.cap.learningFolder!==folder) {
+  const folder=String(capFolder()||""), run=S.cap.lossReview?.id||"";
+  if(S.cap.learningFolder!==folder||S.cap.learningReviewRun!==run) {
     S.cap.learningFolder=folder;
+    S.cap.learningReviewRun=run;
     S.cap.learningMap=new Map();
     S.cap.learningRun=null;
     S.cap.learningAutoActive=false;
     S.cap.learningAt=0;
+    S.cap.learningRequest=null;
   }
 }
 function captionLearningDecorate(tile,item) {
@@ -12335,6 +17580,7 @@ function captionLearningDecorate(tile,item) {
 function captionLearningUpdateMounted() {
   const host=$("captionsGrid");
   if(!host?.classList.contains("studio-host"))return;
+  host.querySelector(".studio-tb-constellation")?.refreshLearning?.();
   const byPath=new Map((S.cap.items||[])
     .map(it=>[CaptionStudioLearning.pathKey(it.path),it]));
   for(const tile of host.querySelectorAll(".studio-thumb-rail .studio-file[data-path], .studio-tb-flow-tile[data-path]")) {
@@ -12349,13 +17595,14 @@ function captionLearningWanted() {
 }
 function captionLearningRefresh() {
   captionLearningEnsureFolder();
-  if(!S.imageFolder||S.cap.learningRequest||
+  if(!capFolder()||S.cap.learningRequest||
       (S.cap.learningAt&&Date.now()-S.cap.learningAt<CAP_LEARNING_REFRESH_MS))return;
-  const folder=String(S.imageFolder);
+  const folder=String(capFolder()), run=S.cap.lossReview?.id||"";
   S.cap.learningAt=Date.now();
-  S.cap.learningRequest=api("/api/captions/learning_status?folder="+encodeURIComponent(folder))
+  const request=api("/api/captions/learning_status?"+(run?"run="+encodeURIComponent(run):"folder="+encodeURIComponent(folder)))
     .then(data=>{
-      if(String(S.imageFolder||"")!==folder)return; // stale dataset switch
+      if(S.cap.learningRequest!==request||String(capFolder()||"")!==folder||
+        (S.cap.lossReview?.id||"")!==run)return; // stale dataset or run switch
       S.cap.learningMap=CaptionStudioLearning.index(data.images);
       S.cap.learningRun=data.run||null;
       S.cap.learningAutoActive=!!data.auto_enable;
@@ -12369,18 +17616,24 @@ function captionLearningRefresh() {
         // forcing an editor rebuild while captions are being edited.
         const filterLabel=document.querySelector("#captionsGrid .studio-learning-filter-label");
         if(filterLabel)filterLabel.hidden=S.cap.studioExploreMode==="constellation";
+        const sortButton=document.querySelector("#captionsGrid .studio-learning-sort");
+        if(sortButton)sortButton.hidden=S.cap.studioExploreMode==="constellation";
       }
       const sort=$("capSort")?.value;
-      const resort=sort==="loss-high"||sort==="loss-low";
+      const resort=sort==="loss-high"||sort==="loss-low"||
+        (S.cap.studioLearningColors&&S.cap.studioWorstFirst);
       const refilter=(S.cap.studioLearningFilter||"all")!=="all";
       // The verdict filter and loss sort use the same snapshot. Avoid replacing
       // a live caption editor while the user is typing.
-      if((resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor"))
+      const onMap=S.cap.studioExploreMode==="constellation";
+      if(!onMap&&(resort||refilter)&&!document.activeElement?.closest?.("#captionsGrid .studio-editor")&&
+        !(document.activeElement?.closest?.("#captionsGrid")&&captionTextOwnsKeys(null,document.activeElement)))
         renderCaptions();
       else captionLearningUpdateMounted();
     })
-    .catch(error=>{S.cap.learningError=error.message;})
-    .finally(()=>{S.cap.learningRequest=null;});
+    .catch(error=>{if(S.cap.learningRequest===request)S.cap.learningError=error.message;})
+    .finally(()=>{if(S.cap.learningRequest===request)S.cap.learningRequest=null;});
+  S.cap.learningRequest=request;
 }
 
 function renderCaptions() {
@@ -12453,6 +17706,8 @@ function renderCaptions() {
   if($("capView").value==="studio"&&S.cap.studioLearningColors)
     items=CaptionStudioLearning.filterByVerdict(items,S.cap.learningMap,
       S.cap.studioLearningFilter||"all");
+  if($("capView").value==="studio"&&S.cap.studioLearningColors&&S.cap.studioWorstFirst)
+    items=CaptionStudioLearning.worstFirst(items,S.cap.learningMap);
   const pages = Math.max(1, Math.ceil(items.length / CAP_PAGE));
   S.cap.page = Math.min(S.cap.page, pages - 1);
   const missing = missingTotal;
@@ -12474,7 +17729,7 @@ function renderCaptions() {
     it._ta = ta;                                 // for the live refresh while captioning runs
     const status = el("span", {class: "field-hint"});
     const saveCap = async () => {
-      await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
+      await api("/api/captions/save", {folder: capItemFolder(it), name: capItemName(it), text: ta.value, ext});
       it.caption = ta.value;
       status.textContent = it.crop ? "Saved, at every crop size" : "Saved";
     };
@@ -12493,7 +17748,7 @@ function renderCaptions() {
     const speechRun = kind === "mp4" && !/_mute$/i.test(it.name.replace(/\.[^.]+$/, "")) ? async (say = (t) => { status.textContent = t; }) => {
       say("Transcribing… (the first time downloads Whisper, ~300 MB)");
       try {
-        const r = await api("/api/captions/transcribe", {family: S.family, folder: capItemFolder(it), name: it.name});
+        const r = await api("/api/captions/transcribe", {family: capFamily(), folder: capItemFolder(it), name: capItemName(it)});
         if (!r.text) { say("Whisper heard no words in this clip."); return; }
         const cap = ta.value.trim().replace(/\.$/, "");
         ta.value = (cap ? cap + " " : "") + `saying "${r.text}"`;
@@ -12539,6 +17794,26 @@ function studioTokens(s,mode="auto"){return CaptionStudioTags.tags(s,mode,S.cap.
 function studioCompose(original,tags,mode="auto"){return CaptionStudioTags.compose(original,tags,mode,S.cap.studioDelimiter||",");}
 function studioUnique(a){return CaptionStudioTags.unique(a);}
 function studioCaptionMode(it){return CaptionStudioTags.kind(it.caption,S.cap.studioModes?.get(it.path)||"auto",S.cap.studioDelimiter||",");}
+function studioTagFrequencies(items){
+  const counts=new Map();
+  for(const it of items){
+    const tags=new Set(studioTokens(it.caption,studioCaptionMode(it)).map(tag=>tag.toLowerCase()));
+    for(const tag of tags)counts.set(tag,(counts.get(tag)||0)+1);
+  }
+  return [...counts].sort((a,b)=>b[1]-a[1]);
+}
+function studioAllTagsForImages(items,datasetIndex){
+  const dataset=S.cap.items, rev=S.cap.studioRevision||0, delimiter=S.cap.studioDelimiter||",";
+  // The renderer receives only filtered/sorted views of this dataset.
+  if(items.length===dataset.length){S.cap.studioScopedTagIndex=null;return datasetIndex;}
+  const scope=S.cap.studioScopedTagIndex;
+  if(scope?.dataset===dataset&&scope.rev===rev&&scope.delimiter===delimiter&&
+     scope.members.size===items.length&&items.every(it=>scope.members.has(it)))
+    return scope.sorted;
+  const sorted=studioTagFrequencies(items);
+  S.cap.studioScopedTagIndex={dataset,rev,delimiter,members:new Set(items),sorted};
+  return sorted;
+}
 function studioLiveSummary(status){
   if(!status||!status.attention)return "Live dataset updates: edits refresh at epoch boundaries; newly added images join compatible fixed-size buckets.";
   const parts=[];
@@ -12612,7 +17887,7 @@ async function captionImageOpen(it,tool="remove"){
     if(sequence!==S.cap.inlineOpenSequence)return;
     const preview=document.querySelector("#captionsGrid .studio-image-stage .studio-preview");
     if(!preview||S.cap.studioPath!==it.path)return;
-    S.cap.imageEditing={folder,name:it.name,path:it.path,inline:true};
+    S.cap.imageEditing={folder,name:capItemName(it),path:it.path,inline:true};
     const m=meState();
     if(!current?.inline){
       S.cap.inlinePreviousView=m.view;
@@ -12625,17 +17900,17 @@ async function captionImageOpen(it,tool="remove"){
     $("meFilter").value="all";
     captionInlineStageMount(preview);
     editor.open=true;
-    const cached=m.folder===folder&&m.list.some(p=>p.name===it.name);
+    const cached=m.folder===folder&&m.list.some(p=>p.name===capItemName(it));
     if(!cached){
-      await meOpen(it.name);
-    }else if(m.name!==it.name||!m.pic){
-      const index=meShown().findIndex(p=>p.name===it.name);
+      await meOpen(capItemName(it));
+    }else if(m.name!==capItemName(it)||!m.pic){
+      const index=meShown().findIndex(p=>p.name===capItemName(it));
       if(index>=0)await meGo(index,true);
-      else await meOpen(it.name);
+      else await meOpen(capItemName(it));
     }
     if(sequence!==S.cap.inlineOpenSequence)return;
-    if(m.name!==it.name){
-      const index=meShown().findIndex(p=>p.name===it.name);
+    if(m.name!==capItemName(it)){
+      const index=meShown().findIndex(p=>p.name===capItemName(it));
       if(index<0)throw new Error("The selected picture isn't in the image editor.");
       await meGo(index,true);
     }
@@ -12702,7 +17977,7 @@ function captionImageChanged(path=S.cap?.imageEditing?.path,refresh=true){
   if(refresh)loadCaptions().catch(e=>console.warn("Caption Studio image refresh:",e));
 }
 function studioCategories(){
-  const key="fizgig_caption_categories:"+String(S.imageFolder||"");
+  const key="fizgig_caption_categories:"+String(capFolder()||"");
   if(S.cap.studioCategories?.key===key)return S.cap.studioCategories;
   let raw={};try{raw=JSON.parse(localStorage.getItem(key)||"{}");}catch(e){raw={};}
   const state={key,colors:raw.colors&&typeof raw.colors==="object"?raw.colors:{},
@@ -12861,7 +18136,7 @@ function captionDuplicatePanel(ext){
     if(!panel.isConnected||!panel.open)return;
     let data;
     try{
-      data=await api("/api/captions/duplicates/status?folder="+encodeURIComponent(S.imageFolder)+
+      data=await api("/api/captions/duplicates/status?folder="+encodeURIComponent(capFolder())+
         "&strictness="+encodeURIComponent(state.strictness)+"&offset="+state.offset);
     }catch(e){progress.textContent=e.message;return;}
     if(!panel.isConnected||!panel.open)return;
@@ -13015,7 +18290,7 @@ function captionDuplicatePanel(ext){
           throw new Error("One or more captions use prose; use the caption editor to merge them manually.");
         const expected={};
         for(const p of paths)expected[p]=items.get(p).caption??null;
-        return {folder:S.imageFolder,keepers,donors:drop,copy_tags:state.copyTags,
+        return {folder:capFolder(),keepers,donors:drop,copy_tags:state.copyTags,
           ext,delimiter:S.cap.studioDelimiter||",",expected};
       };
       const mergeBtn=el("button",{class:"btn btn-sm",text:"Preview copied tags",onclick:async()=>{
@@ -13072,7 +18347,7 @@ function captionDuplicatePanel(ext){
         for(const pic of donors){
           const it=items.get(pic.path);
           try{
-            await api("/api/captions/remove",{folder:capItemFolder(it),name:it.name,ext});
+            await api("/api/captions/remove",{folder:capItemFolder(it),name:capItemName(it),ext});
             completed++;
           }catch(e){failures.push(pic.name+": "+e.message);}
         }
@@ -13082,7 +18357,7 @@ function captionDuplicatePanel(ext){
           await loadCaptions();
           const rest=S.cap.items.filter(i=>i.size&&/\.(png|jpe?g|webp|bmp|gif|tiff?|avif)$/i.test(i.name))
             .map(i=>i.path);
-          await api("/api/captions/duplicates/scan",{folder:S.imageFolder,paths:rest});
+          await api("/api/captions/duplicates/scan",{folder:capFolder(),paths:rest});
         }catch(e){console.warn("Duplicate refresh:",e);}
       }});
       actions.append(count,mergeBtn,removeBtn);
@@ -13095,7 +18370,7 @@ function captionDuplicatePanel(ext){
     state.offset=0;
     scanBtn.disabled=true;progress.textContent="Starting image scan…";
     try{
-      await api("/api/captions/duplicates/scan",{folder:S.imageFolder,paths:eligible()});
+      await api("/api/captions/duplicates/scan",{folder:capFolder(),paths:eligible()});
       await read();
     }catch(e){progress.textContent=e.message;scanBtn.disabled=false;}
   };
@@ -13121,7 +18396,7 @@ function captionDuplicatePanel(ext){
 // committed image steps. Each caption undo is optimistic: a concurrent external
 // edit or a new review lock stops the whole batch before any file is touched.
 function studioHistory(){
-  const key=String(S.imageFolder||"")+"|"+capExt();
+  const key=String(capFolder()||"")+"|"+capWorkspaceExt();
   if(S.cap.studioHistory?.key!==key)
     S.cap.studioHistory={key,past:[],future:[],busy:false};
   return S.cap.studioHistory;
@@ -13726,7 +19001,7 @@ function captionBulkTagChanges(affected,mode,old,newTag,drafts,reviewed){
       mode==="rename"?source.map(t=>t.toLowerCase()===key?newTag.trim():t):[...source,old.trim()];
     if(mode==="rename"&&target.every((t,i)=>t===source[i]))continue;
     const after=studioCompose(it.caption,studioUnique(target),"tags");
-    if(after!==it.caption)changes.push({folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,after});
+    if(after!==it.caption)changes.push({folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,after});
   }
   return {changes,blockedDraft,locked};
 }
@@ -13809,13 +19084,13 @@ function captionConfirmRemoval({title,detail,items=[],tagCounts=[],confirmLabel=
 // Constellation layout is O(nodes²) over many iterations. Keep those
 // computations off the browser UI thread so typing, scrolling and navigation
 // remain responsive while the exact same TagBench graph is calculated.
-function captionGraphModelAsync(items,categories) {
+function captionGraphModelAsync(items,categories,lossGroups=null) {
   // Off-main-thread TagBench layout; cancellation ends the worker when the
   // user switches away. In older browsers, retain a safe synchronous fallback.
   if(typeof Worker==="undefined"){
     let canceled=false;
     const task=Promise.resolve().then(()=>
-      canceled?null:CaptionStudioViz.tagbenchModel(items,categories));
+      canceled?null:lossGroups?CaptionStudioViz.summarizeAtlasLoss(items,lossGroups):CaptionStudioViz.tagbenchModel(items,categories));
     task.cancel=()=>{canceled=true;};
     return task;
   }
@@ -13837,11 +19112,19 @@ function captionGraphModelAsync(items,categories) {
       else finish(event.data?.model);
     };
     worker.onerror=event=>finish(null,new Error(event.message||"Constellation worker failed"));
-    try{worker.postMessage({items,categories});}
+    try{worker.postMessage({items,categories,lossGroups});}
     catch(error){finish(null,error);}
   });
   task.cancel=()=>cancel?.();
   return task;
+}
+
+// Text controls own caret movement, even when a keyboard event is retargeted.
+function captionTextOwnsKeys(event, focused) {
+  const editable = node => !!node && (node.isContentEditable ||
+    !!node.closest?.("input,textarea,select,[contenteditable]:not([contenteditable=false])"));
+  return editable(focused) || editable(event?.target) ||
+    !!event?.composedPath?.().some(editable);
 }
 
 function renderCaptionStudio(host,items,ext){
@@ -13870,6 +19153,18 @@ function renderCaptionStudio(host,items,ext){
     });
     return select;
   };
+  const createLearningSort=()=>el("button",{type:"button",class:"btn btn-sm studio-learning-sort",
+    hidden:!S.cap.studioLearningColors,"aria-label":"Worst first",
+    "aria-pressed":String(!!S.cap.studioWorstFirst),
+    text:S.cap.studioWorstFirst?"Sort: Worst first":"Sort: Current order",
+    title:"Toggle between the current image order and the loss watch’s worst verdicts first.",
+    onclick:()=>{
+      S.cap.studioWorstFirst=!S.cap.studioWorstFirst;
+      S.cap.studioThumbScrollTop=0;
+      S.cap.studioJumpToPath=S.cap.studioPath;
+      renderCaptions();
+      document.querySelector("#captionsGrid .studio-learning-sort")?.focus();
+    }});
   // Search updates as you type. Restore focus and caret after Studio rebuilds,
   // and leave the bar visible when the filter produces zero results.
   // Shared field chrome, with native inputs and one accessible clear action.
@@ -13909,7 +19204,7 @@ function renderCaptionStudio(host,items,ext){
   // Its clustering and 220 physics passes are expensive CPU work and were
   // previously executed on every normal image/tag selection!
   // Keep only its tiny color palette, if a user visited the graph before.
-  const colorScope=String(S.imageFolder||"")+"|"+ext;
+  const colorScope=captionMapKey(ext);
   const palette=S.cap.studioTagbenchPalette?.key===colorScope&&
     S.cap.studioTagbenchPalette?.revision===(S.cap.studioRevision||0)
     ? S.cap.studioTagbenchPalette.colors : null;
@@ -13936,7 +19231,7 @@ function renderCaptionStudio(host,items,ext){
   };
   const createTagFilterBar=()=>{
     const field=el("textarea",{rows:"1",class:"w-path studio-tag-query",
-      placeholder:"Filter images by tags","aria-label":"Filter images by tags",
+      placeholder:"Filtered Images","aria-label":"Filter images by tags",
       title:"Filter as you type. Supports AND, OR, NOT and multiword tags.",spellcheck:"false"});
     const canonical=S.cap.studioQuery||"";
     const draft=S.cap.studioSearchDraft;
@@ -14038,7 +19333,7 @@ function renderCaptionStudio(host,items,ext){
       createTagFilterBar(),
       el("label",{class:"studio-learning-filter-label",
         hidden:!S.cap.studioLearningColors},
-        el("span",{text:"Image status"}),createLearningFilterSelect()),
+        el("span",{text:"Image status"}),createLearningFilterSelect()),createLearningSort(),
       el("div",{class:"field-hint",text:"No images match these filters. Your dataset is unchanged."}),
       el("div",{class:"studio-empty-actions"},
         el("button",{class:"btn btn-primary",type:"button",text:"Show all images",
@@ -14059,22 +19354,28 @@ function renderCaptionStudio(host,items,ext){
   S.cap.studioPath=current.path;
   // Tag selections never move to another image or dataset. Otherwise a
   // previous image's highlighted tag could be deleted from the new image.
-  const tagSelectionKey=String(S.imageFolder||"")+"|"+ext+"|"+current.path;
+  const tagDatasetKey=captionMapKey(ext);
+  const tagSelectionKey=tagDatasetKey+"|"+current.path;
+  if(S.cap.studioAllTagDatasetKey!==tagDatasetKey){
+    S.cap.studioPickedTags?.clear();
+    S.cap.studioTagFocus=null;
+    S.cap.studioAllTagDatasetKey=tagDatasetKey;
+  }
   if(S.cap.studioTagSelectionKey!==tagSelectionKey){
     S.cap.studioImageTagPicked?.clear();
-    S.cap.studioPickedTags?.clear();
     S.cap.studioImageTagAnchor=null;
-    S.cap.studioTagFocus=null;
+    if(S.cap.studioTagFocus==="image")S.cap.studioTagFocus=null;
     S.cap.studioTagSelectionKey=tagSelectionKey;
   }
   // TagBench: the active image is selected by default; dataset switches reset
   // the previous dataset's bulk selection, but clearing a selection stays clear.
-  if(S.cap.studioSelectionFolder!==String(S.imageFolder||"")){
+  if(S.cap.studioSelectionFolder!==String(capFolder()||"")){
     selection.clear();selection.add(current.path);
-    S.cap.studioSelectionFolder=String(S.imageFolder||"");
+    S.cap.studioSelectionFolder=String(capFolder()||"");
   }
   let captionMode=studioCaptionMode(current);
   const locked=!!S.cap.studioReviewed?.has(current.path);
+
   const editorCompose=tags=>studioCompose(ta.value,tags,captionMode);
   const left=el("aside",{class:"caption-studio-panel studio-browser"});
   const center=el("div",{class:"caption-studio-panel studio-editor"});
@@ -14098,9 +19399,9 @@ function renderCaptionStudio(host,items,ext){
     stepImage(delta);
     focusImageRail();
   });
-  const thumbViewKey=JSON.stringify([String(S.imageFolder||""),ext,
+  const thumbViewKey=JSON.stringify([String(capFolder()||""),ext,
     $("capSearch").value,$("capFilter").value,$("capSort").value,S.cap.studioQuery||"",
-    S.cap.studioLearningFilter||"all"]);
+    S.cap.studioLearningFilter||"all",!!(S.cap.studioLearningColors&&S.cap.studioWorstFirst),S.cap.lossReview?.id||""]);
   thumbs.dataset.viewKey=thumbViewKey;
   const missingTotal=S.cap.items.reduce((sum,it)=>sum+(it.caption===null?1:0),0);
   const missingBtn=btn($("capFilter").value==="missing"?"Missing Tags ✓":
@@ -14167,8 +19468,8 @@ function renderCaptionStudio(host,items,ext){
     for(const it of chosen){
       try{
         const folder=capItemFolder(it);
-        const result=await api("/api/captions/remove",{folder,name:it.name,ext});
-        studioRecord("Remove image",{kind:"remove",folder,name:it.name,ext,moved:result.moved});
+        const result=await api("/api/captions/remove",{folder,name:capItemName(it),ext});
+        studioRecord("Remove image",{kind:"remove",folder,name:capItemName(it),ext,moved:result.moved});
         selection.delete(it.path);
         completed++;
       }catch(e){failures.push(it.name+": "+e.message);}
@@ -14218,7 +19519,7 @@ function renderCaptionStudio(host,items,ext){
     if(targets.some(it=>drafts?.has(it.path)&&drafts.get(it.path)!==(it.caption??"")))
       return say("Save caption drafts before pasting tags.");
     const changes=targets.map(it=>({
-      folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,
+      folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
       after:studioCompose(it.caption||"",pasted,"tags")
     })).filter(row=>row.after!==row.before);
     if(!changes.length)return say("The selected images already contain those tags.");
@@ -14249,7 +19550,7 @@ function renderCaptionStudio(host,items,ext){
     for(const it of chosen){
       if(reviewed.has(it.path)===mark)continue;
       try{
-        await api("/api/captions/review",{folder:capItemFolder(it),name:it.name,reviewed:mark});
+        await api("/api/captions/review",{folder:capItemFolder(it),name:capItemName(it),reviewed:mark});
         if(mark)reviewed.add(it.path);else reviewed.delete(it.path);
       }catch(e){failures.push(it.name+": "+e.message);}
     }
@@ -14269,7 +19570,7 @@ function renderCaptionStudio(host,items,ext){
     if(!it?.path)return say("Select an image first.");
     try{
       await api("/api/captions/reveal_file",{
-        path:it.path,folder:capItemFolder(it),name:it.name
+        path:it.path,folder:capItemFolder(it),name:capItemName(it)
       });
     }catch(error){say("Open File Location: "+error.message);}
   };
@@ -14415,7 +19716,7 @@ function renderCaptionStudio(host,items,ext){
   thumbs.classList.add("is-windowed");
   const thumbPreloader=S.cap.studioThumbPreloader||
     (S.cap.studioThumbPreloader=new CaptionThumbRail.ThumbPreloader(16));
-  thumbPreloader.reset(String(S.imageFolder||""));
+  thumbPreloader.reset(String(capFolder()||""));
   // Existing Workbench setting (default 360 CSS px) determines display
   // height and which encoded thumbnail resolution to request for each image.
   const configuredPreviewHeight=()=>{
@@ -14619,7 +19920,7 @@ function renderCaptionStudio(host,items,ext){
   }
   let autoTask=autoTasks.get(autoKey);
   if(!autoTask){
-    const target={folder:capItemFolder(current),name:current.name,path:current.path,ext};
+    const target={folder:capItemFolder(current),name:capItemName(current),path:current.path,ext};
     autoTask={...target,pending:false,busy:false,timer:null,notify:null,
       urgent:false,retryMs:0,lastSaved:current.caption??"",lastError:null};
     autoTask.flush=async()=>{
@@ -14809,7 +20110,7 @@ function renderCaptionStudio(host,items,ext){
   };
   const refreshTokenCount=()=>{
     const caption=ta.value;
-    const family=S.family;
+    const family=capFamily();
     const revision=++tokenRevision;
     clearTimeout(tokenTimer);
     if(!caption.trim()){showTokenCount(0);return;}
@@ -14835,7 +20136,7 @@ function renderCaptionStudio(host,items,ext){
       }
       try{
         const count=await request;
-        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&S.family===family)
+        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&capFamily()===family)
           showTokenCount(count);
       }catch(error){
         if(word.isConnected&&revision===tokenRevision&&ta.value===caption){
@@ -15151,7 +20452,7 @@ function renderCaptionStudio(host,items,ext){
   // When an image is re-rendered after saving, the tool strip keeps the same
   // current tool and its canvas; it is not a second editor instance.
   refreshInlineButtons();
-  const orderKey="fizgig_caption_order:"+String(S.imageFolder||"");
+  const orderKey="fizgig_caption_order:"+String(capFolder()||"");
   let orderSettings=S.cap.studioOrderSettings;
   if(!orderSettings||orderSettings.key!==orderKey){
     let saved={};try{saved=JSON.parse(localStorage.getItem(orderKey)||"{}");}catch(e){}
@@ -15189,7 +20490,7 @@ function renderCaptionStudio(host,items,ext){
     el("div",{class:"studio-preview"},captionStageMediaFor(current)),
     ta,word,
     pictureActions,note);
-  const newTag=el("input",{placeholder:"Add tag · Enter to save",type:"text",
+  const newTag=el("input",{placeholder:"Add Tag",type:"text",
     class:"w-path",autocomplete:"off","aria-label":"Add image tag"});
   newTag.disabled=captionMode==="prose"||locked;
   // TagBench 1.2: freeform description follows tags on the first line.
@@ -15222,23 +20523,20 @@ function renderCaptionStudio(host,items,ext){
   // Direct per-tag overrides are available in both tag right-click menus.
   let tagIndex=S.cap.studioTagCache;
   if(!tagIndex||tagIndex.items!==S.cap.items||tagIndex.rev!==rev){
-    const counts=new Map();
-    for(const it of S.cap.items)for(const t of new Set(studioTokens(it.caption,studioCaptionMode(it)).map(t=>t.toLowerCase())))counts.set(t,(counts.get(t)||0)+1);
-    tagIndex={items:S.cap.items,rev,sorted:[...counts].sort((a,b)=>b[1]-a[1])};
+    tagIndex={items:S.cap.items,rev,sorted:studioTagFrequencies(S.cap.items)};
     S.cap.studioTagCache=tagIndex;
   }
-  // Normalize tag names once per dataset revision. Both autocomplete and
-  // All Tags search reuse these entries instead of lowercasing the entire
-  // vocabulary at every keystroke.
+  // Add Tag suggestions and dataset-frequency caption ordering keep the
+  // full index. Only the All Tags display follows the image filters.
   if(!tagIndex.searchRows)tagIndex.searchRows=
     tagIndex.sorted.map(([tag,count])=>[tag,count,tag.toLocaleLowerCase()]);
   const getTokenCounts=async()=>{
     const cache=S.cap.studioTokenCounts;
-    if(cache?.family===S.family&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
+    if(cache?.family===capFamily()&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
     const top=tagIndex.sorted.slice(0,500).map(x=>x[0]);
-    const result=await api("/api/captions/tag_tokens",{family:S.family,tags:top});
+    const result=await api("/api/captions/tag_tokens",{family:capFamily(),tags:top});
     const counts=new Map(Object.entries(result.counts||{}).map(([tag,count])=>[tag.toLowerCase(),Number(count)]));
-    S.cap.studioTokenCounts={family:S.family,items:S.cap.items,rev,counts};
+    S.cap.studioTokenCounts={family:capFamily(),items:S.cap.items,rev,counts};
     return counts;
   };
   // Explicit, clickable suggestions: native datalist does not reliably
@@ -15368,11 +20666,11 @@ function renderCaptionStudio(host,items,ext){
   sortSelect.addEventListener("change",updateTagSort);
   sortDirection.addEventListener("change",updateTagSort);
   const sorting=currentSort();
-  const tokenMap=S.cap.studioTokenCounts?.family===S.family&&
+  const tokenMap=S.cap.studioTokenCounts?.family===capFamily()&&
     S.cap.studioTokenCounts.items===S.cap.items&&S.cap.studioTokenCounts.rev===rev?
     S.cap.studioTokenCounts.counts:new Map();
   const tokenNumber=tag=>tokenMap.get(tag.toLowerCase())??Number.POSITIVE_INFINITY;
-  const sorted=[...tagIndex.sorted].sort((a,b)=>sorting==="alpha"?a[0].localeCompare(b[0]):
+  const sorted=[...studioAllTagsForImages(items,tagIndex.sorted)].sort((a,b)=>sorting==="alpha"?a[0].localeCompare(b[0]):
     sorting==="alpha-desc"?b[0].localeCompare(a[0]):
     sorting==="frequency-asc"?a[1]-b[1]||a[0].localeCompare(b[0]):
     sorting==="token-asc"?tokenNumber(a[0])-tokenNumber(b[0])||a[0].localeCompare(b[0]):
@@ -15385,19 +20683,29 @@ function renderCaptionStudio(host,items,ext){
   // context menus and the existing category manager.
   const index=el("ul",{class:"studio-tag-index studio-tag-list is-windowed",role:"list","aria-label":"All Tags"});
   const indexSearch=el("input",{type:"search",class:"studio-tag-search w-path",
-    placeholder:"Search Tags","aria-label":"Search Tags"});
+    placeholder:"Search All Tags","aria-label":"Search All Tags"});
   indexSearch.value=S.cap.studioIndexSearch||"";
   tintTagField(indexSearch);
   indexSearch.addEventListener("input",()=>tintTagField(indexSearch));
   const tagCount=el("div",{class:"studio-tag-count field-hint"});
   const selectionState=S.cap.studioPickedTags||(S.cap.studioPickedTags=new Set());
   const syncAllTagSelection=()=>{
-    for(const button of index.querySelectorAll(".studio-index-tag.is-picked")){
-      button.classList.remove("is-picked");
-      button.setAttribute("aria-pressed","false");
+    for(const button of index.querySelectorAll(".studio-index-tag")){
+      const picked=selectionState.has(button.dataset.tag);
+      button.classList.toggle("is-picked",picked);
+      button.setAttribute("aria-pressed",String(picked));
     }
   };
-  let pendingTagClick=null;
+  let pendingTagClick=null,pendingTagFilter=null;
+  const commitTagFilter=()=>{
+    if(pendingTagClick)clearTimeout(pendingTagClick);
+    pendingTagClick=null;
+    if(pendingTagFilter===null)return false;
+    const exact=JSON.stringify(pendingTagFilter);pendingTagFilter=null;
+    S.cap.studioQuery=S.cap.studioQuery===exact?"":exact;
+    S.cap.page=0;S.cap.studioThumbScrollTop=0;
+    return true;
+  };
   let tagEditing=null;
   const beginTagRename=(row,tag)=>{
     if(tagEditing)return;
@@ -15468,8 +20776,8 @@ function renderCaptionStudio(host,items,ext){
     addAction("Exclude from Filter",()=>filterByTag(tag,"not"));
     addAction("Add to Filter (OR)",()=>filterByTag(tag,"or"));
     separator();
-    addAction('Remove "'+tag+'"',()=>void apply("remove",tag,selection.size?"selection":"image"));
-    addAction(selectionState.size>1?"Remove Selected Tags":"Remove Tag",()=>void deletePickedTags(tag));
+    addAction(selectionState.size>1?"Remove Selected Tags from All Images":'Remove "'+tag+'" from All Images',
+      ()=>void removeAllTagSelection(tag));
     separator();
     studioTagColorMenu(menu,tag,categoryState,renderCaptions);
     studioMountContextMenu(menu,e);
@@ -15489,7 +20797,7 @@ function renderCaptionStudio(host,items,ext){
     row.style.height=tagRowHeight+"px";
     const selected=selectionState.has(tag);
     const tagBtn=el("button",{class:"studio-index-tag"+(selected?" is-picked":""),
-      type:"button",text:tag+" ("+n+")",title:"Click to filter images · Ctrl-click to select · Double-click to edit spelling · Right-click for tag actions",
+      type:"button",text:tag+" ("+n+")",title:"Click to filter and select · Ctrl-click to select more · Delete removes selected tags from all images · Double-click to edit spelling",
       "data-tag":tag,
       "aria-pressed":selected?"true":"false"});
     tagBtn.style.setProperty("--studio-tag-color",CaptionStudioViz.colorForTag(tag,categoryState));
@@ -15502,21 +20810,21 @@ function renderCaptionStudio(host,items,ext){
         tagBtn.setAttribute("aria-pressed",String(selectionState.has(tag)));
         return;
       }
-      // Plain clicks filter; only Ctrl/Cmd-click is a tag selection.
+      // Plain clicks still filter, but also select the tag for Delete.
       selectionState.clear();
+      selectionState.add(tag);
       syncAllTagSelection();
-      S.cap.studioTagFocus=null;
+      S.cap.studioTagFocus="all";
       if(pendingTagClick)clearTimeout(pendingTagClick);
+      pendingTagFilter=tag;
       pendingTagClick=setTimeout(()=>{
-        pendingTagClick=null;
-        const exact=JSON.stringify(tag);
-        S.cap.studioQuery=S.cap.studioQuery===exact?"":exact;
-        S.cap.page=0;renderCaptions();
+        if(commitTagFilter())renderCaptions();
       },260);
     });
     tagBtn.addEventListener("dblclick",e=>{
       e.preventDefault();
       if(pendingTagClick){clearTimeout(pendingTagClick);pendingTagClick=null;}
+      pendingTagFilter=null;
       beginTagRename(row,tag);
     });
     tagBtn.addEventListener("contextmenu",e=>openTagActions(e,tag,row));
@@ -15678,7 +20986,7 @@ function renderCaptionStudio(host,items,ext){
       for(const it of affected){
         if(S.cap.studioReviewed?.has(it.path)||studioCaptionMode(it)==="prose")continue;
         const after=await sortTagList(it.caption||"","tags");
-        if(after!==(it.caption||""))changes.push({folder:capItemFolder(it),name:it.name,
+        if(after!==(it.caption||""))changes.push({folder:capItemFolder(it),name:capItemName(it),
           path:it.path,before:it.caption,after});
       }
       if(!changes.length){say("No tag ordering changes were needed.");return false;}
@@ -16026,7 +21334,7 @@ function renderCaptionStudio(host,items,ext){
       if(problem)return {rows:[],skipped:0,error:
         "Save or discard the unsaved caption draft for "+problem.name+" first."};
       const changed=editable.filter(it=>(it.caption||"").includes(needle)).map(it=>({
-        folder:capItemFolder(it),name:it.name,path:it.path,
+        folder:capItemFolder(it),name:capItemName(it),path:it.path,
         before:it.caption,after:(it.caption||"").split(needle).join(replaceInput.value)
       })).filter(row=>row.before!==row.after);
       const lockedCount=items.filter(it=>S.cap.studioReviewed?.has(it.path)&&
@@ -16371,6 +21679,22 @@ function renderCaptionStudio(host,items,ext){
     "aria-label":"Caption Workbench visual explorer"});
   let mountedExploreView=null;
   let exploreGeneration=0;
+  const waterfallQuery=(state,peer=state.peer)=>{
+    const tags=[...new Set([...(state.branchTrail||[]),state.tag,...(peer?[peer]:[])])];
+    return tags.slice(1).reduce((query,t)=>CaptionStudioTags.addFilter(query,t),JSON.stringify(tags[0]));
+  };
+  const mapReturn=()=>{
+    const state=S.cap.studioConstellationReturn;
+    if(state){
+      S.cap.studioQuery=waterfallQuery(state,null);
+      S.cap.studioExploreNeedRedraw=true;
+    }
+    openView("constellation");
+  };
+  const returnToCollection=btn("← Back to map",mapReturn);
+  returnToCollection.classList.add("studio-tb-collection-return");
+  returnToCollection.hidden=true;
+  actionBar.prepend(returnToCollection);
   const clearExploreStage=()=>{
     ++exploreGeneration; // prevents stale worker results from mounting
     S.cap.studioGraphPending?.cancel?.();
@@ -16379,11 +21703,23 @@ function renderCaptionStudio(host,items,ext){
       S.cap.studioLearningVisibility?.forget(tile);
     for(const child of fullStage.children)child.dispose?.();
     fullStage.replaceChildren();
+    actionBar.querySelector(".studio-waterfall-filter")?.remove();
     // Keep no invisible Waterfall or Constellation graph alive.
     S.cap.studioTagbenchGraph=null;
     mountedExploreView=null;
   };
+  const rememberConstellation=()=>{
+    if(mountedExploreView!=="constellation")return;
+    const network=fullStage.querySelector(".studio-tb-constellation");
+    const snapshot=network?.snapshotMap?.();
+    if(snapshot&&network.dataset.mapKey===captionMapKey()&&
+       snapshot.picked===(S.cap.studioExplorePickedTag||null)){
+      S.cap.studioConstellationRefresh={...snapshot,key:network.dataset.mapKey,
+        revision:network.mapRevision,items:network.mapItems};
+    }
+  };
   S.cap.studioStageDispose=()=>{
+    rememberConstellation();
     clearExploreStage();
     clearTimeout(prefetchTimer);
     S.cap.studioThumbObserver?.disconnect();
@@ -16406,6 +21742,15 @@ function renderCaptionStudio(host,items,ext){
     // Reopening the already-mounted view must be a no-op. A dataset refresh
     // rebuilds the stage through renderCaptions, not through this button.
     if(mountedExploreView===view)return;
+    // Preserve the map before either direct navigation or a full rebuild.
+    rememberConstellation();
+    // A fast click on Waterfall must not discard the delayed single-click
+    // filter, nor mount a gallery from the previous unfiltered item array.
+    if(view==="waterfall"&&commitTagFilter()){
+      S.cap.studioExploreMode=view;
+      S.cap.studioExploreNeedRedraw=true;
+      renderCaptions();return;
+    }
     clearExploreStage();
     S.cap.studioExploreMode=view;
     indexMode.value="list";
@@ -16458,12 +21803,82 @@ function renderCaptionStudio(host,items,ext){
         };
         const flow=CaptionStudioViz.tagbenchWaterfall(items,chooseImage,openImageMenu,
           S.cap.studioPath,S.cap.studioSelection,TOKEN,captionLearningDecorate,openTagsImage,S.cap.studioWaterfallScale);
+        const state=S.cap.studioConstellationReturn;
+        const mapState=state?.key===captionMapKey(ext)&&
+          state.mapOnly&&S.cap.studioQuery===waterfallQuery(state)?state:null;
+        if(S.cap.studioQuery){
+          const header=el("header",{class:"studio-waterfall-filter",
+            "aria-label":"Waterfall tag collection"});
+          const back=btn("← Back to Tags",()=>{
+            // Preserve the entire current tag query when returning to Tags.
+            S.cap.studioConstellationReturn=null;
+            S.cap.studioExploreNeedRedraw=true;
+            openView("list");
+          });
+          back.classList.add("studio-tb-pair-action");
+          header.append(back);
+          const heading=el("h3",{class:"studio-waterfall-tag-heading"});
+          for(const part of CaptionStudioTags.searchParts(S.cap.studioQuery,vocabulary)){
+            const span=el("span",{text:part.tag||part.text});
+            if(part.tag)span.style.color=CaptionStudioViz.colorForTag(part.tag,categoryState);
+            heading.append(span);
+          }
+          if(mapState){
+            heading.replaceChildren();
+            for(const [i,tag] of [...new Set([...(mapState.branchTrail||[]),mapState.tag,...(mapState.peer?[mapState.peer]:[])])].entries()){
+              if(i)heading.append(document.createTextNode(" + "));
+              const span=el("span",{text:tag});
+              span.style.color=CaptionStudioViz.colorForTag(tag,categoryState);heading.append(span);
+            }
+          }
+          heading.title=heading.textContent;
+          const count=items.reduce((n,it)=>n+(it.size?1:0),0);
+          header.append(heading,el("span",{class:"studio-waterfall-filter-count",
+            text:count+" "+(count===1?"image":"images")}));
+          // A single positive tag is an unambiguous map target. Complex
+          // Boolean searches without a map origin open the overview.
+          const parts=CaptionStudioTags.searchParts(S.cap.studioQuery,vocabulary)
+            .filter(part=>part.text.trim());
+          const focusTag=mapState?.tag||(parts.length===1&&parts[0].tag?
+            String(parts[0].tag).toLocaleLowerCase():null);
+          const constellation=btn("Open in Constellation",()=>{
+            S.cap.studioExplorePickedTag=focusTag;
+            // An explicit new tag/overview target supersedes the saved camera.
+            if(!mapState)S.cap.studioConstellationRefresh=null;
+            S.cap.studioConstellationReturn=focusTag?{
+              ...(mapState||{}),key:captionMapKey(ext),
+              revision:mapState?.revision??(S.cap.studioRevision||0),
+              tag:focusTag,picked:focusTag,peer:null,focusOnOpen:!mapState,
+              branchTrail:mapState?.branchTrail||[focusTag],
+              query:mapState?.query||"",closingWheel:null
+            }:null;
+            S.cap.studioExploreNeedRedraw=true;
+            openView("constellation");
+          });
+          constellation.classList.add("studio-tb-pair-action");
+          constellation.title=focusTag?"Select and zoom to "+focusTag:"Open the tag map overview";
+          header.append(constellation);
+          if(!mapState){
+            const clear=btn("×",()=>{
+              S.cap.studioQuery="";S.cap.studioSearchDraft=null;S.cap.studioConstellationReturn=null;
+              S.cap.page=0;S.cap.studioThumbScrollTop=0;renderCaptions();
+            });
+            clear.classList.add("studio-tb-pair-action");
+            clear.setAttribute("aria-label","Clear image tag filter");header.append(clear);
+          }
+          actionBar.insertBefore(header,waterfallScaleControl);
+        }
         fullStage.append(flow);
         flow.setScale(S.cap.studioWaterfallScale);
+        if(mapState?.transition){
+          const frames=mapState.transition;delete mapState.transition;
+          if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+            fullStage.animate?.(frames,{duration:240,easing:"cubic-bezier(.2,.75,.25,1)"});
+        }
       }else{
         const revision=S.cap.studioRevision||0;
         const cache=S.cap.studioTagbenchGraph;
-        const datasetKey=String(S.imageFolder||"")+"|"+ext;
+        const datasetKey=captionMapKey(ext);
         const datasetItems=S.cap.items;
         const generation=exploreGeneration;
         const showGraph=model=>{
@@ -16475,16 +21890,55 @@ function renderCaptionStudio(host,items,ext){
           categoryState.generatedColors=model.colors;
           // The Image Tags palette is derived from this same model on return.
           S.cap.studioExploreNeedRedraw=true;
-          const network=CaptionStudioViz.tagbenchConstellation(model,tag=>{
+          let indexedTag=null,matchingRows=[];
+          const rowsForTag=tag=>{
+            if(indexedTag===tag)return matchingRows;
+            indexedTag=tag;
+            matchingRows=[];
+            for(let index=0;index<datasetItems.length;index++){
+              const it=datasetItems[index];
+              if(studioCaptionMode(it)!=="tags")continue;
+              const tags=new Set(studioTokens(it.caption,"tags").map(t=>t.trim().toLocaleLowerCase()));
+              if(tags.has(tag))matchingRows.push({it,tags,coverIndex:it.size?index:undefined});
+            }
+            return matchingRows;
+          };
+          const explicitResume=S.cap.studioConstellationReturn?.key===datasetKey?
+            S.cap.studioConstellationReturn:null;
+          const saved=S.cap.studioConstellationRefresh;
+          const refreshResume=saved?.key===datasetKey&&
+            saved.picked===(S.cap.studioExplorePickedTag||null)?saved:null;
+          const resume=explicitResume&&refreshResume&&!explicitResume.focusOnOpen&&
+            explicitResume.picked===refreshResume.picked?
+            {...explicitResume,...refreshResume}:explicitResume||refreshResume;
+          const scopedRows=(tag,trail=[])=>rowsForTag(tag).filter(({tags})=>trail.every(t=>tags.has(t)));
+          const collectionItems=(tag,peer,trail=[])=>scopedRows(tag,trail)
+            .filter(({it,tags})=>it.size&&(!peer||tags.has(peer))).map(({it})=>it);
+          // One bounded pool map for the current focus; never rescan captions
+          // for each animation tick, and never fall back to unrelated images.
+          let previewScope=null,previewPools=null;
+          const coverPool=(tag,scope=[])=>{
+            if(!scope.length)return model.coverSamples?.get(tag)||
+              (model.covers?.has(tag)?[model.covers.get(tag)]:[]);
+            if(previewScope!==scope){
+              previewScope=scope;
+              previewPools=CaptionStudioViz.scopedCoverSamples(rowsForTag(scope[scope.length-1]),scope);
+            }
+            return previewPools.get(tag)||[];
+          };
+          const network=CaptionStudioViz.tagbenchConstellation(model,(tag,selectedTags=[])=>{
 
           S.cap.studioExplorePickedTag=tag;
-          const exact=tag?JSON.stringify(tag):"";
+          const exact=tag?(selectedTags.length>1?waterfallQuery({tag,branchTrail:selectedTags}):JSON.stringify(tag)):"";
           S.cap.studioQuery=exact;
           S.cap.page=0;
           S.cap.studioExploreNeedRedraw=true;
           if(tag){
-            const matches=it=>studioTokens(it.caption,studioCaptionMode(it))
-              .some(value=>value.toLocaleLowerCase()===tag.toLocaleLowerCase());
+            const matches=it=>{
+              if(studioCaptionMode(it)!=="tags")return false;
+              const present=new Set(studioTokens(it.caption,"tags").map(value=>value.toLocaleLowerCase()));
+              return (selectedTags.length?selectedTags:[tag]).every(value=>present.has(value.toLocaleLowerCase()));
+            };
             const first=items.find(matches)||S.cap.items.find(matches);
             if(first){
               // If a prior name/missing-only filter hides the matching image,
@@ -16498,21 +21952,79 @@ function renderCaptionStudio(host,items,ext){
               S.cap.studioJumpToPath=first.path;
             }
           }
-          },S.cap.studioExplorePickedTag||null,{
+          },resume?resume.picked:S.cap.studioExplorePickedTag||null,{
             preferences:S.cap.studioConstellationPrefs,
-            relationsForTag:tag=>{
-              // Rare tags are searched on demand. Keep the worker's main
-              // graph bounded at 120 nodes rather than storing all pairs.
-              const related=new Map(),visible=new Set(model.nodes.map(n=>n.tag));
-              for(const it of datasetItems){
-                if(studioCaptionMode(it)!=="tags")continue;
-                const tags=new Set(studioTokens(it.caption,"tags").map(t=>t.toLocaleLowerCase()));
-                if(!tags.has(tag))continue;
-                for(const t of tags)if(t!==tag&&visible.has(t))related.set(t,(related.get(t)||0)+1);
-              }
+            resume,
+            thumbToken:TOKEN,
+            coverCountForTag:(tag,scope)=>coverPool(tag,scope).length,
+            coverForTag:(tag,frame=0,size=128,scope)=>{
+              const samples=coverPool(tag,scope);
+              const index=samples.length?samples[frame%samples.length]:undefined;
+              if(index===undefined)return null;
+              const it=datasetItems[index];
+              if(!it?.size)return null;
+              // The endpoint bounds the longest side; circular crop needs
+              // adequate resolution along the shorter side, too.
+              const [w,h]=it.size;
+              const cropScale=w>0&&h>0?Math.max(w,h)/Math.min(w,h):1;
+              const tier=CaptionStudioViz.coverResolution(size*cropScale);
+              return "/api/thumb?path="+encodeURIComponent(it.path)+"&size="+tier+"&t="+
+                encodeURIComponent(TOKEN)+"&v="+(S.cap.studioThumbRevisions?.get(it.path)||0);
+            },
+            collectionItems,
+            removeTags:tags=>deletePickedTags(null,tags),
+            branching:true,
+            directWaterfall:true,
+            waterfallScale:()=>S.cap.studioWaterfallScale,
+            onCollectionChange:visible=>{
+              waterfallScaleControl.hidden=!visible;
+              actionBar.classList.toggle("has-waterfall-scale",visible);
+            },
+            openWaterfall:(tag,peer,state)=>{
+              S.cap.studioConstellationReturn={...state,tag,peer,key:datasetKey,revision,mapOnly:true};
+              $("capSearch").value="";
+              $("capFilter").value="all";
+              S.cap.studioLearningFilter="all";
+              S.cap.studioQuery=waterfallQuery(S.cap.studioConstellationReturn);
+              S.cap.studioExploreMode="waterfall";
+              S.cap.studioExploreNeedRedraw=true;
+              S.cap.studioThumbScrollTop=0;S.cap.page=0;
+              renderCaptions();
+            },
+            editCollectionImage:(it,state)=>{
+              if(!pickImage(it,null,datasetItems))return;
+              S.cap.studioConstellationReturn={...state,key:datasetKey,revision};
+              // Keep the edited image in the editor even if its tag is removed.
+              $("capSearch").value="";
+              $("capFilter").value="all";
+              S.cap.studioLearningFilter="all";
+              S.cap.studioQuery="";
+              S.cap.studioJumpToPath=it.path;
+              S.cap.studioExploreNeedRedraw=true;
+              openView("list");
+            },
+            relationsForTag:(tag,trail=[])=>{
+              const related=new Map();
+              for(const {tags} of scopedRows(tag,trail))
+                for(const peer of tags)if(peer!==tag)related.set(peer,(related.get(peer)||0)+1);
               return related;
             },
+            previewPair:(tag,peer,trail=[])=>scopedRows(tag,trail).filter(row=>row.tags.has(peer))
+              .slice(0,4).map(({it})=>({src:thumbUrl(it),name:it.name})),
+            openPair:(tag,peer)=>{
+              // The graph measures the whole dataset. Use the same scope
+              // in Waterfall and carry the pair into the normal tag query.
+              $("capSearch").value="";
+              $("capFilter").value="all";
+              S.cap.studioLearningFilter="all";
+              S.cap.studioQuery=CaptionStudioTags.addFilter(JSON.stringify(tag),peer);
+              S.cap.studioExploreMode="waterfall";
+              S.cap.studioExploreNeedRedraw=true;
+              S.cap.studioThumbScrollTop=0;S.cap.page=0;
+              renderCaptions();
+            },
             onNavigate:(mode,tag)=>{
+              S.cap.studioConstellationReturn=null;
               S.cap.studioQuery=JSON.stringify(tag);
               S.cap.studioExploreMode=mode;
               S.cap.studioExploreNeedRedraw=true;
@@ -16520,7 +22032,65 @@ function renderCaptionStudio(host,items,ext){
               renderCaptions();
             }
           });
+          // Refresh loss independently of topology: no graph layout or
+          // preview restart. Prepare only measured rows in small UI chunks,
+          // then aggregate in the existing graph worker.
+          let lossSnapshot=null,lossResult=null,lossSerial=0,lossWork=null,lossDisposed=false;
+          const oldDispose=network.dispose;
+          network.dispose=()=>{
+            lossDisposed=true;lossSerial++;lossWork?.cancel?.();oldDispose?.();
+          };
+          network.refreshLearning=async()=>{
+            if(lossDisposed||!network.setLearning)return;
+            const enabled=!!S.cap.studioLearningColors;
+            const snapshot=S.cap.learningMap;
+            if(!enabled){
+              if(lossSnapshot===null&&!lossWork)return;
+              lossSerial++;lossWork?.cancel?.();lossWork=null;lossSnapshot=null;lossResult=null;
+              network.setLearning(null,false);return;
+            }
+            if(snapshot&&snapshot===lossSnapshot)return;
+            const serial=++lossSerial;lossWork?.cancel?.();lossWork=null;
+            lossSnapshot=snapshot;lossResult=null;
+            if(!snapshot?.size){network.setLearning(null,true);return;}
+            network.setLearning(null,true,true);
+            const stale=()=>lossDisposed||serial!==lossSerial||generation!==exploreGeneration||
+              S.cap.items!==datasetItems||(S.cap.studioRevision||0)!==revision;
+            try{
+              const measured=[];
+              for(let i=0;i<datasetItems.length;i++){
+                if(i&&i%400===0){await new Promise(resolve=>setTimeout(resolve,0));if(stale())return;}
+                const it=datasetItems[i],record=CaptionStudioLearning.forPath(snapshot,it.path);
+                if(!record||studioCaptionMode(it)!=="tags")continue;
+                measured.push({tags:studioTokens(it.caption,"tags"),recent:record.recent,verdict:record.verdict});
+              }
+              if(stale())return;
+              const groups=model.atlas.clusters.map(c=>({id:c.id,memberTags:c.memberTags}));
+              const task=captionGraphModelAsync(measured,null,groups);lossWork=task;
+              lossResult=await task;
+              if(stale())return;
+              lossWork=null;network.setLearning(lossResult,true);
+            }catch(error){
+              if(!stale()){lossWork=null;lossSnapshot=null;network.setLearning(null,true);}
+            }
+          };
+          network.dataset.mapKey=datasetKey;
+          network.mapRevision=revision;
+          network.mapItems=datasetItems;
           fullStage.replaceChildren(network);
+          S.cap.studioConstellationRefresh=null;
+          if(resume&&network.resumeMap){
+            if(explicitResume){
+              S.cap.studioConstellationReturn=null;
+              returnToCollection.hidden=true;
+            }
+            const sameGeometry=resume.revision===revision&&
+              (!resume.items||resume.items===datasetItems);
+            network.resumeMap({...resume,positions:sameGeometry?resume.positions:[],
+              coverFrames:sameGeometry?resume.coverFrames:[],
+              overviewZoom:sameGeometry?resume.overviewZoom:undefined});
+          }
+          network.refreshLearning();
         };
         if(cache?.key===datasetKey&&cache.items===datasetItems&&cache.revision===revision){
           showGraph(cache.model);
@@ -16532,8 +22102,8 @@ function renderCaptionStudio(host,items,ext){
           if(pending?.key===datasetKey&&pending.items===datasetItems&&pending.revision===revision)
             work=pending.promise;
           else{
-            const allTags=datasetItems.filter(it=>studioCaptionMode(it)==="tags")
-              .map(it=>({tags:studioTokens(it.caption,"tags")}));
+            const allTags=datasetItems.flatMap((it,index)=>studioCaptionMode(it)==="tags"?
+              [{tags:studioTokens(it.caption,"tags"),coverIndex:it.size?index:undefined}]:[]);
             work=captionGraphModelAsync(allTags,categoryState);
             S.cap.studioGraphPending={key:datasetKey,items:datasetItems,revision,promise:work,
               cancel:()=>work.cancel?.()};
@@ -16554,10 +22124,18 @@ function renderCaptionStudio(host,items,ext){
         }
       }
     }
-    waterfallScaleControl.hidden=view!=="waterfall";
-    actionBar.classList.toggle("has-waterfall-scale",view==="waterfall");
-    learningToggle.hidden=view==="constellation";
+    returnToCollection.hidden=view!=="list"||!S.cap.studioConstellationReturn;
+    const showWaterfallScale=view==="waterfall"||
+      (view==="constellation"&&!!fullStage.querySelector(".studio-tb-collection"));
+    waterfallScaleControl.hidden=!showWaterfallScale;
+    actionBar.classList.toggle("has-waterfall-scale",showWaterfallScale);
+    learningToggle.hidden=false;
+    learningToggle.title=view==="constellation"?"Overlay average relative loss by tag and community. Does not change training.":
+      "Visualize per-image training loss and Loss Watch verdicts. Does not change training.";
+    learningLabel.textContent=view==="constellation"?"Training loss":"Per-image Loss";
     learningFilter.hidden=view==="constellation"||!learningCheck.checked;
+    learningSort.hidden=learningFilter.hidden;
+    learningSort.hidden=learningFilter.hidden;
     for(const button of viewButtons.querySelectorAll("button")){
       const selected=button.dataset.view===view;
       button.classList.toggle("is-on",selected);
@@ -16591,18 +22169,21 @@ function renderCaptionStudio(host,items,ext){
     }catch(e){/* the toggle still works in private mode */}
     captionLearningUpdateMounted();
     if(learningCheck.checked)captionLearningRefresh();
-    if(!learningCheck.checked&&wasFiltered){
+    learningSort.hidden=learningFilter.hidden;
+    if(S.cap.studioWorstFirst||(!learningCheck.checked&&wasFiltered)){
       S.cap.page=0;
       renderCaptions();
     }
   });
+  const learningLabel=el("span",{text:"Per-image Loss"});
   const learningToggle=el("label",{class:"studio-learning-toggle",
     title:"Visualize per-image training loss and Loss Watch verdicts, including per-image adaptive LR. This only changes the display, not training or adaptive LR."},
-    learningCheck,el("span",{text:"Per-image Loss"}));
+    learningCheck,learningLabel);
   const learningFilter=el("label",{class:"studio-learning-filter-label",
     hidden:!learningCheck.checked,title:"Filter images by loss status"},
     createLearningFilterSelect());
-  actionBar.append(learningToggle,learningFilter,viewButtons);
+  const learningSort=createLearningSort();
+  actionBar.append(learningToggle,learningFilter,learningSort,viewButtons);
   // TagBench shortcut parity. Only active inside Caption Workbench, and never
   // steals native typing shortcuts or Image Prep's own canvas bindings.
   const selectedForEdit=()=>imageTargets().filter(it=>!S.cap.studioReviewed?.has(it.path)&&
@@ -16626,7 +22207,7 @@ function renderCaptionStudio(host,items,ext){
       for(const tag of tags){const key=tag.toLocaleLowerCase();if(seen.has(key))duplicates.push(tag);else seen.add(key);}
       const removed=kind==="duplicate"?duplicates.length:(line.trim()?fields.length-tags.length:0);
       const cleaned=kind==="duplicate"?studioUnique(tags):tags;
-      return {folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,
+      return {folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
         removed,duplicates,after:removed?studioCompose(original,cleaned,"tags"):original};
     }).filter(r=>r.removed>0&&r.after!==r.before);
     if(!changes.length)return report("0 "+label+" tags found.");
@@ -16650,18 +22231,20 @@ function renderCaptionStudio(host,items,ext){
       await report(total+" "+label+" tag"+(total===1?"":"s")+" found and removed.");
     }catch(err){await report("Cleanup failed: "+err.message);}
   };
-  // Delete Tag removes the *selected tags* from the *selected images*
-  // (or the active image if no images are selected). It never assumes an
-  // entire dataset as the deletion scope. Ctrl-click allows multiple tags.
-  const deletePickedTags=async(contextTag=null)=>{
-    const picked=contextTag&&selectionState.has(contextTag)?
-      [...selectionState]:contextTag?[contextTag]:[...selectionState];
+  // All Tags and Constellation both remove exact tags dataset-wide.
+  // Image Tags retains its separate current-image removal handler.
+  const deletePickedTags=async(contextTag=null,graphTags=null)=>{
+    const picked=graphTags??(contextTag&&selectionState.has(contextTag)?
+      [...selectionState]:contextTag?[contextTag]:[...selectionState]);
     const wanted=new Set(picked.map(tag=>tag.toLowerCase()));
     if(!wanted.size)return false;
-    const chosen=imageTargets();
-    if(!chosen.length)return say("Select an image before removing its tags.");
+    const drafts=S.cap.studioDrafts;
+    const matches=caption=>studioTokens(caption,"tags").some(tag=>wanted.has(tag.toLowerCase()));
+    const chosen=S.cap.items.filter(it=>studioCaptionMode(it)==="tags"&&
+      (matches(it.caption)||(drafts?.has(it.path)&&matches(drafts.get(it.path)))));
+    if(!chosen.length)return say("No dataset captions contain those tags.");
     if(chosen.length>1000){
-      say("Select at most 1000 images for one tag removal.");return true;
+      say("One atomic tag removal supports up to 1000 matching dataset images.");return true;
     }
     if(chosen.some(it=>S.cap.studioReviewed?.has(it.path))){
       say("Unlock reviewed images before removing their tags.");return true;
@@ -16669,18 +22252,19 @@ function renderCaptionStudio(host,items,ext){
     if(chosen.some(it=>studioCaptionMode(it)==="prose")){
       say("Selected prose captions are protected from tag removal.");return true;
     }
-    const drafts=S.cap.studioDrafts;
     if(chosen.some(it=>drafts?.has(it.path)&&drafts.get(it.path)!==(it.caption??""))){
       say("Save caption drafts before removing selected tags.");return true;
     }
     const changes=chosen.map(it=>({
-      folder:capItemFolder(it),name:it.name,path:it.path,before:it.caption,
+      folder:capItemFolder(it),name:capItemName(it),path:it.path,before:it.caption,
       after:studioCompose(it.caption||"",
         studioTokens(it.caption,"tags").filter(tag=>!wanted.has(tag.toLowerCase())),"tags")
     })).filter(row=>row.after!==(row.before||""));
-    if(!changes.length){say("None of the selected images contain those tags.");return true;}
+    if(!changes.length){say("No dataset captions contain those tags.");return true;}
     if(!(await captionConfirmRemoval({
-      detail:"This can be undone.",...captionTagRemovalConfirmation(picked,changes.map(row=>row.before)),
+      ...captionTagRemovalConfirmation(picked,changes.map(row=>row.before)),
+      title:captionTagRemovalTitle(picked,changes.length),
+      detail:"Across the entire dataset: remove each selected tag wherever it occurs. Images are not deleted. This can be undone.",
       compact:true,confirmLabel:"Remove"
     })))return true;
     try{
@@ -16693,24 +22277,40 @@ function renderCaptionStudio(host,items,ext){
         if(item)item.caption=row.after;
       }
       selectionState.clear();
+      if(picked.some(tag=>S.cap.studioQuery===JSON.stringify(tag)))S.cap.studioQuery="";
+      S.cap.studioExploreNeedRedraw=true;
+      if(graphTags){
+        S.cap.studioExplorePickedTag=null;S.cap.studioConstellationReturn=null;
+        S.cap.studioConstellationRefresh=null;
+        S.cap.studioQuery="";S.cap.studioExploreNeedRedraw=true;
+      }
       S.cap.studioRevision=(S.cap.studioRevision||0)+1;
       renderCaptions();
     }catch(error){say("Remove selected tags: "+error.message);}
     return true;
   };
+  const removeAllTagSelection=contextTag=>{
+    if(pendingTagClick)clearTimeout(pendingTagClick);
+    pendingTagClick=null;pendingTagFilter=null;
+    return deletePickedTags(contextTag);
+  };
   if(S.cap.studioKeyHandler)document.removeEventListener("keydown",S.cap.studioKeyHandler);
   S.cap.studioKeyHandler=e=>{
     if(e.defaultPrevented||e.repeat||!$("tab-captions").classList.contains("active")||
-      $("capView").value!=="studio")return;
+      $("tab-captions").dataset.captionLoad!=="ready"||$("capView").value!=="studio"||S.cap.imageEditing)return;
     const target=e.target;
     if(target?.closest?.("[role=dialog],[contenteditable=true]"))return;
-    const typing=!!target?.closest?.("input,textarea,select,[contenteditable]");
+    const typing=captionTextOwnsKeys(e,document.activeElement);
     const cmd=e.ctrlKey||e.metaKey;
     const key=e.key.toLowerCase();
     const handled=()=>e.preventDefault();
     const menu=document.querySelector(".studio-image-context-menu");
     if(menu){
       if(e.key==="Escape"){handled();closeImageMenu();}
+      else if(e.key==="Delete"&&!cmd&&!e.altKey&&!typing&&
+          S.cap.studioTagFocus==="all"&&selectionState.size){
+        handled();closeImageMenu();void removeAllTagSelection();
+      }
       return;
     }
     if(typing&&target?.type!=="range")return;
@@ -16753,7 +22353,7 @@ function renderCaptionStudio(host,items,ext){
     }
     if((e.key==="Delete"||e.key==="Backspace")&&!cmd&&!e.altKey&&
        S.cap.studioTagFocus==="all"&&selectionState.size){
-      handled();void deletePickedTags();return;
+      handled();void removeAllTagSelection();return;
     }
     // Bare Delete removes images only from the image rail, never while the
     // keyboard focus is in an All Tags or Image Tags control. Ctrl+Delete
@@ -16865,7 +22465,7 @@ function captionsTable(items, ext) {
     const words = el("td", {class: "cap-num", text: String(capWords(it))});
     ta.addEventListener("change", async () => {  // saved when you leave the box, as typed
       try {
-        await api("/api/captions/save", {folder: capItemFolder(it), name: it.name, text: ta.value, ext});
+        await api("/api/captions/save", {folder: capItemFolder(it), name: capItemName(it), text: ta.value, ext});
         it.caption = ta.value; words.textContent = String(capWords(it));
       } catch (e) { ta.title = e.message; }
     });
@@ -16884,7 +22484,7 @@ function captionsTable(items, ext) {
 // history can reverse those complete writes, including large multiline captions.
 function studioCaptionSnapshot(){
   return new Map((S.cap.items||[]).map(item=>[item.path,{
-    folder:capItemFolder(item),name:item.name,path:item.path,text:item.caption
+    folder:capItemFolder(item),name:capItemName(item),path:item.path,text:item.caption
   }]));
 }
 function studioRecordLegacyBatch(previous,label,ext){
@@ -16903,15 +22503,15 @@ async function addText(apply) {
   const host = $("frChanges");
   const before=apply?studioCaptionSnapshot():null;
   try {
-    const r = await api("/api/captions/add", {family: S.family, folder: capFolder(), start: $("frStart").value,
-      end: $("frEnd").value, trigger: $("capTrigger").value, apply, ext: capExt()});
+    const r = await api("/api/captions/add", {family: capFamily(), folder: capFolder(), start: $("frStart").value,
+      end: $("frEnd").value, trigger: $("capTrigger").value, apply, ext: capWorkspaceExt()});
     host.innerHTML = "";
     $("frStatus").textContent = r.changes.length ? (apply ? `Added to ${r.changes.length} captions.` :
       `${r.changes.length} captions would change:`) : "Every caption already has that.";
     if (!apply) for (const c of r.changes.slice(0, 100)) host.append(el("div", {class: "checkpoint-row"},
       el("span", {class: "checkpoint-name", text: c.name}),
       el("span", {class: "field-hint", text: "Before: " + c.old}), el("span", {class: "field-hint", text: "After: " + c.new})));
-    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Add text to captions",capExt()); }
+    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Add text to captions",capWorkspaceExt()); }
   } catch (e) { $("frStatus").textContent = e.message; }
 }
 
@@ -16924,7 +22524,7 @@ async function capRemove(it, card, status) {
   })))return false;
   const folder = capItemFolder(it);
   try {
-    const r = await api("/api/captions/remove", {folder, name: it.name, ext: $("captionExt").value.trim() || ".txt"});
+    const r = await api("/api/captions/remove", {folder, name: capItemName(it), ext: $("captionExt").value.trim() || ".txt"});
     S.cap.items = S.cap.items.filter((x) => x !== it);
     const undo = el("button", {class: "btn btn-sm", text: "Undo", onclick: async () => {
       try {
@@ -16943,19 +22543,25 @@ async function findReplace(apply) {
   const host = $("frChanges");
   const before=apply?studioCaptionSnapshot():null;
   try {
-    const r = await api("/api/captions/replace", {family: S.family, folder: capFolder(), find: $("frFind").value,
-      replace: $("frReplace").value, apply, ext: capExt()});
+    const r = await api("/api/captions/replace", {family: capFamily(), folder: capFolder(), find: $("frFind").value,
+      replace: $("frReplace").value, apply, ext: capWorkspaceExt()});
     host.innerHTML = "";
     $("frStatus").textContent = r.changes.length ? (apply ? `Replaced in ${r.changes.length} captions.` :
       `${r.changes.length} captions would change:`) : "No caption contains that.";
     if (!apply) for (const c of r.changes.slice(0, 100)) host.append(el("div", {class: "checkpoint-row"},
       el("span", {class: "checkpoint-name", text: c.name}),
       el("span", {class: "field-hint", text: "Before: " + c.old}), el("span", {class: "field-hint", text: "After: " + c.new})));
-    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Find and replace captions",capExt()); }
+    if (apply) { await loadCaptions(); studioRecordLegacyBatch(before,"Find and replace captions",capWorkspaceExt()); }
   } catch (e) { $("frStatus").textContent = e.message; }
 }
 
 function wireCaptions() {
+  // Keep native caret/selection movement local to caption and tag text fields.
+  // Do not preventDefault: the browser still moves the caret (including Ctrl/Shift).
+  $("tab-captions").addEventListener("keydown", e => {
+    if (e.key.startsWith("Arrow") && captionTextOwnsKeys(e, document.activeElement))
+      e.stopPropagation();
+  });
   const statusStar=$("captionStatusStar"),statusPanel=$("captionStatusDetail");
   // Portal outside the glass header and scrolling notebook: their clipping
   // and stacking contexts must not constrain the diagnostics popup.
@@ -16991,6 +22597,15 @@ function wireCaptions() {
   S.cap.studioStatusClose=closeStar;
   $("captionInitialRetry").addEventListener("click",()=>void loadCaptions().catch(console.warn));
   $("captionsReload").addEventListener("click", loadCaptions);
+  $("captionLossReviewExit").addEventListener("click",async()=>{
+    if(S.cap.imageEditing&&!(await captionImageClose()))return;
+    S.cap.lossReviewRequest=null;
+    S.cap.lossReview=null;
+    S.cap.studioLearningFilter="all";
+    S.cap.studioReviewFocus="";
+    captionLearningEnsureFolder();
+    await loadCaptions();
+  });
   // the box is the Training tab's Caption Extension (one setting, as in the desktop app): a change here is that
   $("captionExt").addEventListener("change", () => {
     S.values.DATASET_CAPTION_EXT = $("captionExt").value.trim() || ".txt";
@@ -17004,7 +22619,7 @@ function wireCaptions() {
   $("capTask").addEventListener("change", onCapTask);
   $("capConcept").addEventListener("input", saveCapSoon);
   for (const id of ["capTrigger", "capTokens", "capOverwrite", "capSongWords", "capSkipCjk", "capTagMax", "capTagStyle",
-    "capTagRatings", "capThreshold", "capLeaveOut", "capUnderscores"])
+    "capTagRatings", "capThreshold", "capLeaveOut", "capUnderscores", "capFrames"])
     $(id).addEventListener("change", saveCapSoon);
   // a trigger word typed here fills auto-recaption's on the Training tab (an empty one leaves it alone)
   $("capTrigger").addEventListener("input", () => {
@@ -17043,13 +22658,13 @@ function wireCaptions() {
     const before=studioCaptionSnapshot();
     const r = await capRun("/api/captions/static", capJobBody());
     if (r && !r.error) { $("capStatus").textContent = `${r.written} written, ${r.skipped} kept.`;
-      await loadCaptions();studioRecordLegacyBatch(before,"Static captions",capExt()); }
+      await loadCaptions();studioRecordLegacyBatch(before,"Static captions",capWorkspaceExt()); }
   });
   $("capSongs").addEventListener("click", async () => {
     const before=studioCaptionSnapshot();
     const r = await capRun("/api/captions/songs", capJobBody({words: $("capSongWords").value}));
     if (r && !r.error) { $("capStatus").textContent = `${r.written} songs captioned "${r.caption}", ${r.skipped} kept.`;
-      await loadCaptions();studioRecordLegacyBatch(before,"Static song captions",capExt()); }
+      await loadCaptions();studioRecordLegacyBatch(before,"Static song captions",capWorkspaceExt()); }
   });
   $("capTranslate").addEventListener("click", () =>
     capRun("/api/captions/translate", capJobBody({skip_existing: $("capSkipCjk").checked})));
@@ -17739,12 +23354,12 @@ function phoneCard() {
   }
   ready();
   if (S.onPod || !navigator.platform.startsWith("Win")) return;
-  api("/api/lan/firewall").then((d) => {     // at home on Windows: a phone can't reach a Fizgig the firewall keeps out
+  firewallStatus().then((d) => {     // at home on Windows: a phone can't reach a Fizgig the firewall keeps out
     if (d && d.windows !== false && !d.error && !(d.allowed && !d.blocked))
       message("Windows Firewall doesn't let your phone in yet. Allow Fizgig on your network (private networks only), " +
         "then the QR code appears here.", "Allow on my network", async () => {
           note.textContent = "Waiting for Windows (it asks for an administrator's OK)...";
-          try { const r = await api("/api/lan/firewall", {}); if (r.allowed && !r.blocked) ready(); else note.textContent = "Still not allowed."; }
+          try { const r = await allowFirewall(); if (r.allowed && !r.blocked) ready(); else note.textContent = "Still not allowed."; }
           catch (e) { note.textContent = e.message; }
         });
   }).catch(() => {});
@@ -18454,11 +24069,11 @@ function showAbout(a) {
 }
 
 // ---- login -------------------------------------------------------------------------------------------------
-function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); }
+function showLogin() { $("loginModal").classList.add("active"); $("loginPassword").focus(); reportStartup("login-visible"); notifyStartupVisible(false); }
 async function login() {
   const r = await fetch("/api/login", {method: "POST", headers: {"X-Fizgig-Token": TOKEN, "Content-Type": "application/json"},
     body: JSON.stringify({password: $("loginPassword").value, remember: $("loginRemember").checked})});
-  if (r.ok) { $("loginModal").classList.remove("active"); boot(); }
+  if (r.ok) { $("loginModal").classList.remove("active"); reportStartup("login-complete"); boot(); }
   else $("loginError").textContent = (await r.json().catch(() => ({}))).error || "Wrong password.";
 }
 
@@ -18471,30 +24086,95 @@ function tabsMenu(open) {
 }
 
 // while a run trains, the Training tab opens at its Run card (the loss graph) and the Samples tab at Previews so far
-const TAB_RUN_SPOT = {training: "#tab-training .run-card", samples: "#galleryCard"};
 function tabRunScroll(name) {
   if (name === "outputs") { S.runsToCurrent = true; return false; }   // loadRuns scrolls once the list is drawn
-  const live = S.run && (S.run.running || S.run.state === "starting");
-  const spot = live && TAB_RUN_SPOT[name] && document.querySelector(TAB_RUN_SPOT[name]);
-  if (spot) requestAnimationFrame(() => spot.scrollIntoView({block: "start", behavior: "smooth"}));
-  return !!spot;
+  return false;
 }
-function showTab(name) {
+// Anchor the Samples visit while its form/gallery are settling. Layout shifts
+// are not manual scrolls; only actual user input or navigation cancels the anchor.
+function scrollToSamplePreviews(loading) {
+  S._cancelSampleScroll?.();
+  const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
+  const controller=new AbortController();
+  let frame=0, settle=0, deadline=0, observer=null;
+  const valid=()=>!controller.signal.aborted&&revision===S._tabScrollRevision&&activeTab()==="samples";
+  const stop=()=>{
+    controller.abort();
+    if(frame)cancelAnimationFrame(frame);
+    clearTimeout(settle);clearTimeout(deadline);
+    observer?.disconnect();
+    if(S._cancelSampleScroll===stop)S._cancelSampleScroll=null;
+  };
+  S._cancelSampleScroll=stop;
+  const go=()=>{
+    frame=0;
+    if(!valid()){stop();return;}
+    const card=$("galleryCard"),pane=document.querySelector(".notebook-pane");
+    if(!card)return;
+    if(pane&&pane.scrollHeight>pane.clientHeight&&getComputedStyle(pane).overflowY!=="visible"){
+      // Explicitly target the desktop content pane, not the outer page.
+      pane.scrollTop+=card.getBoundingClientRect().top-pane.getBoundingClientRect().top-pane.clientTop;
+    }else card.scrollIntoView({block:"start",behavior:"auto"});
+  };
+  const schedule=()=>{if(valid()&&!frame)frame=requestAnimationFrame(go);};
+  const opts={capture:true,passive:true,signal:controller.signal};
+  for(const event of ["wheel","touchstart","pointerdown"])window.addEventListener(event,stop,opts);
+  window.addEventListener("keydown",e=>{
+    if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"," ","Tab"].includes(e.key))stop();
+  },opts);
+  if(typeof ResizeObserver==="function"){
+    observer=new ResizeObserver(schedule);
+    for(const id of ["samplesForm","galleryCard","tab-samples"]){
+      const node=$(id);if(node)observer.observe(node);
+    }
+  }
+  schedule();
+  deadline=setTimeout(stop,32000);
+  Promise.resolve(loading).catch(()=>{}).then(()=>{
+    if(!valid())return;
+    schedule();
+    // Re-align after asynchronous layout changes, then release the anchor.
+    settle=setTimeout(()=>{if(valid())go();stop();},1200);
+  });
+}
+function restoreTabScroll(name,pane,py,wy) {
+  S._cancelSampleScroll?.();
+  const revision=S._tabScrollRevision=(S._tabScrollRevision||0)+1;
+  const put=()=>{if(pane)pane.scrollTop=py;window.scrollTo(0,wy);};
+  // A delayed retry belongs only to this visit. Leaving and returning to the
+  // same tab cannot reactivate a timer from a previous visit.
+  const now=()=>[pane?pane.scrollTop:0,window.scrollY];
+  put();let at=now();
+  const again=left=>setTimeout(()=>{
+    if(revision!==S._tabScrollRevision)return;
+    const [p,w]=now();
+    if(p!==at[0]||w!==at[1]||!$("tab-"+name).classList.contains("active"))return;
+    if(Math.abs(p-py)<2&&Math.abs(w-wy)<2)return;
+    put();at=now();
+    if(left>1)again(left-1);
+  },250);
+  again(10);
+}
+function showTab(name,{forcePreview=false}={}) {
+  if(name!==activeTab())closeChoicePicker({immediate:true});
   if(name!=="captions")S.cap?.studioStatusClose?.();
   if(name!=="prep"&&meDialogVisible()){
     if(meDialogDismissing)return;
-    void meDialogDismiss().then(ok=>{if(ok)showTab(name);});
+    void meDialogDismiss().then(ok=>{if(ok)showTab(name,{forcePreview});});
     return;
   }
   if (name !== "captions" && S.cap?.imageEditing) {
     // Don't hide the canvas while a save or GPU image operation is unfinished.
     if(S.cap.imageClosing)return;
-    captionImageClose().then(ok=>{if(ok)showTab(name);}).catch(e=>{
+    captionImageClose().then(ok=>{if(ok)showTab(name,{forcePreview});}).catch(e=>{
       $("captionImageWorkspaceNote").textContent=e.message;
     });
     return;
   }
   if (name !== "prep" && S.me && S.me.dirty) meSave();      // leaving Image Prep saves the mask being edited
+  if(name!=="training"){ $("trainingModelDialog")?.close(); $("trainingDataDialog")?.close(); }
+  ensureStartupForm(name === "prefs" ? "training" : name); // shared output directory field
+  if (name === "training" && S.state?.preview_deferred) refreshState();
   if (name !== activeTab()) ctxOnTab();                     // the job on show finished: the view moves on now
   // each tab keeps its own scroll place: back on Training, the loss chart is where you left it (the tabs share one
   // scrolling pane; a phone scrolls the page itself). Read before anything below scrolls (the tab button's
@@ -18514,33 +24194,41 @@ function showTab(name) {
     if (b.dataset.tab === name) b.scrollIntoView({block: "nearest", inline: "nearest"});
   });
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + name));
-  if (!was || was.id !== "tab-" + name) {
+  S._cancelSampleScroll?.();
+  const previewsOnEntry=name==="samples"&&(forcePreview||training());
+  if (previewsOnEntry) S._tabScrollRevision=(S._tabScrollRevision||0)+1;
+  else if (!was || was.id !== "tab-" + name) {
     const [py, wy] = name === "prefs" ? [0, 0] : S.tabScroll["tab-" + name] || [0, 0];   // Preferences: always its top
-    const put = () => { if (pane) pane.scrollTop = py; window.scrollTo(0, wy); };
-    // a tab that fills in as it opens (the gallery, the charts) may be too short for the place at first: tried again as
-    // it grows, for up to ~2.5 s, until it's there - and never once you've scrolled, or left the tab
-    const now = () => [pane ? pane.scrollTop : 0, window.scrollY];
-    put();
-    let at = now();
-    const again = (left) => setTimeout(() => {
-      const [p, w] = now();
-      if (p !== at[0] || w !== at[1] || !$("tab-" + name).classList.contains("active")) return;
-      if (Math.abs(p - py) < 2 && Math.abs(w - wy) < 2) return;
-      put(); at = now();
-      if (left > 1) again(left - 1);
-    }, 250);
-    again(10);
+    restoreTabScroll(name,pane,py,wy);
+  }
+  if (name === "prefs") {
+    if (S.prefsDirty) renderPrefs();
+    else if (was?.id !== "tab-prefs") S.firewallView?.refreshFirewall();
   }
   if (name === "captions") loadCaptions();
-  if (name === "prep") loadPrep();
-  if (name === "studio") studioOpen();
+  if (name === "prep") {
+    if (!S.prepWired) { wirePrep(); S.prepWired = true; }
+    loadPrep();
+  }
+  if (name === "studio") {
+    if (!S.studioWired) { wireStudio(); S.studioWired = true; }
+    studioOpen();
+  }
   if (name === "extract") extractOpen();
   if (name === "profiler") profilerOpen();
   if (name === "royale") royaleOpen();
   if (name === "refmod") refmodOpen();
   if (name === "metadata") mdWire();
-  if (name === "samples") loadGallery();
-  if (name === "training") { runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints(); }
+  if (name === "samples") {
+    const loading=loadGallery();
+    if(previewsOnEntry)scrollToSamplePreviews(loading);
+  }
+  if (name === "training") {
+    if (was?.id !== "tab-training") trainingMotionVisit();
+    runSummary(); runLossTick(!!(S.run && (S.run.running || S.run.state === "starting"))); loadCheckpoints();
+    if($("trainingMonitorSecondary")?.dataset.openDetail==="trainingLogDetail")trainingOpenLog(false);
+    requestAnimationFrame(trainingMotionScan);
+  }
   if (name === "outputs") { loadRuns(); if (S.outputsOpen) loadOutputs(); }
   if (S.pods.confirmDel) { S.pods.confirmDel = null; podsDraw(); }   // a Delete pod left open: gone, not waiting
   if (name === "pods") { podsLoad(); pickLoad(); }
@@ -18548,6 +24236,7 @@ function showTab(name) {
   // the workbench's render choice follows the Samples tab, which may have changed since the tab last drew it
   if (["studio", "royale", "profiler"].includes(name)) renderChoiceRefresh();
   api("/api/state", {tab: name}).catch(() => {});
+  if (typeof captureDesktopRecoveryView === "function") captureDesktopRecoveryView();
 }
 
 // a dropped / chosen folder: every file inside it, subfolders included (each still goes up on its own)
@@ -18725,6 +24414,142 @@ window.addEventListener("pywebviewready", notifyAppWindowReady);
 // listener. In that case the event was missed; acknowledge it immediately.
 notifyAppWindowReady();
 
+// The optional external splash is independent of bridge-health readiness.
+// Release it once the UI (or actionable login/error) has been painted.
+let startupVisible = false, startupHandoffSent = false, runtimeWatchStarted = false;
+let startupUsable = false, runtimeNavigationAckSent = false;
+let startupHandoffAttempts = 0, startupPaintBegan = null, startupHandoffPending = false;
+let startupProfileAllowed = null, startupProfileQuery = false;
+const startupReports = new Map();
+function reportStartup(phase, timings = {}) {
+  startupReports.set(phase, {...timings});
+  sendStartupReports();
+}
+function sendStartupReports() {
+  const a = window.pywebview?.api;
+  if (!a?.startup_profile_enabled || !a.startup_timings) return;
+  if (startupProfileAllowed === false) { startupReports.clear(); return; }
+  if (startupProfileAllowed === null) {
+    if (startupProfileQuery) return;
+    startupProfileQuery = true;
+    try {
+      Promise.resolve(a.startup_profile_enabled()).then(on => {
+        startupProfileAllowed = !!on;
+        sendStartupReports();
+      }, () => { startupProfileQuery = false; });
+    } catch (e) { startupProfileQuery = false; }
+    return;
+  }
+  for (const [phase, timings] of startupReports) {
+    startupReports.delete(phase);
+    try { Promise.resolve(a.startup_timings(timings, phase)).catch(() => {}); } catch (e) {}
+  }
+}
+function startRuntimeWatch() {
+  const a = window.pywebview?.api;
+  if (!a?.runtime_heartbeat || runtimeWatchStarted) return;
+  runtimeWatchStarted = true;
+  try { Promise.resolve(a.runtime_ready?.()).catch(() => {}); } catch (e) {}
+  // A pywebview bridge call owns a callback until the native side replies.
+  // Do not reset pending on a JS timeout: that would accumulate callbacks
+  // while the native endpoint is stalled. A new document has a fresh watch.
+  let heartbeatPending = false, errorPending = false, lastErrorAt = -Infinity;
+  const heartbeat = () => {
+    if (typeof captureDesktopRecoveryView === "function" && !document.hidden) captureDesktopRecoveryView();
+    if (heartbeatPending) return;
+    heartbeatPending = true;
+    const done = () => { heartbeatPending = false; };
+    try {
+      const graph = S.runtimeGraphPerf, vram = S.stats?.vram;
+      const metrics = {
+        stage: S.run?.stage || S.run?.state || "idle",
+        vram_used_mib: vram?.[0] / 2**20, vram_total_mib: vram?.[1] / 2**20,
+        graph_count: graph?.count || 0, graph_mean_ms: graph?.count ? graph.total / graph.count : 0,
+        graph_max_ms: graph?.max || 0
+      };
+      Promise.resolve(a.runtime_heartbeat(!document.hidden, activeTab() || "", metrics)).then(done, done);
+    }
+    catch (e) { done(); /* renderer may be unavailable */ }
+  };
+  heartbeat();
+  setInterval(heartbeat, 15000);
+  document.addEventListener("visibilitychange", heartbeat);
+  const report = (kind, line) => {
+    const now = Date.now();
+    if (errorPending || now - lastErrorAt < 5000) return;
+    errorPending = true;
+    lastErrorAt = now;
+    const done = () => { errorPending = false; };
+    try { Promise.resolve(a.runtime_error?.(kind, line || 0)).then(done, done); }
+    catch (e) { done(); /* do not recursively log bridge failures */ }
+  };
+  window.addEventListener("error", (event) => report("error", event.lineno));
+  window.addEventListener("unhandledrejection", () => report("unhandledrejection", 0));
+  // Fallback for backends where the native accelerator is unavailable.
+  // Ordinary browsers retain their own Ctrl+Shift+R.
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === "r" && a.runtime_recover) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      Promise.resolve(a.runtime_recover()).catch(() => {});
+    }
+  }, true);
+}
+function notifyStartupVisible(usable = startupUsable) {
+  startupUsable = usable === true;
+  startupVisible = true;
+  if (startupPaintBegan === null) startupPaintBegan = startupClock();
+  // Runtime readiness and diagnostic reports do not depend on the splash bridge.
+  startRuntimeWatch();
+  sendStartupReports();
+  const a = window.pywebview?.api;
+  // Only a completed main UI can acknowledge this specific recovery URL.
+  // Login/error visibility still releases the splash, but is not recovery success.
+  if (startupUsable && a?.runtime_ready && !runtimeNavigationAckSent) {
+    const token = new URLSearchParams(window.location?.search || "").get("_fizgig_recovery");
+    if (token) {
+      runtimeNavigationAckSent = true;
+      const failed = () => { runtimeNavigationAckSent = false; };
+      const acknowledged = () => {
+        // Only this recovery navigation gets the restoration path; ordinary F5/launch retains normal behavior.
+        try { const u = new URL(window.location.href); if (u.searchParams.get("_fizgig_recovery") === token) {
+          u.searchParams.delete("_fizgig_recovery"); window.history.replaceState(null,"",u.pathname+u.search+u.hash);
+        }} catch (_) {}
+      };
+      try { Promise.resolve(a.runtime_ready(token, true)).then(acknowledged,failed); }
+      catch (e) { failed(); }
+    }
+  }
+  if (!a?.startup_visible || startupHandoffSent || startupHandoffPending || startupHandoffAttempts >= 5) return;
+  const release = () => {
+    if (startupHandoffSent || startupHandoffPending || startupHandoffAttempts >= 5) return;
+    startupHandoffPending = true;
+    const attempt = ++startupHandoffAttempts;
+    let timer;
+    const failed = () => {
+      if (startupHandoffSent || attempt !== startupHandoffAttempts || !startupHandoffPending) return;
+      clearTimeout(timer);
+      startupHandoffPending = false;
+      if (startupHandoffAttempts < 5) setTimeout(notifyStartupVisible, 100);
+    };
+    const acknowledged = ok => {
+      if (ok === false) { failed(); return; }
+      if (startupHandoffSent) return;
+      // A late success is valid: the native marker operation is idempotent.
+      startupHandoffSent = true;
+      startupHandoffPending = false;
+      clearTimeout(timer);
+      reportStartup("handoff-ack", {handoff: startupClock() - startupPaintBegan});
+    };
+    timer = setTimeout(failed, 1000);
+    try { Promise.resolve(a.startup_visible()).then(acknowledged, failed); }
+    catch (e) { failed(); }
+  };
+  requestAnimationFrame(() => requestAnimationFrame(release));
+  // A covered WebView may throttle animation callbacks.
+  setTimeout(release, 100);
+}
+window.addEventListener("pywebviewready", () => { if (startupVisible) notifyStartupVisible(); });
+
 // the app window and a pod must run the same build (app_window.py blocks the page when they don't). A window from
 // before that check has no build() to ask: it is older than this pod, so the page says to update this computer
 function podBuildGuard() {
@@ -18868,9 +24693,19 @@ function uploadButton(r, input, set) {
     const f = files[0];
     const mb = (n) => (n / 2 ** 20).toFixed(n < 10 * 2 ** 20 ? 1 : 0);
     try {
-      const res = await uploadResumable({single: 1, folder: "", name: tidyName(f.name)}, f,
+      const original = tidyName(f.name);
+      const destination = r.captureDestination?.(); // snapshot before the first asynchronous upload step
+      const uploadName = r.detector ? detectorUploadName(original) : original;
+      const res = await uploadResumable({single: 1, folder: "", name: uploadName}, f,
         (sent, note) => say(`Uploading ${f.name}: ${mb(sent)} of ${mb(f.size)} MB` + (note ? ` (${note})` : "")));
       if (!res.ok) return say(res.data.error || "Upload failed.", true);
+      if(r.detector){
+        input.value=res.data.path;
+        say(detectorPt(res.data.path)?"Uploaded · converting to ONNX…":"Uploaded · registering detector…");
+        const ok=await set(res.data.path,original,destination);
+        say(ok===true?"Detector ready.":"Detector registration or conversion failed. See Image Prep status.",ok!==true);
+        return;
+      }
       if (res.skipped) {                     // the same file is already there: use it, nothing to send
         input.value = res.data.path;
         set(res.data.path);
@@ -18931,6 +24766,7 @@ function lightboxShow(i) {
     $("lightboxCapText").value = pic.cap.ta.value;
     $("lightboxCapNote").textContent = "Changes save when you move to the next picture or close.";
   }
+  SampleBlur.mark($("lightboxImg"), pic.samplePath || "", pic.sampleTime);
   $("lightboxImg").src = pic.src;
   $("lightboxName").textContent = pic.name;
   $("lightboxMode").textContent = pic.mode || "";
@@ -18977,6 +24813,23 @@ document.addEventListener("load", (e) => {
   img.classList.toggle("see-through", see);
 }, true);
 
+// Samples and caption cards: move through the visible layout, not the order of the files.
+function sampleLightboxNeighbor(pics, at, key) {
+  const cur = pics[at] && pics[at].sampleNav;
+  const across = key === "ArrowLeft" || key === "ArrowRight";
+  const direction = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1}[key];
+  if (!cur || !direction) return -1;
+  const axis = across ? "x" : "y", other = across ? "y" : "x";
+  let best = -1, distance = Infinity;
+  pics.forEach((pic, i) => {
+    const pos = pic.sampleNav;
+    if (!pos || Math.abs(pos[other] - cur[other]) > cur.tolerance) return;
+    const delta = (pos[axis] - cur[axis]) * direction;
+    if (delta > cur.tolerance && delta < distance) { best = i; distance = delta; }
+  });
+  return best;
+}
+
 function wireLightbox() {
   document.addEventListener("click", (e) => {
     const img = e.target.closest && e.target.closest(LIGHTBOX_PICS);
@@ -18989,7 +24842,14 @@ function wireLightbox() {
       const cap = fig && fig.querySelector("figcaption, .caption-card-title");
       const label = cap ? [...cap.childNodes].map((n) => n.textContent).filter(Boolean).join(" · ") : "";
       const m = /_e(\d{6})_(\d{2})_/.exec((fig && fig.title) || "");     // a preview: its epoch and prompt number
-      return {src: fullPicture(i.currentSrc || i.src), name: label || i.alt, cap: fig && fig._cap,
+      // Keep the layout coordinates even if the periodic gallery refresh replaces the tiles.
+      const cell = i.closest(".prompt-grid td");
+      const captionGrid = !!(fig && fig._cap && i.closest(".captions-grid"));
+      const sampleNav = !i.closest("#gallery") && !captionGrid ? null : cell ?
+        {x: cell.cellIndex, y: cell.parentElement.rowIndex, tolerance: 0} :
+        (() => { const rect = (fig || i).getBoundingClientRect(); return {x: rect.left, y: rect.top, tolerance: 2}; })();
+      return {src: fullPicture(i.currentSrc || i.src), name: label || i.alt, cap: fig && fig._cap, sampleNav, captionGrid,
+              samplePath: i.dataset.sampleBlurPath || "", sampleTime: i.dataset.sampleBlurTime || "",
               mode: (fig && fig._mode) || "", ep: m ? Number(m[1]) : null, idx: m ? Number(m[2]) : null};
     });
     lightboxShow(imgs.indexOf(img));
@@ -19033,8 +24893,15 @@ function wireLightbox() {
     else if (e.key.startsWith("Arrow")) {
       // previews: ↑ ↓ the same prompt an epoch earlier / later
       const d = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1}[e.key];
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")) return;
+      if (captionTextOwnsKeys(e,document.activeElement)) return;
       const cur = S.lb.list[S.lb.at], across = e.key === "ArrowLeft" || e.key === "ArrowRight";
+      // Caption cards keep sequential left/right navigation; up/down follows the visible column.
+      if (cur && cur.sampleNav && (!cur.captionGrid || !across)) {
+        e.preventDefault();
+        const next = sampleLightboxNeighbor(S.lb.list, S.lb.at, e.key);
+        if (next >= 0) lightboxStep(next);
+        return;
+      }
       // ← → do just what the ‹ › buttons do: the picture before / after
       if (across) { e.preventDefault(); lightboxStep(S.lb.at + d); return; }
       if (!cur || cur.ep == null) return;
@@ -19070,35 +24937,72 @@ async function catchUp() {
 function wire() {
   if (wired) return;
   wired = true;
+  wireTrainingWorkspace();
   document.addEventListener("visibilitychange", catchUp);
   window.addEventListener("focus", catchUp);
   wireLightbox();
-  wireStudio();
-  wirePrep();
+  SampleBlur.wire(async enabled => {
+    await api("/api/prefs", {changes:{blur_nsfw_samples: enabled ? "1" : "0"}});
+    S.set.blur_nsfw_samples = enabled ? "1" : "0";
+  });
+
   $("presetSave").addEventListener("click", presetSaveOpen);
   $("btnTrainMaps").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
     const box = $("runTrainMaps"), id = S.run && S.run.history_id;
     if (!id) return;
-    if (box.style.display !== "none") { box.style.display = "none"; return; }
-    box.style.display = ""; box.textContent = "Loading…";
-    try { const load = trainMapsLoad(id); trainMapsPanel(box, await load(), {...S.run, id}, load); }
-    catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
+    const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
+    if(wasSetup) trainingLeaf("training",{restore:false});
+    if (box.style.display !== "none") {
+      if(!wasSetup) closeTrainMaps(box);
+      else box.scrollIntoView({block:"nearest"});
+      return;
+    }
+    await openTrainMaps(box,{...S.run,id},trainMapsLoad(id));
   });
-  $("btnImageLoss").addEventListener("click", async () => {      // the same view as Runs & outputs, for the run going now
+  $("btnImageLoss").addEventListener("click", () => {
+    if(!$("btnImageLoss").classList.contains("is-off"))void openCaptionLossReview(S.run?.history_id);
+  });
+  $("btnImageLossCharts").addEventListener("click", async () => {
     const box = $("runImageLoss"), id = S.run && S.run.history_id;
     if (!id || $("btnImageLoss").classList.contains("is-off")) return;
-    if (box.style.display !== "none") { box.style.display = "none"; return; }
-    box.style.display = ""; box.textContent = "Loading…";
-    try { const load = imageLossLoad(id); imageLossPanel(box, await load(), {...S.run, id}, load); }
-    catch (e) { box.replaceChildren(el("div", {class: "problems", text: e.message})); }
+    const wasSetup = $("trainingLeaves").dataset.leaf === "settings";
+    if(wasSetup) trainingLeaf("training",{restore:false});
+    if (box.style.display !== "none") {
+      if(!wasSetup) box.style.display = "none";
+      else box.scrollIntoView({block:"nearest"});
+      return;
+    }
+    box.style.display = "";
+    const key=trainingGraphKey(S.run), run={...S.run,id}, load=imageLossLoad(id);
+    const waiting=()=>trainingWaitingPlot("Waiting for per-image loss data",true);
+    const request={};box._imageLossRequest=request;
+    box.replaceChildren(waiting());
+    const read=async()=>{
+      if(box._imageLossRequest!==request||trainingGraphKey(S.run)!==key||box.style.display==="none")return;
+      try {
+        const d=await load();
+        if(box._imageLossRequest!==request||trainingGraphKey(S.run)!==key||box.style.display==="none")return;
+        if(d.images?.length){imageLossPanel(box,d,run,load);return;}
+        if(!training()){box.textContent="No per-image loss data recorded.";return;}
+      } catch(e) {
+        if(box._imageLossRequest!==request||trainingGraphKey(S.run)!==key||box.style.display==="none")return;
+        if(!training()||!String(e.message).includes("no per-image loss log")){
+          box.replaceChildren(el("div",{class:"problems",text:e.message}));return;
+        }
+      }
+      setTimeout(read,10000);
+    };
+    void read();
   });
   document.querySelectorAll(".tab-item").forEach((b) => b.addEventListener("click", () => {
     showTab(b.dataset.tab); tabRunScroll(b.dataset.tab);
   }));
   document.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.goto)));
   // the sidebar's run opens the run card itself (it sits under the Training form)
-  $("sideRun").addEventListener("click", () => setTimeout(() =>
-    document.querySelector(".run-card").scrollIntoView({behavior: "smooth", block: "start"}), 50));
+  $("sideRun").addEventListener("click", () => {
+    trainingLeaf("training",{restore:false});
+    if ($("sideQueue").hidden && jobAlive() && !ctxSetupIsRun() && ctxKind()==="draft") ctxSwitch({kind:"run"});
+  });
   document.querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", () => $(b.dataset.close).classList.remove("active")));
   for (const sel of document.querySelectorAll(".family-pick"))
@@ -19221,62 +25125,19 @@ function wire() {
   $("galleryRun").addEventListener("change", () => { S.galleryRun = $("galleryRun").value; loadGallery(); });
   LIK_TITLE = $("likBtn").title;
   $("likBtn").addEventListener("click", () => likenessPicker());
-  // the pill can be dragged anywhere on a wide window (kept in this browser; a double-click puts it back). A press
-  // that didn't move it opens its list. A narrow window or a phone keeps it where it is
-  {
-    const pill = $("jobPill"), KEY = "fizgig.pill", wide = () => window.innerWidth > 900;
-    const place = (x, y) => {
-      const b = pill.getBoundingClientRect();
-      pill.style.left = Math.max(4, Math.min(window.innerWidth - b.width - 4, x)) + "px";
-      pill.style.top = Math.max(4, Math.min(window.innerHeight - b.height - 4, y)) + "px";
-      pill.style.right = "auto";
-    };
-    const home = () => { pill.style.left = pill.style.top = pill.style.right = ""; };
-    const saved = () => { try { return JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { return null; } };
-    S.pillPlace = () => { const at = saved(); if (at && wide() && pill.style.display !== "none") place(at[0], at[1]); };
-    window.addEventListener("resize", () => S.pillPlace());
-    let drag = null;
-    const grab = (e) => {
-      if (!wide() || e.button) return;
-      const b = pill.getBoundingClientRect();
-      drag = {x: e.clientX, y: e.clientY, l: b.left, t: b.top, moved: false};
-      e.currentTarget.setPointerCapture(e.pointerId);
-    };
-    const move = (e) => {
-      if (!drag) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) < 5) return;
-      if (!drag.moved) { drag.moved = true; pill.classList.add("dragging"); jobPillMenu(false); }
-      place(drag.l + dx, drag.t + dy);
-    };
-    const drop = () => {
-      if (drag && drag.moved) {
-        const b = pill.getBoundingClientRect();
-        try { localStorage.setItem(KEY, JSON.stringify([Math.round(b.left), Math.round(b.top)])); } catch (e) { /* private window */ }
-        S.pillDragged = true;                       // the click that ends a drag opens nothing
-      }
-      pill.classList.remove("dragging");
-      drag = null;
-    };
-    for (const part of [$("jobPillText"), $("jobPillGrip")]) {     // the grip is the handle; the text drags too
-      part.addEventListener("pointerdown", grab);
-      part.addEventListener("pointermove", move);
-      part.addEventListener("pointerup", drop);
-      part.addEventListener("pointercancel", drop);
-      part.addEventListener("dblclick", () => {
-        try { localStorage.removeItem(KEY); } catch (e) { /* private window */ }
-        home(); jobPillMenu(false);
-      });
-    }
-    $("jobPillGrip").addEventListener("pointerup", () => { S.pillDragged = false; });   // no click follows a grip drag
-  }
-  $("jobPillText").addEventListener("click", () => {
-    if (S.pillDragged) { S.pillDragged = false; return; }
-    jobPillMenu($("jobPillMenu").hidden);
+  // The selector is anchored inside Queue; the menu expands inline and cannot float over the workspace.
+  $("jobPillText").addEventListener("click", () => jobPillMenu($("jobPillMenu").hidden));
+  document.addEventListener("pointerdown", e => {
+    if (!$("jobPill").contains(e.target)) jobPillMenu(false);
   });
-  $("jobPillShade").addEventListener("click", () => jobPillMenu(false));
   $("startupLater").addEventListener("click", () => { $("startupCard").style.display = "none"; });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") jobPillMenu(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("jobPillMenu").hidden) {
+      const restore=$("jobPill").contains(document.activeElement);
+      jobPillMenu(false);
+      if(restore)$("jobPillText").focus();
+    }
+  });
   $("styBtn").addEventListener("click", async () => {       // the Style score on or off for the shown run's folder
     const dir = S.lik && S.lik.dir;
     if (!dir) return;
@@ -19318,12 +25179,9 @@ function wire() {
   $("likClear").addEventListener("click", () => likenessSet([]));
   document.querySelectorAll("#galleryView button").forEach((b) => b.addEventListener("click", () => {
     S.galleryView = b.dataset.view; loadGallery(); }));
-  $("btnViewPreviews").addEventListener("click", async () => {   // the Samples tab, at its previews
-    showTab("samples");
-    const go = () => $("galleryCard").scrollIntoView({block: "start"});
-    requestAnimationFrame(go);
-    try { await loadGallery(); } catch (e) { /* the previews show when they can */ }
-    go();                                    // again with the previews in (their tiles keep a fixed shape)
+  $("btnViewPreviews").addEventListener("click", () => {   // the Samples tab, at its previews
+    S.galleryFor=currentRunName(); S.galleryRun=currentRunName();
+    showTab("samples",{forcePreview:true});
   });
   $("btnQueue").addEventListener("click", async () => {
     try {
@@ -19378,8 +25236,7 @@ function wire() {
     for (const id of ids) await api("/api/queue/remove", {id}).catch(() => {});
     pollRun();
   });
-  $("sideQueue").addEventListener("click", toQueue);
-  $("sideQueue").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toQueue(); } });
+  $("sideQueueOpen").addEventListener("click", toQueue);
   $("sideQueueStart").addEventListener("click", (e) => {
     e.stopPropagation();                          // starts it; the panel's own click opens the queue
     api("/api/queue/start", {}).then(pollRun).catch((er) => showProblems([er.message]));
@@ -19387,6 +25244,7 @@ function wire() {
   $("btnPause").addEventListener("click", () => start("/api/pause"));
   // Stop asks twice, like Pause's second press: the first turns it into "Confirm stop" for 30 s
   $("btnStop").addEventListener("click", () => {
+    if (S.stopPending || S.starting) return;
     if (!STOP_CONFIRM.timer) {
       const b = $("btnStop");
       const held = b.dataset.idle === "Stop paused run";
@@ -19397,20 +25255,17 @@ function wire() {
       STOP_CONFIRM.timer = setTimeout(stopConfirmReset, 30000);
       return;
     }
-    stopConfirmReset();
-    start("/api/stop");
+    stopRun();
   });
   $("btnResume").addEventListener("click", resumeClick);
   $("btnMove").addEventListener("click", () => { if (S.moveOpen) { S.moveOpen = false; pollRun(); } else moveOpen(); });
-  const now = (what, say) => api("/api/run/now", {what}).then(() => { $("runNowSay").textContent = say; })
-    .catch((e) => { $("runNowSay").textContent = e.message; });
+  trainingActionMotion(document.querySelector(".training-live-actions"));
+  const now = (what, say) => api("/api/run/now", {what}).then(() => trainingActionNotice(say))
+    .catch((e) => trainingActionNotice(e.message,"error"));
   // a prompt typed a moment ago is sent first (the live change waits 700 ms for the typing to stop)
-  $("btnSampleNow").addEventListener("click", async () => { if (S.values.__SAMPLE_LIVE) await sampleLiveSend(); now("sample", "Previews are made after the current step - " +
-    "they show with the others, under the epoch in progress."); });
-  $("btnSaveNow").addEventListener("click", () => now("save", "The LoRA is saved after the current step, as " +
-    "<name>-step<step>.safetensors beside its checkpoints."));
-  $("btnReclaimNow").addEventListener("click", () => now("reclaim", "After the current step the run's memory " +
-    "moves back into VRAM - close other GPU apps first. The console says how it went."));
+  $("btnSampleNow").addEventListener("click", async () => { if (S.values.__SAMPLE_LIVE) await sampleLiveSend(); now("sample", "Preview requested · After current step"); });
+  $("btnSaveNow").addEventListener("click", () => now("save", "Checkpoint requested · After current step"));
+  $("btnReclaimNow").addEventListener("click", () => now("reclaim", "VRAM reclaim requested · After current step"));
   wirePods();
   wireHelpers();
   helpLoad(true);
@@ -19473,5 +25328,8 @@ boot().catch((e) => {             // a start that fails says so, rather than sit
   if (e && e.message === "login") return;
   $("bootCoverText").textContent = "Fizgig didn't finish starting: " + (e && e.message || e) +
     ". Reload the page; if it happens again, the console window says why.";
-  document.querySelector("#bootCover .boot-spin").style.display = "none";
+  const pigeon = document.querySelector("#bootCover .boot-pigeon");
+  if (pigeon) pigeon.hidden = true;
+  reportStartup("error-visible");
+  notifyStartupVisible(false);
 });

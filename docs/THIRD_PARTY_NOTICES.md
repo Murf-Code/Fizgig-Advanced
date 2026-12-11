@@ -206,6 +206,11 @@ Apache-2.0, and each carries a header saying so:
   decoder settings and its encode / decode steps, ported from
   `comfy/ldm/minimax/vae.py` (`split_tiles`, `blend`, `tiled_encode`,
   `tiled_decode`, `H3ImageVAE`, `MiniMaxH3ImageVAE`).
+- `src/fizgig/vimoo/vae_tiles.py` — spatial tiling and overlap blending from
+  `comfy/ldm/minimax/vae.py` via Fizgig's MiniMax H3 VAE, adapted to the Wan 2.2
+  VAE by Hell-Bent-Fox in [Fizgig PR #425](https://github.com/shootthesound/Fizgig/pull/425).
+  The tiling helper stays GPL-3.0; the Wan 2.2 decoder in `vimoo/vae.py`
+  retains its original Apache-2.0 notice.
 
 Fizgig's SAM 3.1 masks (Image Prep's Make masks from words) are ported from
 ComfyUI's SAM 3 support at commit 2035799. These files are **GPL-3.0** too, each
@@ -310,6 +315,17 @@ https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter
 
 ---
 
+## Bria RMBG-3.0 (soft mattes) — CC BY-NC 4.0, non-commercial
+
+Make masks' **RMBG-3.0: soft mattes** choice runs Bria AI's RMBG-3.0 (https://huggingface.co/briaai/RMBG-3.0), a Fibo 2.0
+fine-tune, through Fizgig's own Fibo 2.0 code (ported from diffusers, Apache-2.0). The weights are **not** shipped with
+Fizgig: they are downloaded from Hugging Face when you press **Download RMBG-3.0** on the masks card, either Bria's
+own repo (gated) or 1038lab's single-file repacks (https://huggingface.co/1038lab/RMBG-3.0). They are licensed
+**CC BY-NC 4.0** (non-commercial use only); commercial use needs a separate agreement with Bria. The fixed matting
+instruction is quoted from Bria's model card. Fibo 2.0's text encoder and autoencoder come from Comfy-Org/Fibo-2.0.
+
+---
+
 ## SkyTNT anime-seg (the character finder) — Apache License 2.0
 
 Make masks' **Drawn or furry characters** and **A mix** choices run SkyTNT's anime-seg model (`isnetis.onnx`,
@@ -357,6 +373,21 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Prodigy + Schedule-Free (Logan Booker) — Apache License 2.0
+
+Upstream: https://github.com/LoganBooker/prodigy-plus-schedule-free
+Copyright Logan Booker and contributors.
+
+`src/fizgig/training/prodigy_plus.py` is vendored from v2.0.1 (commit 338cf401f1d3)
+via shootthesound/Fizgig commit 0e932462255c4a97acd301f61567331376a7cfa4.
+The two upstream modules are combined, the foreign fused-backward hook omitted,
+and evaluation no longer creates empty optimizer state for uninitialized weights.
+
+Licensed under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0
+
+---
 
 ## SOAP (Nikhil Vyas) — MIT License
 
@@ -430,6 +461,36 @@ Fizgig's own code, written from the method described in arXiv 2608.02502; no thi
 and momentum come from `src/fizgig/training/muon.py` (PyTorch, BSD 3-Clause, below).
 
 ---
+
+## CAME (Yang Luo) — MIT License
+
+Upstream: https://github.com/yangluo7/CAME
+
+`src/fizgig/training/came.py` is vendored from `came_pytorch/CAME.py` (commit `b368dc01`) under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2023 Yang Luo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## taehv (Ollin Boer Bohan, madebyollin) — MIT License
 
@@ -589,3 +650,9 @@ MiniMax H3 training adapters (Ostris), Meta's SAM 3.1 weights (the SAM License),
 face finder, for non-commercial research use) are distributed by their respective publishers under their own model licenses, which
 the user accepts when downloading them. Fizgig does not redistribute any model
 weights.
+
+## Full-model GPU memory simulation — Apache License 2.0
+
+`checks/memsim.py` and the header-only fixtures under `checks/memsim_headers/` are adapted from shootthesound/Fizgig commit 3c3e95c8cc74f5dc900489ebf9b6843356039efe. Upstream contributors retain credit. Advanced uses its existing allocator and an isolated runner; the original model weights are not included.
+
+Licensed under Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0

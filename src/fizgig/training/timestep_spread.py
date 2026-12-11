@@ -68,3 +68,26 @@ def even(u, preset="default"):
     """An even draw u in [0, 1) moved by the preset's shift (SDXL's timestep draw). Balanced / Default: u as is."""
     s = SHIFT[key(preset)]
     return u if s == 1.0 else s * u / (1.0 + (s - 1.0) * u)
+
+
+# UI preview only. Parameters mirror the actual training drivers, not inference
+# schedulers. Resolution-dependent shifts are evaluated for a nominal square
+# bucket; a real run may mix different aspect ratios, sizes and stages.
+def preview_spec(family, bucket_step=16, window=True, finetune_label=""):
+    """JSON-safe sampler description for the live, read-only Timestep Map."""
+    fixed = {"anima": 1.0, "anima_29b": 1.0, "zimage": 3.0, "zimage_base": 3.0, "flux3": 6.93}
+    dynamic = {"krea2": (6400, 1.15), "klein": (4096, 1.15),
+               "qwen_image21": (8192, 0.9)}
+    spec = {"family": family, "window": bool(window), "bucket_step": int(bucket_step),
+            "finetune_label": finetune_label, "shift": SHIFT.copy(), "width": WIDTH.copy()}
+    if family == "sdxl":
+        spec["kind"] = "ddpm"
+    elif family in fixed:
+        spec.update(kind="flow", native_shift=fixed[family])
+    elif family in dynamic:
+        n, mu = dynamic[family]
+        spec.update(kind="flow", dynamic={"base_tokens": 256, "base_mu": 0.5,
+                    "max_tokens": n, "max_mu": mu, "pixels_per_token_side": 16})
+    else:
+        return None
+    return spec

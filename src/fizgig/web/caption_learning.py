@@ -19,13 +19,15 @@ def tracking_enabled(run):
     return any(values.get(key) in ENABLED_VALUES for key in TRACKING_KEYS)
 
 
-def snapshot(folder, runs, family_of, active_run_id=None):
+def snapshot(folder, runs, family_of, active_run_id=None, review_run_id=None):
     empty = {"run": None, "images": [], "auto_enable": False}
     if not folder or not os.path.isdir(folder):
         return empty
     root = os.path.normcase(os.path.realpath(folder))
     owners = image_loss.owner_runs(runs)
     for run in runs:  # history.runs() returns newest first
+        if review_run_id is not None and run.get("id") != review_run_id:
+            continue
         other = str(run.get("image_folder") or "")
         if not other or os.path.normcase(os.path.realpath(other)) != root:
             continue
@@ -63,3 +65,16 @@ def snapshot(folder, runs, family_of, active_run_id=None):
                         "epoch": (data.get("report") or {}).get("epoch")},
                 "images": images, "auto_enable": active}
     return empty
+
+
+def review_snapshot(run, runs, family_of, active_run_id=None):
+    """Pin the explicit run without borrowing another run's rotated log."""
+    if not run or not run.get("image_folder"):
+        return None
+    folder = str(run["image_folder"])
+    if not os.path.isdir(folder) or not getattr(family_of(run.get("family") or ""), "loss_watch", False):
+        return None
+    data = snapshot(folder, runs, family_of, active_run_id=active_run_id, review_run_id=run["id"])
+    return {**data, "review": {"id": run["id"], "name": run.get("lora"), "folder": folder,
+                              "family": run.get("family"),
+                              "ext": (run.get("values") or {}).get("DATASET_CAPTION_EXT")}}

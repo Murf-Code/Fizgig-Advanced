@@ -82,6 +82,23 @@ def eight_bit(im):
     return Image.fromarray((a.astype(np.float32) / 257.0 + 0.5).clip(0, 255).astype(np.uint8), "L")
 
 
+def thumbnail_display(im):
+    """Prepare a preview without losing 16-bit greyscale PNG color-key transparency."""
+    is_png = im.format == "PNG"
+    im = upright(im)
+    preview = eight_bit(im)
+    key = im.info.get("transparency")
+    if preview is not im and is_png and isinstance(key, int):
+        import numpy as np
+        from PIL import Image
+
+        # Compare the original sample values; different 16-bit samples can round
+        # to the same 8-bit grey. Give Pillow alpha before it downsizes the image.
+        alpha = np.not_equal(np.asarray(im), key).astype(np.uint8) * 255
+        preview.putalpha(Image.fromarray(alpha))
+    return srgb(preview)
+
+
 def png_carries_orientation(path) -> bool:
     """Return whether a PNG may contain EXIF orientation (or is uncertain).
 

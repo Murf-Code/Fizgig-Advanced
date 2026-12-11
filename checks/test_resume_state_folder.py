@@ -8,8 +8,9 @@ from fizgig.families import checks
 def _state(d, name):
     s = d / name
     s.mkdir()
-    for f in ("lora.safetensors", "optimizer.pt", "training_state.json"):
+    for f in ("lora.safetensors", "optimizer.pt"):
         (s / f).write_bytes(b"x")
+    (s / "training_state.json").write_text('{"epoch": 1}')
     return s
 
 

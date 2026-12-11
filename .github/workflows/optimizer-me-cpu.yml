@@ -1,0 +1,136 @@
+name: ME optimizer CPU checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fizgig-wip, test/refined-int4-integration, test/layered-training-ux]
+    paths:
+      - '.github/workflows/optimizer-me-cpu.yml'
+      # Optimizer construction and replay depend on shared trainer, metadata,
+      # model-family and backend code, not only the optimizer implementation.
+      - 'src/fizgig/training/**'
+      - 'src/fizgig/families/**'
+      - 'src/fizgig/krea2/**'
+      - 'src/fizgig/utils/device.py'
+      - 'src/fizgig/utils/gpu_backend.py'
+      - 'checks/conftest.py'
+      - 'checks/requirements.txt'
+      - 'checks/test_*muon*.py'
+      - 'checks/test_*polora*.py'
+      - 'checks/test_*polaris*.py'
+      - 'checks/test_memory_budget.py'
+      - 'checks/test_krea2_global_replay.py'
+      - 'checks/test_state_safety.py'
+      - 'checks/test_refined_int4_launch.py'
+      - 'checks/test_vram_planner.py'
+      - 'src/fizgig/web/static/app.js'
+      - 'checks/test_optimizers*.py'
+      - 'checks/test_optimizer_me_choices.py'
+      - 'checks/test_lr_hint_optimizer.py'
+      - 'checks/test_vesper_wip_integration.py'
+      - 'src/fizgig/web/server.py'
+      - 'src/fizgig/web/batch_plan.py'
+  pull_request:
+    branches: [fizgig-wip]
+    paths:
+      - '.github/workflows/optimizer-me-cpu.yml'
+      - 'src/fizgig/training/**'
+      - 'src/fizgig/families/**'
+      - 'checks/**'
+
+jobs:
+  optimizer-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            checks/requirements.txt
+            .github/workflows/optimizer-me-cpu.yml
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+      - name: ME optimizer factory, parity, state continuation and memory policy
+        run: |
+          python -c "import torch; print(torch.__version__); assert not torch.cuda.is_available()"
+          python -m pytest -v checks/test_muon_me_integration.py checks/test_polaris_me_integration.py checks/test_memory_budget.py
+      - name: Krea 2 ME replay lifecycle
+        run: |
+          python -m pytest -q checks/test_krea2_global_replay.py
+          python -m pytest -q checks/test_state_safety.py -k selective_anchor_checkpoint_payload_roundtrip
+
+  optimizer-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            checks/requirements.txt
+            .github/workflows/optimizer-me-cpu.yml
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+      - name: Existing optimizer regression checks
+        run: |
+          python -m pytest -q checks/test_muon_batched_lerp.py checks/test_polora_skip.py checks/test_polora_stacked.py checks/test_polora_adaptive.py checks/test_optimizers.py checks/test_optimizers_upstream.py checks/test_polora_boxes.py checks/test_optimizer_tooltips.py
+
+  optimizer-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            checks/requirements.txt
+            .github/workflows/optimizer-me-cpu.yml
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+      - name: Refined INT4 launch and shared planner integration
+        run: |
+          python -m pytest -q checks/test_refined_int4_launch.py checks/test_vram_planner.py
+          node --check src/fizgig/web/static/app.js
+      - name: UI branch optimizer choices and learning-rate hints
+        run: python -m pytest -q checks/test_optimizer_me_choices.py checks/test_lr_hint_optimizer.py
+      - name: Vesper-ME trainer entry, resume and probe guards
+        run: python -m pytest -q checks/test_vesper_wip_integration.py
+
+  # Preserve the existing required check name; a skipped or cancelled shard
+  # must not satisfy the gate.
+  optimizer-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [optimizer-replay, optimizer-regressions, optimizer-integration]
+    if: ${{ always() }}
+    steps:
+      - name: Require all optimizer shards to pass
+        env:
+          REPLAY: ${{ needs.optimizer-replay.result }}
+          REGRESSIONS: ${{ needs.optimizer-regressions.result }}
+          INTEGRATION: ${{ needs.optimizer-integration.result }}
+        run: |
+          echo "Replay: $REPLAY; regressions: $REGRESSIONS; integration: $INTEGRATION"
+          test "$REPLAY" = success && test "$REGRESSIONS" = success && test "$INTEGRATION" = success

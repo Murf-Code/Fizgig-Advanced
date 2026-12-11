@@ -4,9 +4,10 @@ and Preferences keys, ComfyUI-compatible kohya keys like the original's, and its
 a fresh cache, never mixed with the original's). Facts are the original trainer's (training/trainer.py,
 klein/model_utils.py, networks/lora_klein.py), cited per value.
 """
-from fizgig.training.optimizers import MUON_DEFAULT_ARGS
-from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, LoRAFormat, ModelFile, SamplingSettings
+from fizgig.training.optimizer_metadata import MUON_DEFAULT_ARGS
+from fizgig.families.description import GENERAL_NEGATIVE, FamilyDescription, FamilyOption, LoRAFormat, ModelFile, SamplingSettings
 from fizgig.training import timestep_spread
+from fizgig.klein.block_layout import picker_groups
 
 _BFL = "black-forest-labs"
 _DOUBLE = ("img_attn.qkv", "img_attn.proj", "img_mlp.0", "img_mlp.2",
@@ -33,6 +34,14 @@ KLEIN = FamilyDescription(
     trigger_attention=True,           # training maps' trigger-word map (an experiment)
     start_lr_bands=(("lora", 3e-5, 1.2e-3),),
     masked_training=True,
+    options=(FamilyOption(
+        key="KLEIN_BACKGROUND_KEPT", label="Background sent through the model (experimental)",
+        choices=(("All", ""), ("Half", "background_kept=0.5"), ("Quarter", "background_kept=0.25")),
+        default="All", section="masks", mode="lora",
+        hint="Keep the subject and its border every step, and sample the outside background. "
+             "With masks and fixed-batch Standard LoRA. Larger batches use individual forwards and one weighted update.",
+        summary="Background: {}",
+    ),),
     timestep_spread=timestep_spread.FLOW,     # Timestep focus presets (the shift's multiple / the curve's width)
     batch_training=True,              # Batch size (Other Options): training_loss_batch, exact per picture
     batch_gb=(0.8, 1.1),            # GB each extra picture takes: fixed, per MP (batch 1 vs 3)
@@ -121,6 +130,7 @@ KLEIN = FamilyDescription(
 
     # Model Area to Train, the old Training tab's areas and their block patterns (lora_trainer_gui.py, Klein's
     # include_patterns): Style trains the style+composition blocks at the late (clean) timesteps 0-400
+    train_block_groups=picker_groups(),
     train_areas=(
         ("Full Model", (), None),
         ("Identity", tuple(f"single_{i}" for i in range(1, 17)), None),

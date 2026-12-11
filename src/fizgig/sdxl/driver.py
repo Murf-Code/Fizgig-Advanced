@@ -140,13 +140,27 @@ class _ProbeProcessor:
         return self.inner(attn, hidden_states, encoder_hidden_states, *args, **kwargs)
 
 
-class SDXLDriver(FamilyDriver):
+from fizgig.training.frozen_block_stream import FrozenBlockStreamDriver
+
+
+class SDXLDriver(FrozenBlockStreamDriver, FamilyDriver):
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from diffusers import UNet2DConditionModel
         unet = single_file_cache_first(UNet2DConditionModel, path, CONFIG_REPO, subfolder="unet", torch_dtype=DTYPE)
         return unet.to(device).eval().requires_grad_(False)
+
+    def stream_blocks(self, dit):
+        # The six deep (1280-wide, ten-layer) attention modules have 60
+        # homogeneous transformer blocks. Do not stream the residual UNet,
+        # convolutions, skip tensors or smaller attention stages.
+        return [block for _, _, path in ATTENTIONS
+                if DEPTH[path.rsplit(".attentions", 1)[0]] == 10
+                for block in dit.get_submodule(path).transformer_blocks]
+
+    def max_blocks_to_swap(self, dit=None):
+        return max(0, (len(self.stream_blocks(dit)) if dit is not None else 60) - 2)
 
     def load_vae(self, path, device):
         """The checkpoint's VAE, or a separate SDXL VAE file (the Preferences override). fp32: SDXL's VAE overflows in
@@ -440,7 +454,7 @@ class SDXLDriver(FamilyDriver):
         attention + MLP is LyCORIS's recommended scope (docs/algorithms/guidelines.md). The checkpoint names the
         blocks in LDM layout; the saved file keeps it, text encoders and VAE included, so it loads as a checkpoint."""
         from fizgig.families.ft import FTSpec
-        return FTSpec(blocks=tuple(f"{p}.transformer_blocks" for _i, _l, p in ATTENTIONS),
+        return FTSpec(blocks=tuple(f"{p}.transformer_blocks" for _i, _l, p in ATTENTIONS), streams=False,
                       components=("attn1", "attn2", "ff.net.0", "ff.net.2"),
                       always_on=tuple(f"{p}.{m}" for _i, _l, p in ATTENTIONS for m in ("proj_in", "proj_out")),
                       file_prefix="model.diffusion_model.",

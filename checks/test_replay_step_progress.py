@@ -46,3 +46,43 @@ def test_missing_rate_does_not_accept_unrelated_progress_bars():
     assert parse_tqdm_progress_line("sampling: 5/8 [00:10<?, ?it/s]") is None
     assert parse_tqdm_progress_line("steps: 1/10 [?]")["step"] == 1
     assert parse_tqdm_progress_line("steps: 1/10 [00:10<?, ?it/s]")["step"] == 1
+
+
+def test_nested_training_activity_preserves_parent_and_ignores_progress():
+    from fizgig.training.progress import TrainingActivity
+    a = TrainingActivity()
+    assert a.consume("INFO:trainer:[training-activity] start sampling")
+    assert a.current == "sampling"
+    assert a.consume("INFO:trainer:[training-activity] start checkpoint")
+    assert a.current == "checkpoint"
+    assert not a.consume("steps: 50%|###| 5/10 [00:01<?, ?it/s]")
+    assert a.current == "checkpoint"
+    assert a.consume("[training-activity] end checkpoint")
+    assert a.current == "sampling"
+    assert a.consume("[training-activity] end sampling")
+    assert a.current == ""
+    a.consume("[validation] check started")
+    assert a.current == "validation"
+    a.consume("[validation] check finished")
+    assert a.current == ""
+    a.consume("[training-activity] start restore-save")
+    a.reset()
+    assert a.current == ""
+
+
+def test_activity_decorator_closes_even_on_failure(caplog):
+    import logging
+    import pytest
+    from fizgig.training.progress import training_activity, TrainingActivity
+    caplog.set_level(logging.INFO)
+    @training_activity(logging.getLogger(__name__), "checkpoint")
+    def fail():
+        raise RuntimeError("disk")
+    with pytest.raises(RuntimeError, match="disk"):
+        fail()
+    a = TrainingActivity()
+    for rec in caplog.records:
+        a.consume(rec.getMessage())
+    assert a.current == ""
+    assert [rec.getMessage() for rec in caplog.records][-2:] == [
+        "[training-activity] start checkpoint", "[training-activity] end checkpoint"]

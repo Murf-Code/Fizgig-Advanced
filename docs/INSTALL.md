@@ -23,7 +23,7 @@ Fizgig ships as a ready-made cloud image: the whole app in a browser tab, not a 
 - **Disk** — ~10 GB for the venv, plus ~40 GB for model files.
 - **Full fine-tuning** (experimental, every model; Flux 3 Image Klein, Krea 2 and MiniMax H3 in the guides) — see [Full fine-tuning](#full-fine-tuning).
 - **Visual Studio Build Tools** (Windows only) — for InsightFace and the torch.compile speedup: **[aka.ms/vs/17/release/vs_BuildTools.exe](https://aka.ms/vs/17/release/vs_BuildTools.exe)**, tick **"Desktop development with C++"**. Without it everything works except the compile speedup.
-- **Microsoft Edge WebView2 Runtime** (Windows 10) — Fizgig's app window runs on it. Windows 11 has it built in, but it isn't always installed on Windows 10. If the window opens white, install it from **[developer.microsoft.com/microsoft-edge/webview2](https://developer.microsoft.com/microsoft-edge/webview2/)** (the **Evergreen Bootstrapper**). Without it, Fizgig opens in your browser instead.
+- **Microsoft Edge WebView2 Runtime** (Windows 10) — Fizgig's app window runs on it. Windows 11 has it built in, but it isn't always installed on Windows 10. If the window opens white, install it from **[developer.microsoft.com/microsoft-edge/webview2](https://developer.microsoft.com/microsoft-edge/webview2/)** (the **Evergreen Bootstrapper**). Without it, or if it's broken, Fizgig opens in your browser instead (the app's log says why); closing that fallback browser then closes Fizgig after an idle interval, once training, queued runs and detected background work have finished. Explicit browser launches are unaffected. If reinstalling WebView2 doesn't bring the window back, uninstall it first, then install it again.
 
 ### System RAM
 
@@ -150,6 +150,27 @@ NVIDIA uses `pynvml` / `nvidia-smi`; the AMD readers (`vram_monitor.read_amd_gpu
 ### Helper models
 
 Three small models download on first use: InsightFace `buffalo_l` (~300 MB, during install), Florence-2 (~500 MB–1.5 GB, first AI caption), the WD EVA02 tagger (1.3 GB, first booru tagging), JoyCaption Beta One (16 GB, first used), and Helsinki-NLP `opus-mt-en-zh` (~300 MB, first bilingual translation). If you use the furry / anime face backends, two more download on first use: the deepghs anime head model (~40 MB) and DINOv2-base (~350 MB). See [face backends](FACE_BACKENDS.md).
+
+### Update only the default assets for your models
+
+By default, the updater fetches missing preview LoRAs and training adapters for Krea 2,
+Qwen Image 2.1, and MiniMax H3 even if you haven't set those models up yet. To fetch these
+default assets only for the models configured in Preferences, set
+`FIZGIG_UPDATE_MY_MODELS_ONLY=1` before running the updater.
+
+```powershell
+$env:FIZGIG_UPDATE_MY_MODELS_ONLY = "1"
+.\update_fizgig.bat
+```
+
+```bash
+FIZGIG_UPDATE_MY_MODELS_ONLY=1 ./update_fizgig.sh
+```
+
+The update names the files it skips. It does not delete existing downloads or touch unused model
+paths. Shared updater assets are still checked; the setting does not change explicit downloads
+or first-use fetching. On Windows the example applies to the current PowerShell session; use
+`Remove-Item Env:FIZGIG_UPDATE_MY_MODELS_ONLY` to unset it in that session.
 
 ## Model downloads
 

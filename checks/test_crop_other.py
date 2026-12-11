@@ -187,8 +187,8 @@ def test_page_wiring():
 JS = r"""
 const {JSDOM} = require("jsdom"); const fs = require("fs");
 const html = fs.readFileSync(process.env.STATIC + "/index.html", "utf8");
-const card = html.match(/<div class="section-card">\s*<div class="card-title">1 · What to do[\s\S]*?<div class="section-card">\s*<div class="card-title">2 ·/)[0];
-const dom = new JSDOM("<body>" + card + "<button id='prepRun'></button><button id='prepTest'></button><div id='prepState'></div></div></body>");
+// Use the real page markup without running its scripts or loading resources.
+const dom = new JSDOM(html, {url:"http://localhost/"});
 global.window = dom.window; global.document = dom.window.document;
 const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
@@ -288,7 +288,9 @@ def test_page_test_button_words_and_hover():
 def test_test_button_one_source_of_truth():
     html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
     js = open(os.path.join(STATIC, "app.js"), encoding="utf-8").read()
-    assert 'id="prepTest">Test the crop on one photo…</button>' in html and "Test face detection" not in html
+    assert html.count('id="prepTest"') == 1 and "Test face detection" not in html
+    assert 'id="prepTest" title="Preview a crop without saving any changes">Test crop…</button>' in html
+    assert '"Test the crop on one photo…"' in js
     assert js.count('$("prepTest").disabled =') == 1                   # only prepFindShow sets it
     assert '$("prepRun").title = S.prep.running ? "" : prepBlocked();' in js
 

@@ -572,6 +572,9 @@ class FamilyDescription:
     # block)}; the peak may instead be ((megapixels, GB), ...) points, interpolated for the run's resolution.
     # {} = Auto just takes the first precision
     train_memory: dict = field(default_factory=dict)
+    swap_supported: bool = True  # Torch-free UI capability; checked against each registered driver in tests
+    swap_capacity: Optional[int] = None  # when swap units differ from LoRA block-map groups
+    swap_auto_qualified: bool = True  # new swap implementations require measured GPU qualification
     own_plan: bool = False            # no train_memory: the driver plans precision + swap itself (plan_run, plan_pictures)
     # the same figures for a card under 20 GB, where the trainer parks the model for each preview's decode and caps the
     # preview at 768 px (train._small_card_previews) - so train_memory's big-card preview peak doesn't apply there.
@@ -797,6 +800,7 @@ class FamilyDescription:
     # (0-1, 0 = clean) fills the Timestep Range. The first entry is the default; the Training tab adds "Custom" (pick
     # blocks) and shows the Timestep Range (0-1000) for a family that has areas. () = neither control
     train_areas: tuple = ()
+    train_block_groups: tuple = ()  # Torch-free picker labels and block IDs, if declared
     # Timestep focus (fizgig.training.timestep_spread): the presets the Training tab offers, as its keys ("default"
     # first). Opt in, so a family added later never gets a dropdown its driver can't honour; () = no dropdown (MOSS-
     # Image and MiniMax H3 have their own Clean-end share, ACE-Step its own schedules)
@@ -832,7 +836,7 @@ class FamilyDescription:
     def lr(self) -> str:
         """The family's default standard-LoRA learning rate (e.g. '1e-4' or '5e-5')."""
         for _name, pr in self.presets or ():
-            if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "polora",
+            if (str(pr.get("OPTIMIZER_TYPE") or "").lower() not in ("automagic3", "automagic4", "prodigy", "polora", "polaris_me",
                                                                     "lora_tsd")
                     and not pr.get("FAMILY_SLIDER") and not pr.get("FAMILY_FT") and pr.get("LEARNING_RATE")):
                 v = float(pr["LEARNING_RATE"])
@@ -982,7 +986,7 @@ class FamilyDescription:
             "cache_latents_script": self.cache_script,
             "cache_text_script": self.cache_script,
             "use_fizgig_venv": True,
-            "blocks_swap_max": max(0, self.n_blocks - 2),
+            "blocks_swap_max": max(0, self.n_blocks - 2) if self.swap_capacity is None else self.swap_capacity,
             "fp8_text_encoder_flag": None,
             "uses_clip": False,
             "uses_t5": False,

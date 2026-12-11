@@ -76,9 +76,31 @@ def test_seg_in_the_log(tmp_path):
 def test_trainer_wiring():
     src = open(os.path.join(ROOT, "families", "train.py"), encoding="utf-8").read()
     assert '_vsnap = os.path.join(output_dir, f".fizgig_val_{output_name}.pt")' in src
-    assert "_vs = validator.restore(_vsnap)" in src and "os.remove(_vsnap)" in src
+    assert 'validator.restore(run_metadata_path(_vsnap, best_run_id + ":" + _token))' in src
+    assert 'validator.snapshot_path = run_metadata_path(_vsnap, best_run_id + ":" + validation_snapshot_token)' in src
+    assert "validator.seg = max(validator.seg, _prior_seg + 1)" in src
     assert "seg=validator.seg," in src and "groups=getattr(validator" in src
-    assert 'so the validation line starts a new "' in src and 'section from epoch {start_epoch + 1}.' in src
+    assert 'section from epoch {start_epoch + 1}.' in src
+
+
+def test_similarly_named_runs_do_not_share_validation_snapshot(tmp_path):
+    from fizgig.training.best_checkpoint import run_metadata_path
+
+    shared = str(tmp_path / ".fizgig_val_same_name.pt")
+    token = "a" * 32
+    first_path = run_metadata_path(shared, "first:" + token)
+    second_path = run_metadata_path(shared, "second:" + token)
+    assert first_path != second_path
+    first = FixedValidation(KEYS, images=3, seed=7)
+    first.snapshot_path = first_path
+    _fill(first, 1.0)
+    second = FixedValidation(KEYS, images=3, seed=7)
+    assert second.restore(second_path) == "none" and not second.batches
+    second.snapshot_path = second_path
+    _fill(second, 2.0)
+    resumed = FixedValidation(KEYS, images=3, seed=7)
+    assert resumed.restore(first_path) == "kept"
+    assert all(float(b["cond__c"][0, 0]) == 1.0 for b in resumed.batches.values())
 
 
 def test_chart_never_joins_sections():

@@ -28,11 +28,21 @@ const CaptionStudioTrainingPicks = (() => {
       h=Math.imul(h^b,0x01000193)>>>0;
     return h.toString(16).padStart(8,"0");
   };
+  // Same option boundary and numeric range as families/sample_prompts.py.
+  function splitPreviewSeed(line) {
+    const text=String(line||"").trim(), max="9223372036854775807";
+    const hit=text.match(/[ 	]+--seed(?:[ 	]+|=)([0-9]+)$/);
+    const digits=hit?.[1].replace(/^0+/,"")||"0";
+    const valid=hit && (digits.length<max.length || (digits.length===max.length && digits<=max));
+    return valid ? {text:text.slice(0,hit.index).trimEnd(),suffix:hit[0]} : {text,suffix:""};
+  }
   const prompt = caption => String(caption||"").replace(/\s+/g," ").trim()
     .split(" --")[0].trim();
   const eligibleLines = raw => String(raw||"").split(/\r?\n/).map((text,rawIndex)=>{
-    const clean=text.trim(),p=clean&&!clean.startsWith("#")?clean.split(" --")[0].trim():"";
-    return {text,p,rawIndex};
+    const clean=text.trim(), entry=clean&&!clean.startsWith("#")?splitPreviewSeed(clean):{text:"",suffix:""};
+    const tail=entry.text.indexOf(" --");
+    const p=(tail<0?entry.text:entry.text.slice(0,tail)).trim();
+    return {text,p,suffix:(tail<0?"":entry.text.slice(tail))+entry.suffix,seedSuffix:entry.suffix,rawIndex};
   }).filter(row=>!!row.p);
   const hasPair = (pairs,name) => pairs.some(p=>norm(p?.image)===norm(name));
   function toggleSamples(rawPrompts,rawPairs,images) {
@@ -54,7 +64,7 @@ const CaptionStudioTrainingPicks = (() => {
       const removed=new Set();
       for(const p of auto) {
         const row=semantic[p.index];
-        if(row&&hash(row.p)===p.hash)removed.add(row.rawIndex);
+        if(row&&!row.seedSuffix&&hash(row.p)===p.hash)removed.add(row.rawIndex);
       }
       const removedIndices=[...removed].sort((a,b)=>b-a);
       for(const idx of removedIndices)lines.splice(idx,1);
@@ -80,6 +90,6 @@ const CaptionStudioTrainingPicks = (() => {
     }
     return {removing,changed,skipped,prompts:lines.join("\n"),pairs};
   }
-  return Object.freeze({names,present,toggleValidation,hash,eligibleLines,hasPair,toggleSamples});
+  return Object.freeze({names,present,toggleValidation,hash,splitPreviewSeed,eligibleLines,hasPair,toggleSamples});
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=CaptionStudioTrainingPicks;

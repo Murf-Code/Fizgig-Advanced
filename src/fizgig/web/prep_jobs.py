@@ -4,15 +4,21 @@ fizgig/dataset/prep.py - the same code the desktop app's Image Prep tab runs. Fa
 finder and look match Image Prep's face settings pick (face_utils: InsightFace / YOLO / Auto, ArcFace / DINOv2).
 """
 import base64
+from contextlib import contextmanager
 import io
 import json
 import os
 import threading
 import time
 
-from fizgig.dataset import prep
-from fizgig.utils.image import flatten
+from fizgig.dataset import prep, prep_progress
 from fizgig.utils.upright import upright
+
+
+def flatten(image, background=(255, 255, 255)):
+    """Defer the tensor-backed image module until an actual Prep operation."""
+    from fizgig.utils.image import flatten as flatten_image
+    return flatten_image(image, background)
 
 _lock = threading.Lock()
 _job = {"state": "idle", "log": "", "folder": "", "started": 0.0}
@@ -135,8 +141,7 @@ def save_face_settings(b):
         m = str(b["yolo_model"] or "").strip().strip('"')
         full = m if not m or os.path.isabs(m) else os.path.join(F._HERE, m)
         if m and not (full.lower().endswith(".onnx") and os.path.isfile(full)):
-            raise ValueError("Pick an .onnx face model on the Fizgig computer. docs/FACE_BACKENDS.md explains how to "
-                             "make one from a .pt file.")
+            raise ValueError("Choose an existing ONNX face model, or select a local .pt file in Image Prep to convert.")
         ch["face_yolo_model"] = m
     if isinstance(b.get("detectors"), dict):        # Body-part and watermark detectors: {key: .onnx path or ""}
         from fizgig.dataset import detectors
@@ -188,11 +193,41 @@ def busy() -> bool:
         return _job["state"] == "running" or _look["state"] == "running"
 
 
+@contextmanager
+def _reserve_prep():
+    """Serialize prep and detector reservations in both directions."""
+    from fizgig.dataset import detector_import, watermark_install
+    with watermark_install.start_lock:
+        if (detector_import.status()["state"] == "running"
+                or watermark_install.status()["state"] == "running"):
+            raise ValueError("Wait for the current YOLO detector conversion or installation to finish.")
+        with _lock:
+            yield
+
+
 # ---- a prep run -------------------------------------------------------------------------------------------------
 def status(since=0):
     with _lock:
         log = _job["log"]
-        return {"state": _job["state"], "folder": _job["folder"], "log": log[since:], "size": len(log)}
+        return {"state": _job["state"], "folder": _job["folder"], "log": log[since:], "size": len(log),
+                "kind": _job.get("kind", ""), "started": _job.get("started", 0.0),
+                "progress": dict(_job.get("progress", {}))}
+
+
+def _progress(done, total):
+    with _lock:
+        p = _job["progress"]
+        p.update(done=done, total=total)
+
+
+def _phase(label, offset=0, extra=0, total=None):
+    with _lock:
+        _job["progress"] = {"done": 0, "total": total, "label": label, "offset": offset, "extra": extra}
+
+
+def _with_progress(work):
+    with prep_progress.reporting(_progress):
+        work()
 
 
 def _log(text):
@@ -390,12 +425,13 @@ def start(folder, mode, mp, face_label, padding, replace, find="", captions=None
         else (None, "")
     if mode in prep.FACE_MODES and not words and not faces_available():
         raise ValueError("Face detection isn't installed on this machine: run install_fizgig.py to add it.")
-    with _lock:
+    with _reserve_prep():
         if _job["state"] == "running":
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
             raise ValueError("The Look Filter is scanning. Wait for it to finish.")
-        _job.update(state="running", log="", folder=folder, started=time.time())
+        _job.update(state="running", log="", folder=folder, started=time.time(), kind="prep",
+                    progress={"done": 0, "total": None, "label": mode, "offset": 0, "extra": 0})
 
     def work():
         try:
@@ -418,7 +454,7 @@ def start(folder, mode, mp, face_label, padding, replace, find="", captions=None
             end = "failed"
         with _lock:
             _job["state"] = end
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=_with_progress, args=(work,), daemon=True).start()
     return {"ok": True}
 
 
@@ -580,7 +616,7 @@ def look_scan(folder, baselines):
     files = prep.look_files(folder)
     if not files:
         raise ValueError("No pictures in the training folder.")
-    with _lock:
+    with _reserve_prep():
         if _look["state"] == "running":
             raise ValueError("A scan is already going.")
         if _job["state"] == "running":
@@ -699,19 +735,35 @@ def _heads_for(kind):
 
 
 def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who="photo", watermarks=False,
-                wm_only=False, wm_trace=""):
+                wm_only=False, wm_trace="", rmbg=None):
     """Masks for every picture in the training folder (dataset/automask.py), as a prep run: the same log and state.
     sam: {"path", "include", "exclude", "drawn"} to make them with SAM 3.1 from words instead (dataset/sammask.py).
     who: the quick finder's "Who's in your pictures" (dataset/charmask.py WHO). watermarks: Mask watermarks - after the
     masks are made, the watermark detectors' finds are painted out of each picture's mask (dataset/detectors.py).
     wm_only: Just hide the watermarks - all white with the watermarks black, no finder or SAM loaded.
-    wm_trace: SAM 3.1's file, to trace each watermark's shape inside its box ("" = the full boxes)."""
+    wm_trace: SAM 3.1's file, to trace each watermark's shape inside its box ("" = the full boxes).
+    rmbg: {"variant", "kind", "threshold", "grow", "feather", "megapixels", "refinish"} to make soft masks with
+    RMBG-3.0 instead (dataset/rmbgmask.py); refinish remakes them from the saved mattes, no model."""
     from fizgig.dataset import automask, charmask
     from fizgig.user_data import MODELS_DIR
     if not folder or not os.path.isdir(folder):
         raise ValueError("Choose the training folder on the Start tab first.")
+    if wm_only or watermarks:
+        from fizgig.dataset import watermark_install
+        setup = watermark_install.info()
+        if setup["fetch"]["state"] == "running":
+            raise ValueError("Wait for the watermark detector installation to finish.")
+        if not setup["ready"]:
+            raise ValueError("Install or enable a watermark detector on the masks card first.")
     if wm_only:
-        sam, subject_only, watermarks = None, False, False
+        sam, subject_only, watermarks, rmbg = None, False, False, None
+    elif rmbg is not None:
+        from fizgig.dataset import rmbgmask
+        rmbgmask.settings(rmbg.get("kind") or "subject", rmbg.get("threshold"), rmbg.get("grow"), rmbg.get("feather"))
+        why = "" if rmbg.get("refinish") else rmbgmask.why_not(MODELS_DIR, rmbg.get("variant") or "fp8")
+        if why:
+            raise ValueError(why)
+        sam, subject_only = None, False
     elif sam is not None:
         if not sam.get("path"):
             raise ValueError("SAM 3.1 isn't here yet: press Download on the masks card.")
@@ -727,18 +779,22 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                          "folder (the last card on this tab) first.")
     if subject_only and not faces_available():
         raise ValueError("Face detection isn't installed on this machine: run install_fizgig.py to add it.")
-    with _lock:
+    with _reserve_prep():
         if _job["state"] == "running":
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
             raise ValueError("The Look Filter is scanning. Wait for it to finish.")
-        _job.update(state="running", log="", folder=folder, started=time.time())
+        _job.update(state="running", log="", folder=folder, started=time.time(), kind="mask",
+                    progress={"done": 0, "total": len(prep.image_files(folder)) if wm_only else len(automask.pictures(folder)), "label": "Watermark masking" if wm_only else "Subject masking",
+                              "offset": 0, "extra": len(prep.image_files(folder)) if watermarks else 0})
     from fizgig.dataset.masks import STOP
     STOP.clear()
 
     def work():
         try:
-            what = "just the watermarks hidden (everything else is learned)" if wm_only else (f"with SAM 3.1, {', '.join(sam['include'])}"
+            what = "just the watermarks hidden (everything else is learned)" if wm_only else \
+                ("with RMBG-3.0 (soft mattes" + (", remade from the saved mattes" if rmbg.get("refinish") else "")
+                 + ")") if rmbg is not None else (f"with SAM 3.1, {', '.join(sam['include'])}"
                     + (f" without {', '.join(sam['exclude'])}" if sam["exclude"] else "")
                     + (" (drawn or furry characters)" if sam.get("drawn") else "")) if sam is not None \
                 else (charmask.KIND_LABELS_DRAWN[kind] if who == "drawn" else automask.KINDS[kind]).lower() \
@@ -748,6 +804,12 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                  + (" - only your subject where there are several people" if subject_only else "")
                  + (" (replacing masks already there)" if overwrite else " (masks already there are kept)") + "\n\n")
             subject = det = None
+            wm = []
+            if wm_only or watermarks:
+                from fizgig.dataset import detectors
+                wm = detectors.watermark_models(log=_log)
+                if not wm:
+                    raise ValueError("No enabled watermark detector could be loaded. Check the detector files.")
             if subject_only:
                 emb = face_embedder()
                 vecs = [v for v in (emb.embed_pil(_open_rgb(b))[0] for b in bases) if v is not None]
@@ -755,12 +817,18 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                     raise ValueError("no face found in the Look Filter's baselines")
                 subject, det = ((lambda crop: emb.embed_pil(crop)[0]), vecs), _face_detector()
             if wm_only:
-                from fizgig.dataset import detectors
-                wm = detectors.watermark_models(log=_log)
-                if not wm:
-                    raise ValueError("no watermark detector is installed or switched on (YOLO detectors section)")
                 c = detectors.watermarks_only_folder(folder, wm, overwrite=overwrite, log=_log,
                                                      tracer=_wm_tracer(wm_trace))
+            elif rmbg is not None:
+                from fizgig.dataset import rmbgmask
+                edges = {"kind": rmbg.get("kind") or "subject", "threshold": rmbg.get("threshold"),
+                         "grow": rmbg.get("grow") or 0, "feather": rmbg.get("feather") or 0}
+                if rmbg.get("refinish"):
+                    c = rmbgmask.refinish_folder(folder, overwrite=True, log=_log, **edges)
+                else:
+                    c = rmbgmask.make_folder(folder, MODELS_DIR, variant=rmbg.get("variant") or "fp8",
+                                             overwrite=overwrite, megapixels=float(rmbg.get("megapixels") or 1.0),
+                                             log=_log, **edges)
             elif sam is not None:
                 from fizgig.dataset import sammask
                 c = sammask.make_folder(folder, sam["include"], sam["exclude"], sam["path"], overwrite=overwrite,
@@ -776,16 +844,18 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                                              detector=det, log=_log, who=who, characters=chars, heads=heads)
                 finally:
                     chars.close()
-            if watermarks and not c.get("stopped"):
-                from fizgig.dataset import detectors
-                wm = detectors.watermark_models(log=_log)
-                if wm:
-                    _log("\nMasking watermarks...\n")
-                    detectors.watermark_folder(folder, wm, log=_log, tracer=_wm_tracer(wm_trace))
-                else:
-                    _log("\nMask watermarks is on, but neither watermark model is installed - none masked.\n")
+            if watermarks and not c.get("stopped") and not STOP.is_set():
+                _log("\nMasking watermarks...\n")
+                with _lock:
+                    offset = _job["progress"]["done"]
+                _phase("Watermark exclusions", offset=offset, total=len(prep.image_files(folder)))
+                detectors.watermark_folder(folder, wm, log=_log, tracer=_wm_tracer(wm_trace))
             st = c.get("stopped")
-            _log((f"\nStopped after {st[0]} of {st[1]} pictures: " if st else "\nDone: ") + f"{c['made']} mask(s) written"
+            with _lock:
+                progress = dict(_job["progress"])
+            incomplete = progress["total"] is None or progress["done"] < progress["total"] or bool(progress["extra"])
+            stopped = bool(st) or (STOP.is_set() and incomplete)
+            _log((f"\nStopped after {st[0]} of {st[1]} pictures: " if st else "\nStopped: " if stopped else "\nDone: ") + f"{c['made']} mask(s) written"
                  + (f", {c['kept']} already there kept" + (" (no watermark found)" if wm_only else "") if c["kept"] else "")
                  + (f", {c['no_person']} picture(s) with " + ("no watermark found (no mask, they train as normal)"
                     if wm_only else "nothing to mask") if c["no_person"] else "")
@@ -796,13 +866,13 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None, who
                  + ". Check them on the Captions tab (Show mask); paint over any that are wrong.\n"
                  + ("To remake the ones kept, tick Replace masks already there and press Make masks again.\n"
                     if c["kept"] and not wm_only else ""))
-            end = "done"
+            end = "stopped" if stopped else "done"
         except Exception as e:
             _log(f"\nERROR: making masks failed — {type(e).__name__}: {e}\n")
             end = "failed"
         with _lock:
             _job["state"] = end
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=_with_progress, args=(work,), daemon=True).start()
     return {"ok": True}
 
 

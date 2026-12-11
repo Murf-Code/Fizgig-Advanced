@@ -76,7 +76,21 @@ def test_a_box_writes_its_word_into_the_args():
     assert 'POLORA_BOXES = {POLORA_MAGNITUDE: "magnitude_scale", POLORA_CURVATURE: "curvature_beta", ' \
            'POLORA_COMPILE: "compile"}' in src
     assert "function choiceText(r, c)" in src and "function choiceTip(r, c)" in src
-    assert "text: choiceText(r, c)" in src
+    # Execute the real schema choice renderer, including the Vesper display override.
+    helpers = re.search(r"function choiceText\(r, c\) \{.*?\n\}\nfunction choiceTip\(r, c\) \{.*?\n\}", src, re.S).group()
+    renderer = re.search(r"for \(const c of opts\) \{\s*const o = el\(.*?input.append\(o\);\s*\}", src, re.S).group()
+    js = helpers + """
+const r = {choice_labels: {polora: "PoLoRA"}, choice_tips: {polora: "PoLoRA help"}};
+const opts = ["polora", "vesper_me", "adamw"];
+const rendered = [];
+const input = {append: o => rendered.push(o)};
+const el = (tag, attrs) => ({tag, ...attrs});
+""" + renderer + "\nconsole.log(JSON.stringify(rendered));"
+    options = json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout)
+    assert [(o["value"], o["text"]) for o in options] == [
+        ("polora", "PoLoRA"), ("vesper_me", "Vesper-ME"), ("adamw", "adamw")]
+    assert options[0]["title"] == "PoLoRA help"
+    assert "Round 13" in options[1]["title"]
 
 
 def _standard_lora(desc):
@@ -168,3 +182,19 @@ def test_krea2_polora_preset_uses_rank_16_and_50_epochs():
     assert (op.get("NETWORK_DIM"), op.get("NETWORK_ALPHA"), op.get("MAX_TRAIN_EPOCHS")) == (
         std.get("NETWORK_DIM"), std.get("NETWORK_ALPHA"), std.get("MAX_TRAIN_EPOCHS"))
     assert (op.get("NETWORK_DIM"), op.get("NETWORK_ALPHA"), op.get("MAX_TRAIN_EPOCHS")) == (8, 8, 30)
+
+
+@pytest.mark.parametrize("opt,args,expected", [
+    ("polora", "", "1.0"), ("polaris_me", "", "3"),
+    ("lora_tsd", "", "1.0"), ("lora_tsd", "magnitude_scale=2.25", "2.25"),
+    ("lora_tsd", "research_r13=compact magnitude_scale=4", "4"),
+])
+def test_magnitude_is_visible_and_reflects_real_optimizer_args(opt, args, expected):
+    values = {**form.DEFAULTS, "OPTIMIZER_TYPE": opt, "OPTIMIZER_ARGS": args}
+    state = form.state(FAMILIES["krea2"], values)
+    assert "POLORA_MAGNITUDE" not in state["hidden"]
+    assert state["force"].get("POLORA_MAGNITUDE", values["POLORA_MAGNITUDE"]) == expected
+    if opt == "lora_tsd":
+        assert {"POLORA_CURVATURE", "POLORA_COMPILE"} <= set(state["hidden"])
+    src = open(os.path.join(ROOT, "src/fizgig/web/static/app.js"), encoding="utf-8").read()
+    assert 'title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE"' in src

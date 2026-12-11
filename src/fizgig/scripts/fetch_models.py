@@ -231,21 +231,13 @@ def _valid_safetensors(path, min_bytes):
 
 
 def _load_prefs(prefs_file):
-    if os.path.exists(prefs_file):
-        try:
-            with open(prefs_file, encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
+    from fizgig.user_data import read_json
+    return read_json(prefs_file, dict, {})
 
 
 def _save_prefs(prefs_file, prefs):
-    """Atomic — a half-written prefs.json would take the GUI down on next launch."""
-    tmp = prefs_file + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(prefs, f, indent=2)
-    os.replace(tmp, prefs_file)
+    from fizgig.user_data import write_json
+    write_json(prefs_file, prefs)
 
 
 def _incomplete_bytes(models_dir):
@@ -288,6 +280,7 @@ def _download_with_progress(w, models_dir, token, log):
     import threading
     from fizgig.utils import hf_public
 
+    log(f"  [connect] Connecting to Hugging Face for {w.filename}…")
     total = _remote_size(w, token) or int(w.gb * 1024 ** 3)
     held = {}
 
@@ -633,12 +626,87 @@ def fetch(families, models_dir=None, repo_dir=REPO_DIR, token=None, include_opti
     return ok
 
 
+def fetch_refined_int4(models_dir, prefs_file, token=None, log=print, dry_run=False):
+    """Opt-in locked archive only. Never download other Krea 2 assets.
+
+    Verify existing and downloaded bytes against the release identity before linking.
+    A dedicated staging directory keeps unverified downloads out of the final model path.
+    """
+    from fizgig.krea2 import refined_int4_archive as a
+    models_dir = os.path.abspath(models_dir)
+    key = "krea2_refined_int4"
+    original = str(_load_prefs(prefs_file).get(key) or "").strip()
+    if dry_run:
+        log(f"  [plan] {a.ARCHIVE_FILENAME} ({a.ARCHIVE_BYTES} bytes) — optional Refined INT4")
+        return True
+
+    def link(path):
+        latest = _load_prefs(prefs_file)
+        if str(latest.get(key) or "").strip() != original:
+            log("  [have] Verified archive at " + str(path) + "; Preferences changed during download. Choose this file manually.")
+            return False
+        latest[key] = str(path)
+        os.makedirs(os.path.dirname(os.path.abspath(prefs_file)), exist_ok=True)
+        _save_prefs(prefs_file, latest)
+        log("  [done] Verified SHA256 and linked Refined INT4: " + str(path))
+        return True
+
+    candidates = ([os.path.join(REPO_DIR, original)] if original else []) + [
+        os.path.join(models_dir, name) for name in a.ARCHIVE_LOCAL_NAMES]
+    for path in dict.fromkeys(candidates):
+        if not a.available_archive(path):
+            continue
+        log("  [check] Verifying local Refined INT4 archive (SHA256)…")
+        try:
+            verified = a.verify_refined_archive(path)
+        except (OSError, ValueError) as e:
+            log("  [skip] Local archive failed verification: " + str(e))
+            continue
+        return link(verified)
+
+    # Public repositories work without a login. The Hub enforces its own access
+    # restrictions; a cached login or an explicitly supplied token is optional.
+    token = token or os.environ.get("HF_TOKEN") or None
+    staging = os.path.join(models_dir, ".refined_int4_download")
+    os.makedirs(staging, exist_ok=True)
+    w = Weight(key, a.ARCHIVE_REPO, a.ARCHIVE_FILENAME, a.ARCHIVE_BYTES / 2**30,
+               "Locked Refined INT4 projection archive")
+    try:
+        from fizgig.utils import hf_public
+        if EMIT_PROGRESS:
+            got = _download_with_progress(w, staging, token, log)
+        else:
+            got = hf_public.download(repo_id=w.repo, filename=w.path_in_repo, local_dir=staging,
+                                     token=token, log=log)
+        log("  [check] Verifying downloaded Refined INT4 archive (SHA256)…")
+        try:
+            verified = a.verify_refined_archive(got)
+        except (OSError, ValueError):
+            # Discard only a completed, invalid staged file. Otherwise the Hub may
+            # return it from the local cache forever. Never delete a user's file.
+            if os.path.abspath(got) == os.path.abspath(os.path.join(staging, a.ARCHIVE_FILENAME)):
+                try:
+                    os.unlink(got)
+                except OSError:
+                    pass
+            log("  [fail] Refined INT4 checksum or size mismatch; retry to fetch a clean copy.")
+            return False
+        dest = os.path.join(models_dir, a.ARCHIVE_FILENAME)
+        os.replace(verified, dest)
+    except Exception as e:
+        log("  [fail] Refined INT4: " + type(e).__name__ +
+            ". Check the licence, token, network and available disk space; retry to resume.")
+        return False
+    return link(dest)
+
+
 def main():
     p = argparse.ArgumentParser(
         description="Download Fizgig's model files and write them into Preferences.")
     p.add_argument("--family", action="append", choices=["klein", "minimax", "tools", *DESCRIBED],
                    help="Repeatable. Krea 2 needs no HF account; Klein is gated.")
     p.add_argument("--all", action="store_true", help="Every family, including the helper models.")
+    p.add_argument("--refined-int4", action="store_true", help="Fetch only the locked Krea 2 Refined INT4 archive.")
     p.add_argument("--include-optional", action="store_true",
                    help="Also fetch the optional files (Krea 2 Turbo DiT ~13 GB, MiniMax ref2va DiT ~21 GB, "
                         "SDXL's separate VAE, Anima's Turbo LoRA).")
@@ -662,6 +730,14 @@ def main():
             disable_progress_bars()
         except Exception:
             pass
+
+    if a.refined_int4:
+        if a.all or a.family:
+            p.error("--refined-int4 is a separate, opt-in download")
+        from fizgig import user_data
+        user_data.migrate()
+        sys.exit(0 if fetch_refined_int4(a.models_dir or user_data.MODELS_DIR, user_data.PREFS_FILE,
+                                       token=a.token, dry_run=a.dry_run) else 1)
 
     families = ["krea2", "klein", "minimax", "tools"] if a.all else (a.family or [])
     if not families:

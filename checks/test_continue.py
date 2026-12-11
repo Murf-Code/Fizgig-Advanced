@@ -1,9 +1,14 @@
 """Continue on Runs & outputs: a run trains on from its newest save, with its own settings and into its own record; a
 run that trained all its epochs asks how far to go first; a run training here puts it on the queue."""
+import json
 import os
 import time
 
 import pytest
+import torch
+from safetensors.torch import save_file
+
+from fizgig.training.state_safety import seal_state
 
 from fizgig.web import history, server
 from fizgig.web import queue as webqueue
@@ -14,7 +19,12 @@ def _state(out, name, epoch, done=True, age=0):
     os.makedirs(d)
     if done:                                    # the commit marker, written last
         marker = os.path.join(d, "training_state.json")
-        open(marker, "w").close()
+        with open(marker, "w", encoding="utf-8") as f:
+            json.dump({"epoch": epoch, "integrity_version": 1}, f)
+        save_file({"adapter": torch.ones(1)}, os.path.join(d, "lora.safetensors"))
+        torch.save({"state": {}, "param_groups": []}, os.path.join(d, "optimizer.pt"))
+        torch.save({"torch": torch.Generator().manual_seed(1).get_state()}, os.path.join(d, "rng.pt"))
+        seal_state(d)
         if age:                                 # saved that many seconds ago
             os.utime(marker, (time.time() - age, time.time() - age))
     return d
@@ -132,3 +142,29 @@ def test_two_starts_at_once_make_one_run(monkeypatch):
         assert len(calls) == 1 and sum(1 for r in out if "already going" in str(r.get("error"))) == 2
     finally:
         server._run.update(state="idle")
+
+
+def test_run_history_summary_requires_no_saved_files(monkeypatch):
+    rec = {"id": "x", "lora": "mine", "result": "stopped",
+           "curve": [[1, .12]], "values": {"unused": "large"}}
+    monkeypatch.setattr(server, "_continue_point", lambda r: pytest.fail("summary inspected checkpoint"))
+    monkeypatch.setattr(server, "_maps_has", lambda *a: pytest.fail("summary inspected maps"))
+    assert server._run_list_summary(rec) == {
+        "id": "x", "lora": "mine", "result": "stopped", "curve": [[1, .12]]}
+
+
+def test_run_details_only_scan_requested_runs_and_preserve_ownership(monkeypatch, tmp_path):
+    from fizgig.web import image_loss
+    out = str(tmp_path)
+    newest = {"id": "new", "lora": "mine", "output_dir": out, "family": "krea2"}
+    older = {**newest, "id": "old"}
+    other = {**newest, "id": "other", "lora": "other"}
+    checked = []
+    monkeypatch.setattr(image_loss, "owner_runs", lambda rs: {"new": True})
+    monkeypatch.setattr(server, "_continue_point", lambda r, **kwargs: checked.append(r["id"]) or {"done": 4})
+    monkeypatch.setattr(server, "_maps_has", lambda *a: True)
+    details = server._run_list_details([newest, older, other], {"old", "other"})
+    assert [d["id"] for d in details] == ["old", "other"]
+    assert checked == ["other"]
+    assert details[0]["continue"] is None and not details[0]["train_maps"]
+    assert details[1]["continue"] == {"done": 4} and details[1]["train_maps"]

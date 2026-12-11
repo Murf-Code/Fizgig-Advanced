@@ -52,6 +52,15 @@ const edited = Picks.toggleSamples("My carefully edited sample prompt\nUser modi
 assert.equal(edited.prompts,"My carefully edited sample prompt\nUser modified this line");
 assert.deepEqual(edited.pairs,[]);
 
+const editedSeed = Picks.toggleSamples(first.prompts + " --seed 77", first.pairs, [lion]);
+assert.deepEqual(editedSeed.pairs, []);
+assert.equal(editedSeed.prompts, first.prompts + " --seed 77"); // don't delete a manually edited seed
+assert.deepEqual(Picks.splitPreviewSeed("a room --seed 4, muted"), {text:"a room --seed 4, muted", suffix:""});
+assert.deepEqual(Picks.splitPreviewSeed("a room --w 512 --seed 77"),
+  {text:"a room --w 512", suffix:" --seed 77"});
+assert.deepEqual(Picks.eligibleLines("# note\na room --w 512 --seed 77").map(p=>[p.p,p.suffix]),
+  [["a room"," --w 512 --seed 77"]]);
+
 const multiple = Picks.toggleSamples("custom\n# ignore me", [], [lion, fox]);
 const removeBoth = Picks.toggleSamples(multiple.prompts, multiple.pairs, [fox, lion]);
 assert.equal(removeBoth.prompts, "custom\n# ignore me");

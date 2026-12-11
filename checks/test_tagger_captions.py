@@ -251,70 +251,94 @@ def test_server_passes_the_tag_settings():
 JS = r"""
 const {JSDOM} = require("jsdom"); const fs = require("fs");
 const html = fs.readFileSync(process.env.STATIC + "/index.html", "utf8");
-const card = html.match(/<div class="card-title">Settings<\/div>\s*<div class="card-content">\s*<div class="field-hint" id="capFolder">[\s\S]*?Overwrite existing captions[\s\S]*?<\/label>/)[0];
-const dom = new JSDOM("<body><div>" + card + "</div></div><input id='capSongWords'><input type='checkbox' id='capSkipCjk'>" +
-  "<select id='capPerPage'><option>12</option></select></body>");
+const dom = new JSDOM(html, {url:"http://localhost/"});
 global.window = dom.window; global.document = dom.window.document;
 const src = fs.readFileSync(process.env.STATIC + "/app.js", "utf8");
 const fn = (name) => { const i = src.indexOf("function " + name + "("); const a = src.lastIndexOf("\n", i) + 1;
   return src.slice(a, src.indexOf("\n}\n", i) + 3); };
 const line = (re) => src.match(re)[0];
 const code = line(/const \$ = \(id\)[^\n]*\n/) + line(/const el = \(tag[\s\S]*?\n};\n/) +
-  line(/const qwenOn = [^\n]*\n/) + line(/const qwenTask = [^\n]*\n/) + line(/const capTagger = [^\n]*\n/) +
+  line(/const capDesc = [^\n]*\n/) + line(/const capClipLimit = [^\n]*\n/) + line(/const qwenOn = [^\n]*\n/) + line(/const qwenTask = [^\n]*\n/) + line(/const capType = [^\n]*\n/) + line(/const capTagger = [^\n]*\n/) +
   line(/const CAP_MODEL_HINT = [\s\S]*?\n};\n/) + line(/const capExt = [\s\S]*?\n};\n/) +
+  line(/const capFamily=[^\n]*\n/) + line(/const capWorkspaceExt=[^\n]*\n/) +
   fn("capShowModel") + fn("capTagState") + fn("capTagRefresh") + fn("capTagBody") + fn("capJobBody") + fn("capSettings") +
-  fn("fillTasks");
+  fn("fillTasks") + fn("capKindRows") + fn("capExtrasFill") + fn("capExtrasSave") + fn("capOwnRows") + fn("capSentShow") +
+  fn("capInstruction") + fn("capTypeText") + fn("capOwnText") + fn("capExtrasText") + fn("capFolder");
 const posted = [];
-const WD = "WD EVA02 Large v3 tagger (anime tags)", JTP = "JTP-3 Hydra tagger (furry / e621 tags)";
-const taggers = {[WD]: {id: "wd-eva02", path: "/m/wd", gb: 1.2, label: "WD EVA02-Large tagger v3", min_score: 0.6, fetch: {}},
-                 [JTP]: {id: "jtp3", path: "", gb: 1.0, label: "JTP-3 Hydra tagger", min_score: 0.3, fetch: {}}};
+const WD = "WD EVA02 Large v3 (booru tags)", JTP = "JTP-3 Hydra tagger (furry / e621 tags)";
+const opts = JSON.parse(process.env.CAPTION_OPTIONS), taggers = opts.taggers;
 const S = {family: "krea2", imageFolder: "/set", values: {},
-  cap: {tagMin: {}, tagChar: {}, pictures: true, modelHint: "Qwen3-VL hint",
-        opts: {qwen_available: false, qwen_model: "Qwen3-VL 4B (Krea 2 text encoder)", florence_tasks: ["<CAPTION>", "<DETAILED_CAPTION>"],
-               qwen_tasks: [], taggers}}};
+  cap: {tagMin: {}, tagChar: {}, pictures: true, hint: "Qwen3-VL hint", opts}};
 const api = async (u, b) => { posted.push([u, b]); return u.startsWith("/api/captions/options") ? {taggers} : {}; };
 eval(code + "; global.capShowModel = capShowModel; global.capJobBody = capJobBody; global.capSettings = capSettings;");
 const $ = (id) => document.getElementById(id);
-for (const m of ["MiaoshouAI/Florence-2-base-PromptGen", WD, JTP]) $("capModel").append(new window.Option(m, m));
+for (const m of opts.models) $("capModel").append(new window.Option(m, m));
 const shown = (id) => $(id).closest(".field-row") ? $(id).closest(".field-row").style.display !== "none" : null;
 const look = () => ({task: shown("capTask"), tokens: shown("capTokens"), box: $("capTagBox").style.display !== "none",
-  hint: $("capModelHint").textContent, min: $("capTagMin").value, state: $("capTagState").textContent,
+  hint: $("capModelHint").textContent, genericTags: $("capTagRows").style.display !== "none", min: $("capTagMin").value, state: $("capTagState").textContent,
   body: capJobBody(), saved: capSettings()});
 const out = {};
 $("capModel").value = "MiaoshouAI/Florence-2-base-PromptGen"; fillTasks(); capShowModel(); out.florence = look();
-$("capModel").value = WD; capShowModel(); out.wd = look();
-$("capTagMin").value = "0.5"; S.cap.tagMin["wd-eva02"] = "0.5";
-$("capTagStyle").value = "underscores"; $("capTagRatings").checked = true; $("capTagChar").value = "0.3";
+$("capModel").value = WD; fillTasks(); capShowModel(); out.wd = look();
+$("capThreshold").value = "0.5"; $("capLeaveOut").value = "watermark"; $("capUnderscores").checked = true;
 out.wdSet = look();
 $("capModel").value = JTP; capShowModel(); out.jtp = look();
 $("capTagState").querySelector("button").click();
-$("capModel").value = WD; capShowModel(); out.back = look();
+$("capTagMin").value = "0.5"; S.cap.tagMin["jtp3"] = "0.5";
+$("capTagStyle").value = "underscores"; $("capTagRatings").checked = true; $("capTagChar").value = "0.3";
+S.cap.tagChar["jtp3"] = "0.3"; out.jtpSet = look();
+$("capModel").value = WD; capShowModel(); out.backWd = look();
+$("capModel").value = JTP; capShowModel(); out.back = look();
+S.cap.lossReview = {browseFolder:"/older-set", family:"anima", ext:".caption"};
+out.review = capJobBody();
+delete S.cap.lossReview;
+S.fam = {media:["photo","clip"]}; S.cap.opts.clips = true;
+$("capModel").value = opts.captioners.find(c=>c.key==="qwen3vl").label;
+fillTasks(); capShowModel();
+$("capFrames").value = "8";
+out.clip = {shown:shown("capFrames"), sent:capJobBody().clip_frames, saved:capSettings().frames};
+$("capModel").value = WD; fillTasks(); capShowModel();
+out.clipTagger = {shown:shown("capFrames"), sent:capJobBody().clip_frames};
 setTimeout(() => { out.posted = posted; console.log(JSON.stringify(out)); }, 20);
 """
 
 
-def test_page_dropdown_wiring():
+def test_page_dropdown_wiring(tmp_path):
     from checks.test_val_picker import JSDOM_DIRS
     if not shutil.which("node"):
         pytest.skip("node not installed")
     d = next((p for p in JSDOM_DIRS if os.path.isdir(os.path.join(p, "jsdom"))), None)
     if d is None:
         pytest.skip("jsdom not installed")
-    out = json.loads(subprocess.check_output(["node", "-e", JS], text=True,
-                                             env={**os.environ, "NODE_PATH": d, "STATIC": os.path.abspath(STATIC)}))
-    f = out["florence"]                                        # Florence-2: as before, no tag settings sent
-    assert f["task"] and f["tokens"] and not f["box"] and f["hint"] == "Qwen3-VL hint" and "tags" not in f["body"]
+    opts = C.options({}, "qwen.safetensors", models_dir=str(tmp_path))
+    assert "WD EVA02 Large v3 (booru tags)" in opts["models"]
+    assert T.JTP3_MODEL in opts["taggers"] and len(opts["taggers"]) == 1
+    out = json.loads(subprocess.check_output(["node", "-e", JS], text=True, env={
+        **os.environ, "NODE_PATH": d, "STATIC": os.path.abspath(STATIC), "CAPTION_OPTIONS": json.dumps(opts)}))
+    assert out["clip"] == {"shown": True, "sent": 8, "saved": "8"}
+    assert out["clipTagger"] == {"shown": False}
+    assert out["review"]["folder"] == "/older-set"
+    assert out["review"]["family"] == "anima"
+    assert out["review"]["ext"] == ".caption"
+    f = out["florence"]
+    assert f["task"] and f["tokens"] and not f["box"] and not f["genericTags"] and "tags" not in f["body"]
     assert f["body"]["task"] == "<DETAILED_CAPTION>" and f["body"]["max_tokens"] == 120
     w = out["wd"]
-    assert not w["task"] and not w["tokens"] and w["box"] and w["min"] == "0.60"
-    assert "Danbooru" in w["hint"] and "The WD EVA02-Large tagger v3 is downloaded" in w["state"]
-    assert w["body"]["tags"] == {"min_score": "0.60", "max_tags": "255", "style": "spaces", "ratings": False,
-                                 "char_score": ""}
-    assert out["wdSet"]["body"]["tags"] == {"min_score": "0.5", "max_tags": "255", "style": "underscores",
-                                            "ratings": True, "char_score": "0.3"}
-    assert out["wdSet"]["saved"]["tagMin"] == {"wd-eva02": "0.5"} and out["wdSet"]["saved"]["tagStyle"] == "underscores"
+    assert not w["task"] and not w["tokens"] and not w["box"] and w["genericTags"]
+    assert "Booru tags" in w["hint"] and "tags" not in w["body"]
+    assert w["body"]["threshold"] == 0.35 and w["body"]["underscores"] is False
+    assert out["wdSet"]["body"]["threshold"] == 0.5 and out["wdSet"]["body"]["leave_out"] == "watermark"
+    assert out["wdSet"]["body"]["underscores"] is True
+    assert out["wdSet"]["saved"]["threshold"] == "0.5" and out["wdSet"]["saved"]["underscores"] is True
     j = out["jtp"]
+    assert not j["task"] and not j["tokens"] and j["box"] and not j["genericTags"]
     assert j["min"] == "0.30" and "e621" in j["hint"] and "furry" in j["hint"]
-    assert "Download the JTP-3 Hydra tagger (1 GB)" in j["state"]
+    assert "Download the JTP-3 Hydra tagger" in j["state"]
+    assert j["body"]["tags"] == {"min_score": "0.30", "max_tags": "255", "style": "spaces",
+                                  "ratings": False, "char_score": ""}
+    assert out["jtpSet"]["body"]["tags"] == {"min_score": "0.5", "max_tags": "255", "style": "underscores",
+                                             "ratings": True, "char_score": "0.3"}
+    assert out["jtpSet"]["saved"]["tagMin"] == {"jtp3": "0.5"} and out["jtpSet"]["saved"]["tagStyle"] == "underscores"
     assert ["/api/prep/tagger_fetch", {"tagger": "jtp3"}] in out["posted"]
-    assert out["back"]["min"] == "0.5"                         # each tagger keeps its own min score
+    assert out["backWd"]["body"]["threshold"] == 0.5 and out["backWd"]["body"]["underscores"] is True
+    assert out["back"]["min"] == "0.5" and out["back"]["body"]["tags"]["char_score"] == "0.3"

@@ -11,7 +11,7 @@ def resume_lr(optimizer, fresh, meta, box_lr, adaptive=None):
     """A resume at a Learning Rate other than the paused run's: optimizer.load_state_dict brings back the saved
     rates, so the form's new one would be ignored. fresh is each group's rate as this run built it (before the load).
     Each group's start rate ('initial_lr', which the LR scheduler counts from) becomes the new one, and a run with no
-    scheduler goes on at old rate x new/old. With adaptive LR the saved rate is kept, moved inside a new Min/Max.
+    scheduler goes on at old rate x new/old. With adaptive LR the saved rate is kept, clamped only to the emergency bounds derived from the configured starting rate.
     The same rate as before changes nothing. Returns True if the rate was changed."""
     groups = optimizer.param_groups
     if len(groups) != len(fresh):
@@ -22,7 +22,7 @@ def resume_lr(optimizer, fresh, meta, box_lr, adaptive=None):
             lr = min(max(float(g["lr"]), adaptive.min_lr), adaptive.max_lr)
             if lr != g["lr"]:
                 logger.info(f"[resume] learning rate {float(g['lr']):.3e} -> {lr:.3e}: inside the new adaptive LR "
-                            f"Min/Max ({adaptive.min_lr:.3e} to {adaptive.max_lr:.3e})")
+                            f"emergency bounds ({adaptive.min_lr:.3e} to {adaptive.max_lr:.3e})")
                 g["lr"], moved = lr, True
         return moved
     if all("initial_lr" in g for g in groups):

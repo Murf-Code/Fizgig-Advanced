@@ -160,7 +160,9 @@ def captioner_problem(path) -> str:
 
 
 CUSTOM_TASK = "Custom…"
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".avif"}   # every format training reads, and more
+from fizgig.dataset.picture_formats import training_extensions
+
+IMAGE_EXTS = set(training_extensions())
 
 
 def caption_ext(ext) -> str:
@@ -236,7 +238,7 @@ def options(prefs, captioner, secondary="", models_dir=None):
     from fizgig.user_data import MODELS_DIR
     jtp = tag_captions.info(models_dir or MODELS_DIR).get(tag_captions.JTP3_MODEL) or {}
     return {"models": [d.label for d in offered] + [tag_captions.JTP3_MODEL],
-            "captioners": [{"label": d.label, "key": d.key, "kind": d.kind, "instruction": d.instruction,
+            "captioners": [{"label": d.label, "key": d.key, "kind": d.kind, "instruction": d.instruction, "frames": d.frames,
                             "tasks": list(d.tasks), "default_task": d.default_task, "hint": d.hint,
                             "size_gb": d.size_gb, "licence": d.licence,
                             "prompt_types": [list(t) for t in d.prompt_types], "prompt_lengths": list(d.prompt_lengths),
@@ -300,7 +302,7 @@ def selected_media(folder, requested):
         resolved = os.path.realpath(item)
         if os.path.dirname(resolved) not in inside or not os.path.isfile(resolved):
             raise ValueError("Selected media is missing or outside the chosen dataset.")
-        if os.path.splitext(resolved)[1].lower() not in IMAGE_EXTS | {".mp4", ".jxl"}:
+        if is_mask_file(resolved) or os.path.splitext(resolved)[1].lower() not in IMAGE_EXTS | {".mp4"}:
             raise ValueError("Selected file is not a supported image or video.")
         result.append(resolved)
     return list(dict.fromkeys(result))
@@ -551,7 +553,7 @@ def _popen(cmd, prefs, stdin=False):
 def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_tokens, trigger, overwrite, clips,
                 only=None, photos=True, ext=".txt", threshold=0.35, leave_out="", underscores=False,
                 tags=None, models_dir=None, append=False, output_format="", system_prompt="",
-                delimiter=",", existing_formats=None):
+                delimiter=",", existing_formats=None, clip_frames=1):
     """Caption the folder's pictures (and clips) with a captioner from the registry (`model` is its label or key), or
     just `only` (a re-caption). The worker loads once and stays loaded for the next batch. A registry tagger keeps the
     tags scoring `threshold` or more, minus `leave_out` (comma-separated), underscores as spaces unless `underscores`.
@@ -624,6 +626,9 @@ def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_to
            "delimiter": delimiter if delimiter in (",", ";", "|") else ",",
            "existing_formats": {p: v for p, v in (existing_formats or {}).items()
                                 if p in images and v in ("tags", "prose")} if isinstance(existing_formats, dict) else {}}
+    frames = _captioners.clip_frame_count(desc, clip_frames) if clips else 1
+    if frames > 1:
+        job["clip_frames"] = frames
     if tid:
         job["tags"] = tags
     elif desc.instruction:

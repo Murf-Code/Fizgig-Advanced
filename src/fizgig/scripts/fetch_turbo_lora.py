@@ -10,9 +10,11 @@ For each entry:
   - neither ................................... downloads with progress, verifies, populates
 
 Entries: the Krea 2 Turbo LoRA (previews render on RAW + Turbo LoRA, no model swapping), the
-Qwen Image 2.1 Turbo LoRA and Fizgig's Qwen Image 2.1 training adapter (v2), and Ostris's two MiniMax H3 training adapters (one per base). Always fetched when missing,
-whatever family is configured (Peter, 2 Sep 2026: no "not a Krea 2 install" gate, ever).
-The GUI calls ensure_turbo_lora() again at Krea 2 training start as a fallback.
+Qwen Image 2.1 Turbo LoRA and Fizgig's Qwen Image 2.1 training adapter (v2), and Ostris's two
+MiniMax H3 training adapters (one per base). By default these are fetched when missing,
+whatever family is configured. FIZGIG_UPDATE_MY_MODELS_ONLY=1 limits the updater's default
+LoRAs and training adapters to models configured in Preferences.
+The GUI calls ensure_turbo_lora() again at Krea 2 training start as a fallback, regardless of the flag.
 """
 import json
 import os
@@ -184,9 +186,52 @@ def ensure_turbo_lora(repo_dir: str = REPO_DIR, log=print, require: bool = False
     return ensure_lora(key, fn, url, probe, size, label, repo_dir=repo_dir, log=log)
 
 
+MY_MODELS_ONLY_ENV = "FIZGIG_UPDATE_MY_MODELS_ONLY"
+# Use model weights, not a shared VAE, tokenizer or caption encoder, as the
+# signal that a model is set up. The Advanced fork names the Krea base RAW.
+# H3 can use either base; keep the release's paired adapter bundle for H3.
+_H3_BASE_PREFS = ("minimax_dit", "minimax_ref_dit")
+LORA_MODELS = {
+    "krea2_turbo_lora": (("krea2_raw_dit",), "Krea 2 RAW"),
+    "minimax_training_adapter": (_H3_BASE_PREFS, "MiniMax H3"),
+    "minimax_ref_training_adapter": (_H3_BASE_PREFS, "MiniMax H3"),
+    "qwen21_turbo_lora": (("qwen21_dit",), "Qwen Image 2.1 base"),
+    "qwen21_training_adapter": (("qwen21_dit",), "Qwen Image 2.1 base"),
+}
+
+
+def my_models_only():
+    return os.environ.get(MY_MODELS_ONLY_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _configured(prefs, keys):
+    # Don't require the path to be online: a configured model may live on an
+    # unplugged drive. Ignore malformed/non-string values rather than coercing them.
+    return any(isinstance(prefs.get(key), str) and prefs[key].strip() for key in keys)
+
+
 def ensure_all(repo_dir: str = REPO_DIR, log=print):
-    """Every entry in LORAS, in order; a failure on one never stops the next."""
-    return {e[0]: ensure_lora(*e, repo_dir=repo_dir, log=log) for e in LORAS}
+    """Fetch required default assets in order, with the optional model filter."""
+    prefs = None
+    if my_models_only():
+        try:
+            prefs = _load_prefs(_prefs_file(repo_dir))
+            if not isinstance(prefs, dict):
+                raise ValueError("Preferences are not a JSON object")
+        except (OSError, ValueError):
+            log(f"{MY_MODELS_ONLY_ENV} is set, but Preferences could not be read; "
+                "default LoRA and adapter downloads were skipped. Fix Preferences and rerun the update.")
+            return {entry[0]: None for entry in LORAS}
+    out = {}
+    for entry in LORAS:
+        key = entry[0]
+        model = LORA_MODELS.get(key)
+        if prefs is not None and model and not _configured(prefs, model[0]):
+            log(f"{entry[5]}: not downloaded ({model[1]} is not set up in Preferences; {MY_MODELS_ONLY_ENV} is set)")
+            out[key] = None
+        else:
+            out[key] = ensure_lora(*entry, repo_dir=repo_dir, log=log)
+    return out
 
 
 def qwen_turbo_dit_hint(repo_dir: str = REPO_DIR, log=print):
@@ -210,7 +255,12 @@ def ensure_taeh3(repo_dir: str = REPO_DIR, log=print):
     here, before the first preview wants it. Never raises; without a connection the previews use the full decoder."""
     try:
         prefs = _load_prefs(_prefs_file(repo_dir))
-        if not str(prefs.get("minimax_dit") or "").strip():
+        # Preserve whether ordinary updates fetch this asset. With the opt-in
+        # filter, a reference-only H3 configuration also needs the shared decoder.
+        if my_models_only():
+            if not _configured(prefs, _H3_BASE_PREFS):
+                return None
+        elif not str(prefs.get("minimax_dit") or "").strip():
             return None
         from fizgig.minimax import taeh3
         return taeh3.fetch(os.path.join(repo_dir, "user_data", "models"), log=log)

@@ -1,0 +1,33 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+const root = path.join(__dirname, "..");
+const js = fs.readFileSync(path.join(root,"src/fizgig/web/static/app.js"),"utf8");
+const form = fs.readFileSync(path.join(root,"src/fizgig/families/form.py"),"utf8");
+const start = js.indexOf("const BUCKET_MODE_KEYS=");
+const end = js.indexOf("function onValue(", start);
+assert(start>=0 && end>start);
+const S = {values:{ENABLE_BUCKET:true,SMART_BUCKETING:true,BUCKET_NO_UPSCALE:true}};
+const context = vm.createContext({S});
+vm.runInContext(js.slice(start,end),context);
+function toggle(key,value) {
+  S.values[key]=value;
+  vm.runInContext("normalizeBucketModes("+JSON.stringify(key)+")",context);
+}
+vm.runInContext("normalizeBucketModes()",context);
+assert.equal(S.values.ENABLE_BUCKET,false);
+assert.equal(S.values.SMART_BUCKETING,true);
+toggle("BALANCE_BUCKETS",true);
+assert.equal(S.values.ENABLE_BUCKET,false);
+assert.equal(S.values.SMART_BUCKETING,false);
+assert.equal(S.values.BALANCE_BUCKETS,true);
+toggle("ENABLE_BUCKET",true);
+assert.equal(S.values.ENABLE_BUCKET,true);
+assert.equal(S.values.BALANCE_BUCKETS,false);
+toggle("ENABLE_BUCKET",false);
+assert.equal(S.values.ENABLE_BUCKET,false);
+assert.equal(S.values.BUCKET_NO_UPSCALE,true);
+assert(form.includes('("buckets", "Buckets", ("ENABLE_BUCKET", "SMART_BUCKETING", "BALANCE_BUCKETS", "BUCKET_NO_UPSCALE"))'));
+assert(js.includes("syncInputs(BUCKET_MODE_KEYS)"));
+console.log("Bucket modes: legacy migration, exclusivity, off state, No Upscale and adjacent group passed");

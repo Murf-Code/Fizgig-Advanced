@@ -176,7 +176,8 @@ def _make_folder(seg, folder, include, exclude, overwrite, subject, detector, lo
     counts = {"made": 0, "kept": 0, "skipped": 0, "no_person": 0}
     pics = pictures(folder)
     from fizgig.dataset.masks import stop_here
-    for i, p in enumerate(pics, 1):
+    from fizgig.dataset.prep_progress import tracked
+    for i, p in enumerate(tracked(pics), 1):
         if stop_here(i, len(pics), counts):
             break
         name = os.path.basename(p)
