@@ -167,3 +167,53 @@ def dense_reference(x,payload,shape,*,backward=False):
         w = decode_rect(q,s,0,n,0,k)
         out = a @ w if backward else F.linear(a,w)
     return out.view(*x.shape[:-1],out.shape[-1])
+
+
+def _rotate(x, h, inverse=False):
+    # Same numerical order as the trainer: BF16 forward, FP32 inverse,
+    # then cast to BF16. H is the caller's original Sylvester transform.
+    with torch.autocast(x.device.type,enabled=False):
+        if inverse:
+            return (x.float().reshape(-1,64) @ h.float()).reshape(x.shape).bfloat16()
+        return (x.reshape(-1,64) @ h.bfloat16()).reshape(x.shape)
+
+
+def _raw_action(x,p,shape,mode,back,tile,slab_bytes):
+    if mode == "fused":
+        return fused(x,p,shape,backward=back,tile=tile)
+    if mode == "slabs":
+        return slabs(x,p,shape,backward=back,slab_bytes=slab_bytes)
+    if mode == "dense":
+        return dense_reference(x,p,shape,backward=back)
+    raise ValueError("Unknown experimental mode")
+
+
+class _Frozen(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx,x,p,h,shape,forward_mode,backward_mode,forward_tile,backward_tile,slab_bytes):
+        ctx.save_for_backward(p,h)
+        ctx.settings=(shape,backward_mode,backward_tile,slab_bytes)
+        return _raw_action(_rotate(x,h).contiguous(),p,shape,forward_mode,False,forward_tile,slab_bytes)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx,dy):
+        p,h=ctx.saved_tensors
+        shape,mode,tile,budget=ctx.settings
+        dx=_raw_action(dy.contiguous(),p,shape,mode,True,tile,budget)
+        return _rotate(dx,h,inverse=True),None,None,None,None,None,None,None,None
+
+
+def frozen_linear(x,payload,h,shape,*,forward_mode="dense",backward_mode="dense",
+                  forward_tile=None,backward_tile=None,slab_bytes=32*2**20):
+    """Research autograd adapter. Base payload is frozen; LoRA stays outside.
+
+    Caller MUST retain immutable packed bytes through backward. Do not call
+    on a mutable H2D ring slot until the real offloader lifetime is qualified.
+    No automatic fallback, no production registration, no weight gradients.
+    """
+    if payload.requires_grad or h.requires_grad or h.shape!=(64,64) or h.device!=x.device:
+        raise ValueError("Frozen payload and same-device fixed H64 required")
+    _validate(x,payload,shape,False)
+    return _Frozen.apply(x,payload,h,tuple(shape),forward_mode,backward_mode,
+                         forward_tile,backward_tile,slab_bytes)
