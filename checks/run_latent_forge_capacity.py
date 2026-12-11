@@ -111,13 +111,13 @@ def native_audit(c, driver, rows, device):
     return records
 
 
-def capture(backend, layer, case):
+def capture(backend, layer, case, edits=None):
     seen = []
     def hook(_module,args,output):
         seen.append((args[0].detach().cpu().clone(),output.detach().cpu().clone()))
     handle = layer.register_forward_hook(hook)
     try:
-        pred = backend.predict(case)
+        pred = backend.predict_many(case, edits) if edits else backend.predict(case)
     finally:
         handle.remove()
     if len(seen)!=1:
