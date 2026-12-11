@@ -73,7 +73,7 @@ class EmbedND(torch.nn.Module):
 
 module("backend.nn.flux",EmbedND=EmbedND,timestep_embedding=lambda t,dim:t.reshape(-1,1).expand(-1,dim))
 module("backend.operations",using_forge_operations=lambda **kw:nullcontext(),
-       repeat_kv_for_gqa=lambda x,*a,**kw:x)
+       repeat_kv_for_gqa=lambda k,v,*a,**kw:(k,v))
 loader = module("backend.loader",_load_unet=lambda path:("ordinary",path),
                 load_huggingface_component=lambda *args:"ordinary component",
                 preprocess_state_dict=lambda sd:sd)
