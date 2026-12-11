@@ -36,7 +36,8 @@ def _identity(c):
         with open(c[key],"rb") as f:
             hashes[key]=hashlib.file_digest(f,"sha256").hexdigest()
     return json.dumps(dict(hashes=hashes,precision=c["precision"],rank=c["rank"],
-                           block=c["block"],pixels=c["pixels"],seed=c["seed"]),sort_keys=True)
+                           block=c["block"],pixels=c["pixels"],seed=c["seed"],
+                            **({"alpha":c["alpha"]} if c["alpha"]!=c["rank"] else {})),sort_keys=True)
 
 
 def _bank(b,c,cycle):
@@ -64,10 +65,11 @@ def qualify(config,emit=print):
     if torch.version.hip is not None:
         raise RuntimeError("this qualification is NVIDIA CUDA only")
     free,total=torch.cuda.mem_get_info(device)
-    limit=int(c["vram_gib"]*2**30)
-    if limit>free-512*2**20:
-        raise RuntimeError("requested allocator limit exceeds currently free VRAM minus 512 MiB")
-    torch.cuda.set_per_process_memory_fraction(min(limit/total,1.),device)
+    limit=None if c["vram_gib"] is None else int(c["vram_gib"]*2**30)
+    if limit is not None:
+        if limit>free-512*2**20:
+            raise RuntimeError("requested allocator limit exceeds currently free VRAM minus 512 MiB")
+        torch.cuda.set_per_process_memory_fraction(min(limit/total,1.),device)
     output=Path(c["output"])
     output.mkdir(parents=True,exist_ok=True)
     checkpoint=output/"latent-forge-resume.safetensors"
@@ -98,7 +100,7 @@ def qualify(config,emit=print):
         layer.home=device
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(c["seed"])
-            layer.add("lora",c["rank"],c["rank"],True)
+            layer.add("lora",c["rank"],c["alpha"],True)
         block.mlp.down=layer
         model.eval()
         b=FamilyBackend(SimpleNamespace(dit=model,driver=driver,wrapped={name:layer}),device=device)
@@ -111,7 +113,7 @@ def qualify(config,emit=print):
             raise ValueError("resume solver configuration differs")
         report=dict(version=1,scope="full-size synthetic execution only",device=torch.cuda.get_device_name(device),
                     torch=torch.__version__,cuda=torch.version.cuda,precision=c["precision"],swap=swap,
-                    pixels=c["pixels"],rank=c["rank"],block=c["block"],cycles=[],
+                    pixels=c["pixels"],rank=c["rank"],alpha=c["alpha"],block=c["block"],cycles=[],
                     copier=type(off.copier).__name__,streamed_blocks=off.S,ring_slots=off.B,
                     load_peak_allocated=torch.cuda.max_memory_allocated(device),
                     load_peak_reserved=torch.cuda.max_memory_reserved(device),allocator_limit=limit)
