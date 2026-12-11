@@ -37,14 +37,15 @@ Use --projections-only to retain the extra matrices at higher precision. For the
 
 ## Runtime
 
-Packed bytes remain uint8 during storage and transfer. One projection is decoded to BF16 at a time; CUDA uses the existing Triton nibble decode when available, otherwise PyTorch. Standard Forge Krea 2 architecture and sampler are retained. LoRAs are forced through Forge's online patch functions on this model, reconstructing one temporary dense matrix in original coordinates rather than permanently merging or requantizing it. This can increase per-layer peak memory and latency. LoRA mapping, patch lifecycle, multiple adapters and removal need real Forge testing; do not assume support is qualified. Ordinary checkpoints delegate to Forge.
+Packed bytes remain uint8 during storage and transfer. One projection is decoded to BF16 at a time; CUDA uses the existing Triton nibble decode when available, otherwise PyTorch. Standard Forge Krea 2 architecture and sampler are retained. LoRAs are forced through Forge's online patch functions on this model. Standard rank-factor LoRAs use two small residual GEMMs in original activation coordinates, without reconstructing the dense base. Other patch forms fall back to one temporary dense matrix in original coordinates, never a permanent merge or requantization. Forge's activation memory estimate receives an additional conservative decode/patch workspace allowance. LoRA mapping, patch lifecycle, multiple adapters and removal need real Forge testing; do not assume support is qualified. Ordinary checkpoints delegate to Forge.
 
 ## Qualification
 
 - [x] Standalone locked archive export, compact fine-tune conversion, supported source dtype/scale inspection.
 - [x] Forge UI and loader hooks, optional Triton decoder, online patch implementation.
 - [x] Synthetic CPU self-test code (codec, FP16/BF16, mixed FP8/INT8 file round trip, non-overwrite, online patch arithmetic).
-- [ ] Confirm committed CPU workflow passes; check Actions for current result.
+- [x] CPU workflow passed for the compact converter and generic online patch implementation ([run 48730719357](https://github.com/Murf-Code/Fizgig-Advanced/actions/runs/48730719357)).
+- [ ] Confirm the subsequent rank-factor LoRA and workspace change passes the same workflow.
 - [ ] Verify actual Kroma file metadata and convert; record bytes, RAM, time, reconstruction metrics.
 - [ ] Generate base image on RTX 4070 Ti and validate repeated loading, unloading, ordinary checkpoints and offload behavior.
 - [ ] Compare fixed-seed generation against source and measure peak dedicated VRAM at 1 MP.
