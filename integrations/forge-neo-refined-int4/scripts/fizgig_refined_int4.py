@@ -200,7 +200,45 @@ def export_standalone(raw_path, archive_path, output):
     print(f"Standalone DiT: {output} ({output.stat().st_size:,} bytes)")
 
 
-def quantize_projection(weight, rows=128, device="cpu"):
+@lru_cache(maxsize=8)
+def convrot_hadamard(group, device):
+    # Comfy-Kitchen regular Hadamard, NOT the Sylvester H64 used by Fizgig.
+    if group not in (4, 16, 64, 256, 1024):
+        raise ValueError(f"Unsupported ConvRot group size: {group}")
+    h4 = torch.tensor([[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]],
+                      dtype=torch.float32, device=device)
+    h = h4
+    while h.shape[0] < group:
+        h = torch.kron(h, h4)
+    return h / group**.5
+
+
+def source_rotation(config, shape):
+    params = config.get("params") or {}
+    enabled = config.get("convrot", params.get("convrot", False))
+    if type(enabled) is not bool:
+        raise ValueError("ConvRot flag must be boolean")
+    if not enabled:
+        return None
+    if config.get("format") != "int8_tensorwise":
+        raise ValueError("Only tensorwise/per-row INT8 ConvRot is supported")
+    group = config.get("convrot_groupsize", params.get("convrot_groupsize", 256))
+    if type(group) is not int or group not in (4,16,64,256,1024) or len(shape) != 2 or shape[1]%group:
+        raise ValueError(f"Invalid ConvRot group size {group} for {shape}")
+    if ("convrot" in config and "convrot" in params and config["convrot"] != params["convrot"]) or (
+            "convrot_groupsize" in config and "convrot_groupsize" in params and
+            config["convrot_groupsize"] != params["convrot_groupsize"]):
+        raise ValueError("Conflicting ConvRot metadata")
+    return group
+
+
+def undo_convrot(weight, group):
+    if group is None:
+        return weight
+    return (weight.reshape(-1, group) @ convrot_hadamard(group, weight.device)).reshape(weight.shape)
+
+
+def quantize_projection(weight, rows=128, device="cpu", source_group=None):
     """H64 groupwise INT4 with deterministic, local weight-MSE refinement.
 
     This is format-compatible with the locked archive, NOT its calibrated
@@ -221,6 +259,7 @@ def quantize_projection(weight, rows=128, device="cpu"):
             w = weight[start:end].to(device=device, dtype=torch.float32)
             if not torch.isfinite(w).all():
                 raise ValueError("Non-finite source projection")
+            w = undo_convrot(w, source_group)
             rot = w.reshape(-1, 64) @ h
             rot = rot.reshape(end-start, n//64, 64)
             base = torch.maximum(rot.amax(-1)/8, -rot.amin(-1)/7)
@@ -290,10 +329,11 @@ def source_inventory(source):
         params = config.get("params") or {}
         if not isinstance(params, dict):
             raise ValueError(f"Malformed quantization parameters: {name}")
-        if fmt not in ("float8_e4m3fn", "float8_e5m2", "int8_tensorwise") or config.get("convrot") or params.get("convrot"):
+        if fmt not in ("float8_e4m3fn", "float8_e5m2", "int8_tensorwise"):
             raise ValueError(f"Unsupported source quantization {fmt} at {name}")
         if name + ".weight" not in mapping:
             raise ValueError(f"Missing weight for quantization metadata: {name}")
+        source_rotation(config, source.get_slice(mapping[name+".weight"]).get_shape())
     expected = infer_projection_keys(mapping)
     return mapping, expected, configs
 
@@ -315,7 +355,7 @@ def scale_for(source, mapping, name, shape):
     raise ValueError(f"Unsupported scale shape at {name}: {tuple(scale.shape)}")
 
 
-def read_source_tensor(source, mapping, configs, key):
+def read_source_tensor(source, mapping, configs, key, *, restore_rotation=True):
     t = source.get_tensor(mapping[key])
     name = key.removesuffix(".weight")
     scale = scale_for(source, mapping, name, t.shape) if key.endswith(".weight") else None
@@ -337,7 +377,8 @@ def read_source_tensor(source, mapping, configs, key):
         if t.dtype in FP8_DTYPES and scale is None and (name+".input_scale" in mapping or name+".scale_input" in mapping):
             raise ValueError(f"Activation scale without weight scale: {key}")
         # Source reconstruction uses FP32; the converter scores the BF16 decoder.
-        return t.float() if scale is None else t.float()*scale
+        dense = t.float() if scale is None else t.float()*scale
+        return undo_convrot(dense, source_rotation(config, t.shape)) if restore_rotation else dense
     raise ValueError(f"Unsupported source tensor dtype {t.dtype}: {key}")
 
 
@@ -373,7 +414,13 @@ def plan_source(source, compact=True):
             size += __import__("math").prod(shape)*(4 if dtype == "F32" else 2)
         # Validate metadata without materializing every source matrix.
         name = key.removesuffix(".weight")
-        fmt = configs.get(name, {}).get("format")
+        config = configs.get(name, {})
+        fmt = config.get("format")
+        group = source_rotation(config, shape)
+        if group is not None:
+            if dtype != "I8":
+                raise ValueError(f"ConvRot requires INT8 source: {key}")
+            dtypes.add(f"INT8 ConvRot H{group}")
         scale = scale_for(source, mapping, name, shape) if key.endswith(".weight") else None
         if dtype == "I8" and (scale is None or fmt not in (None, "int8_tensorwise")):
             raise ValueError(f"INT8 requires explicit scalar or per-row scale: {key}")
@@ -450,9 +497,10 @@ def convert_finetune(path, output, rows=128, device="cpu", compact=True, progres
             tensors = {}
             done = 0
             for key in data_keys(mapping):
-                t = read_source_tensor(source, mapping, configs, key)
+                t = read_source_tensor(source, mapping, configs, key, restore_rotation=key not in specs)
                 if key in specs:
-                    tensors[key] = quantize_projection(t, rows, device)
+                    group = source_rotation(configs.get(key.removesuffix(".weight"), {}), t.shape)
+                    tensors[key] = quantize_projection(t, rows, device, source_group=group)
                     done += 1
                     message = f"INT4 {done}/{len(specs)} {key}"
                     print(message, flush=True)
@@ -886,6 +934,53 @@ def self_test():
             pass
         else:
             raise AssertionError("Existing output overwritten")
+    # Regular ConvRot is not Fizgig Sylvester H64. Verify inversion for all
+    # common input group widths and that chunked conversion is equivalent.
+    for group in (16,64,256):
+        hreg = convrot_hadamard(group, torch.device("cpu"))
+        assert torch.equal(hreg @ hreg.T, torch.eye(group))
+        torch.manual_seed(31)
+        w = torch.randn(7,256)
+        rotated = (w.reshape(-1,group) @ hreg.T).reshape(w.shape)
+        q = torch.round(rotated*16).clamp(-127,127).to(torch.int8)
+        scaled = q.float()/16
+        restored = undo_convrot(scaled, group)
+        assert torch.allclose(restored,w,atol=.15,rtol=0)
+        assert torch.equal(quantize_projection(scaled, rows=3, source_group=group),
+                           quantize_projection(restored, rows=3))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"convrot.safetensors"
+        output = Path(tmp)/"convrot-int4.safetensors"
+        src = {k: torch.randn(64,256).bfloat16() for k in projection_keys(1)}
+        src.update({"first.weight": torch.randn(64,64).half(),
+                    "last.linear.weight": torch.randn(64,64).half(),
+                    "txtfusion.projector.weight": torch.randn(1,12).half(),
+                    "txtfusion.layerwise_blocks.0.prenorm.scale": torch.ones(64).bfloat16()})
+        name = "blocks.0.attn.wq"
+        key = name+".weight"
+        src[key] = torch.randint(-100,101,(64,256),dtype=torch.int8)
+        src[name+".weight_scale"] = torch.full((64,1),.0625)
+        config = {"format":"int8_tensorwise","convrot":True,"convrot_groupsize":256}
+        save_file(src,str(path),metadata={"_quantization_metadata":json.dumps({"layers":{name:config}})})
+        size,info = inspect_source(path)
+        assert "INT8 ConvRot H256" in info
+        convert_finetune(path,output,rows=16)
+        expected = quantize_projection(src[key].float()/16,rows=16,source_group=256)
+        with safe_open(str(output),framework="pt",device="cpu") as f:
+            assert torch.equal(f.get_tensor(key),expected)
+        # Inline metadata format, used by Forge after metadata preprocessing.
+        src[name+".comfy_quant"] = torch.tensor(list(json.dumps(config).encode()),dtype=torch.uint8)
+        save_file(src,str(path))
+        assert inspect_source(path)[0] == size
+        bad = dict(config,convrot_groupsize=128)
+        src[name+".comfy_quant"] = torch.tensor(list(json.dumps(bad).encode()),dtype=torch.uint8)
+        save_file(src,str(path))
+        try:
+            inspect_source(path)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Invalid ConvRot group accepted")
     # Online patching uses original coordinates and does not mutate packed bytes.
     before = module.weight.clone()
     delta = torch.full((2, 64), .125)
