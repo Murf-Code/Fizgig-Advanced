@@ -8,7 +8,34 @@ Maintained by [Murf-Code](https://github.com/Murf-Code). Built on [Fizgig](https
 
 [Install](#install) · [Your first run](#your-first-run) · [Caption Workbench](#caption-workbench) · [Training](#training) · [Supported models](#supported-models) · [1.8 development preview](#18-development-preview)
 
-**Current release:** [Advanced 1.7](https://github.com/Murf-Code/Fizgig-Advanced/releases/tag/advanced-1.7) · [Release notes](docs/RELEASE_NOTES_advanced-1.7.md) · [All releases](https://github.com/Murf-Code/Fizgig-Advanced/releases)
+<p align="center">
+  <a href="#install"><img src="https://img.shields.io/badge/Install%20Advanced-6B4EC4?style=for-the-badge&amp;logo=git&amp;logoColor=white" alt="Install Fizgig Advanced"></a>
+  <a href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep"><img src="https://img.shields.io/badge/Deploy%20on%20RunPod-42336C?style=for-the-badge&amp;logo=runpod&amp;logoColor=white" alt="Deploy the Fizgig template on RunPod"></a>
+  <a href="https://buymeacoffee.com/lorasandlenses"><img src="https://img.shields.io/badge/Buy%20Peter%20a%20coffee-42336C?style=for-the-badge&amp;logo=buymeacoffee&amp;logoColor=white" alt="Buy Peter Neill a coffee"></a>
+  <a href="https://github.com/sponsors/shootthesound"><img src="https://img.shields.io/badge/Sponsor%20Peter-42336C?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=white" alt="Sponsor Peter Neill on GitHub"></a>
+</p>
+
+<p align="center"><sub>
+  New to RunPod? <a href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep">Sign up with Google through Peter’s referral link</a> to support the original Fizgig.
+  <br>Before deploying, <a href="docker/README.md#give-it-a-disk-on-runpods-deploy-page">add a 300 GB Volume disk</a> and <a href="#rent-a-gpu">configure the template for Advanced</a>.
+</sub></p>
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=yrz0l6URGGk"><img src="docs/assets/fizgig_v8.jpg" alt="Original Fizgig v8 splash artwork, linked to the full YouTube tutorial" width="700"></a>
+</p>
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=yrz0l6URGGk"><img src="https://img.shields.io/badge/Watch%20the%20full%20tutorial-6B4EC4?style=for-the-badge&amp;logo=youtube&amp;logoColor=white" alt="Watch Peter Neill’s full Fizgig tutorial on YouTube"></a>
+  <br><sub>Peter Neill’s original Fizgig walkthrough covers installation, dataset prep, captioning, training, and the workbench. <a href="https://youtu.be/F8F-vuiZd88">Watch the shorter app tour</a>.</sub>
+</p>
+
+## Advanced release notes
+
+- **1.7 · Current release** — Caption Workbench adds Tags, Waterfall, and Constellation, plus per-image loss colors and next-epoch cache refresh for supported edits. [Release notes](docs/RELEASE_NOTES_advanced-1.7.md) · [GitHub release](https://github.com/Murf-Code/Fizgig-Advanced/releases/tag/advanced-1.7)
+- **1.6** — Added MiniMax H3 Image training and support for multiple Image Validation groups. [Release notes](https://github.com/Murf-Code/Fizgig-Advanced/releases/tag/advanced-1.6)
+- **1.5.2** — Auto Blocks Swap can use observed VRAM peaks from prior runs to improve its estimate. [Release notes](docs/RELEASE_NOTES_advanced-1.5.2.md)
+
+[All Advanced releases](https://github.com/Murf-Code/Fizgig-Advanced/releases) · [1.8 development preview](#18-development-preview)
 
 ## Install
 
@@ -138,6 +165,10 @@ All listed models support LoRA training.
 ## 1.8 development preview
 
 These screenshots and features are from the upcoming 1.8 work. The install commands above follow the public Advanced branch.
+
+![Full Advanced 1.8 Setup page showing Krea 2 model and preset selection, LoRA parameters, optimizer, timestep distribution, and memory and precision controls](docs/assets/screenshots/readme/training-setup.png)
+
+*Training Setup in the 1.8 development build, showing custom settings and an example VRAM estimate.*
 
 ![Advanced 1.8 live Training workspace with progress, validation charts, and the Per-image loss button](docs/assets/screenshots/readme/training.webp)
 
