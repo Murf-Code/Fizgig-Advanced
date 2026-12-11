@@ -5556,11 +5556,12 @@ class Handler(BaseHTTPRequestHandler):
                 vals=_draft_values(b.get("values"))
                 output=str(vals.get("LORA_OUTPUT_DIR") or default_output_dir())
                 smoke=b.get("smoke") is True
-                prefix=("ferwildir-sampling-" if smoke else "ferwildir-compare-")+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
+                capacity=b.get("capacity") is True
+                prefix=("ferwildir-capacity-" if capacity else "ferwildir-sampling-" if smoke else "ferwildir-compare-")+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
                 entries=[]
                 held=None
                 try:
-                    for v in probe_values(vals,output,prefix,smoke=smoke):
+                    for v in probe_values(vals,output,prefix,smoke=smoke,capacity=capacity):
                         if held is not None:
                             v["VALIDATION_PICKED"]=held["names"]
                             v[HOLDOUT]=held["paths"]
