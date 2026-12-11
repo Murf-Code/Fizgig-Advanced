@@ -253,3 +253,48 @@ def test_real_probe_normalizes_active_preview_flags(tmp_path):
     assert cmd[cmd.index("--sample_steps")+1]=="16"
     assert cmd[cmd.index("--sample_cfg_scale")+1]=="1"
     assert cmd[cmd.index("--sample_width")+1]=="512"
+
+
+
+@pytest.mark.parametrize("free_gib,oom,expected",[(8,False,["cuda","cpu"]),(1,False,[]),(8,True,["cuda","cpu"])])
+def test_real_preview_gpu_decode_and_cpu_fallback(monkeypatch,free_gib,oom,expected):
+    import torch
+    from run_latent_forge_real_data import decode_preview
+    class VAE:
+        device="cpu"
+        moves=[]
+        def parameters(self): return iter([torch.zeros(1)])
+        def buffers(self): return iter([])
+        def to(self,dev):
+            self.device=str(dev)
+            self.moves.append(self.device)
+            return self
+    vae=VAE()
+    seen=[]
+    class Driver:
+        def decode(self,model,lat,w,h):
+            seen.append(model.device)
+            if oom and model.device=="cuda":
+                raise torch.cuda.OutOfMemoryError("fixture")
+            return "image"
+    monkeypatch.setattr(torch.cuda,"mem_get_info",lambda device:(free_gib*2**30,12*2**30))
+    monkeypatch.setattr(torch.cuda,"empty_cache",lambda:None)
+    monkeypatch.setattr(torch.cuda,"synchronize",lambda device:None)
+    assert decode_preview(Driver(),vae,torch.zeros(1),512,512,"cuda")== "image"
+    assert vae.moves==expected and vae.device=="cpu"
+    assert seen==(["cuda","cpu"] if oom else ["cuda"] if free_gib==8 else ["cpu"])
+
+
+def test_real_preview_unrelated_decode_error_is_not_swallowed(monkeypatch):
+    import torch
+    from run_latent_forge_real_data import decode_preview
+    from types import SimpleNamespace
+    moves=[]
+    vae=SimpleNamespace(parameters=lambda:iter([]),buffers=lambda:iter([]),
+                        to=lambda d:moves.append(str(d)))
+    def decode(*args): raise ValueError("decode defect")
+    monkeypatch.setattr(torch.cuda,"mem_get_info",lambda device:(8*2**30,12*2**30))
+    monkeypatch.setattr(torch.cuda,"empty_cache",lambda:None)
+    with pytest.raises(ValueError,match="decode defect"):
+        decode_preview(SimpleNamespace(decode=decode),vae,torch.zeros(1),512,512,"cuda")
+    assert moves==["cuda","cpu"]

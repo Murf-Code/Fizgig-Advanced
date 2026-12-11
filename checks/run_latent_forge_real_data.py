@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import random
 import sys
+import time
 from multiprocessing import Value
 from types import SimpleNamespace
 
@@ -78,6 +79,47 @@ def atomic_json(path, report):
     os.replace(tmp,path)
 
 
+def decode_preview(driver, vae, lat, width, height, device, *, emit=print):
+    """Try GPU decode with measured free memory; never alter the DiT ring."""
+    # Retain the generated latent on CPU for a possible retry. VAE weights
+    # move back after every image, before the next denoising forward.
+    lat=lat.cpu()
+    weight_bytes=sum(x.numel()*x.element_size()
+                     for x in (*vae.parameters(), *vae.buffers()))
+    # Conservative starting estimate, not an allocator limit or spill guarantee.
+    workspace=int(3*2**30*max(1.,width*height/(512*512)))
+    torch.cuda.empty_cache()
+    free,_=torch.cuda.mem_get_info(device)
+    emit(f"VAE decode admission: {free/2**30:.2f} GiB free, "
+         f"estimated need {(weight_bytes+workspace)/2**30:.2f} GiB")
+    if free>=weight_bytes+workspace:
+        started=time.perf_counter()
+        oom=False
+        try:
+            emit("Moving VAE to GPU")
+            vae.to(device)
+            emit("Decoding on GPU")
+            image=driver.decode(vae,lat,width,height)
+            torch.cuda.synchronize(device)
+        except torch.cuda.OutOfMemoryError:
+            oom=True
+        finally:
+            emit("Returning VAE to CPU")
+            vae.to("cpu")
+            torch.cuda.empty_cache()
+        if not oom:
+            emit(f"GPU decode completed (including placement): {time.perf_counter()-started:.2f}s")
+            return image
+        emit("GPU VAE allocation failed; retrying this image on CPU")
+    else:
+        emit("Insufficient estimated GPU decode headroom; using CPU")
+    started=time.perf_counter()
+    emit("Decoding on CPU")
+    image=driver.decode(vae,lat,width,height)
+    emit(f"CPU decode completed: {time.perf_counter()-started:.2f}s")
+    return image
+
+
 @torch.no_grad()
 def render(driver, model, layer, factor, vae, encoded, config, epoch):
     out=Path(config["output"])/"sample"
@@ -92,12 +134,26 @@ def render(driver, model, layer, factor, vae, encoded, config, epoch):
         ts=datetime.datetime.now().strftime("%Y%m%d%H%M%S")
         for i,cond in enumerate(encoded):
             seed=seed_at(config["sample_seed"],i)
+            prefix=f"[sample] epoch {epoch}, image {i+1}/{len(encoded)}"
+            def emit(message):
+                print(f"{prefix}: {message}",flush=True)
+            started=time.perf_counter()
+            emit(f"generating seed {seed}")
+            def progress(step,total):
+                emit(f"denoising step {step+1}/{total}")
             lat=driver.generate(model,cond,config["width"],config["height"],
-                       steps=config["steps"],seed=seed,cfg=1.0)
+                       steps=config["steps"],seed=seed,cfg=1.0,on_step=progress)
+            emit("denoising returned; waiting for H2D ring fence")
+            fence_started=time.perf_counter()
             model.offloader.fence_epoch_ring()
-            image=driver.decode(vae,lat.cpu(),config["width"],config["height"])
+            emit(f"ring fence completed in {time.perf_counter()-fence_started:.2f}s; "
+                 f"generation total {time.perf_counter()-started:.2f}s")
+            image=decode_preview(driver,vae,lat,config["width"],config["height"],
+                                 b.device,emit=emit)
             path=out/f"{config['name']}_e{epoch:06d}_{i:02d}_{ts}_{seed}.png"
+            emit("saving PNG")
             paths.extend(driver.save_preview(image,str(path)))
+            emit(f"saved; image total {time.perf_counter()-started:.2f}s")
         _record_prompts(str(out),config["name"],epoch,config["prompts"])
     finally:
         model.offloader.fence_epoch_ring()
@@ -152,7 +208,7 @@ def run(c):
         driver.unload_text_encoder(te)
         del te
         torch.cuda.empty_cache()
-    # Existing low-memory CPU VAE decode; no extra GPU model alongside DiT.
+    # VAE parked on CPU during fitting and denoising; GPU decode is opportunistic.
     vae=driver.load_vae(c["vae"],torch.device("cpu"))
     model,swap=load_refined_base(driver,c["raw"],c["archive"],device,c["swap"],
                          supports_backward=False,send_only=True,research_forward_only=True)
@@ -175,7 +231,10 @@ def run(c):
         hold=[]
         for j in range(4):
             hold.extend(bank_for(backend,validation,42+j*997,0,label=f"holdout{j}"))
+        print("[validation] evaluating untouched baseline (16 challenges)",flush=True)
         report["baseline_loss"]=loss_mean(predict,factor,hold)
+        atomic_json(report_path,report)
+        print(f"[validation] baseline loss: {report['baseline_loss']:.8f}",flush=True)
         report["baseline_samples"]=render(driver,model,layer,group.unpack(factor)[name],vae,encoded,c,0)
         atomic_json(report_path,report)
         for epoch in range(1,c["epochs"]+1):
@@ -183,11 +242,13 @@ def run(c):
             bank=bank_for(backend,rows,c["seed"],epoch,label="train")
             d,s,v=split_indices(len(bank),c["seed"],epoch)
             base=group.unpack(factor)[name]
+            print(f"[learning] fitting {len(d)} discovery, {len(s)} selection, {len(v)} confirmation images",flush=True)
             result=fit_readout_cycle(backend,name,base,[bank[i] for i in d],
                        [bank[i] for i in s],[bank[i] for i in v],
                        damping=1e-5,radius=16.,gate=LossGate(.002,.10))
             if result.accepted:
                 factor=result.factor.reshape(-1).clone()
+            print(f"[learning] correction accepted={result.accepted}; evaluating untouched holdout",flush=True)
             row=dict(epoch=epoch,accepted=result.accepted,selection=result.selection,
                      confirmation=result.confirmation,holdout_loss=loss_mean(predict,factor,hold),
                      changed_elements=int(torch.count_nonzero(factor-original)),
