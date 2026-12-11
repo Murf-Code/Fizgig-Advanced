@@ -57,6 +57,18 @@ def _bank(b,c,cycle):
     return bank
 
 
+def _qualification_group(backend, name, cfg):
+    # Match the packed group limit to the actual adaptive basis bound.
+    # The generic one-million-element default is too small for rank 64.
+    try:
+        return FactorGroup.both(backend, [name],
+                                max_elements=cfg.max_basis_elements//cfg.directions)
+    except MemoryError as exc:
+        if str(exc) != "factor group exceeds configured element budget":
+            raise
+        raise ValueError("Qualification factor group exceeds the configured solver element budget; reduce rank or correction directions.") from None
+
+
 def qualify(config,emit=print):
     c=validate_config(config)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
@@ -104,9 +116,9 @@ def qualify(config,emit=print):
         block.mlp.down=layer
         model.eval()
         b=FamilyBackend(SimpleNamespace(dit=model,driver=driver,wrapped={name:layer}),device=device)
-        group=FactorGroup.both(b,[name])
         cfg=SessionConfig(seed=c["seed"],directions=c["directions"],reuse=c["reuse"],
                 max_basis_elements=8_000_000,max_response_elements=4_000_000)
+        group=_qualification_group(b,name,cfg)
         session=(ForgeSession.load(c["resume"],b,group,identity=identity) if c["resume"]
                  else ForgeSession(b,group,identity=identity,config=cfg))
         if session.config!=cfg:
