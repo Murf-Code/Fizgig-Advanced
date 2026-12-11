@@ -387,17 +387,43 @@ def plan_source(source, compact=True):
     return mapping, specs, configs, size, sorted(dtypes)
 
 
-def inspect_source(path, compact=True):
+def validate_forge_inventory(source, mapping):
+    """Preflight exact upstream architecture on meta, without allocating weights."""
+    from backend import loader
+    from backend.nn.krea import SingleStreamDiT
+    import huggingface_guess
+    logical = {key: torch.empty(source.get_slice(mapping[key]).get_shape(),
+                                dtype=torch.bfloat16, device="meta")
+               for key in data_keys(mapping)}
+    guess = huggingface_guess.guess(loader.preprocess_state_dict(logical))
+    if "Krea-2" not in guess.huggingface_repo:
+        raise ValueError("Source does not identify as Forge Krea 2")
+    with torch.device("meta"):
+        model = SingleStreamDiT(**guess.unet_config)
+    expected = model.state_dict()
+    if set(expected) != set(logical):
+        missing = sorted(set(expected)-set(logical))[:5]
+        extra = sorted(set(logical)-set(expected))[:5]
+        raise ValueError(f"Forge architecture inventory mismatch: missing={missing}, unexpected={extra}")
+    for key, tensor in expected.items():
+        if tensor.shape != logical[key].shape:
+            raise ValueError(f"Forge architecture shape mismatch: {key}: expected {tuple(tensor.shape)}, got {tuple(logical[key].shape)}")
+
+
+def inspect_source(path, compact=True, *, forge_preflight=False):
     with safe_open(str(path), framework="pt", device="cpu") as source:
-        _, specs, _, size, dtypes = plan_source(source, compact)
+        mapping, specs, _, size, dtypes = plan_source(source, compact)
+        if forge_preflight:
+            validate_forge_inventory(source, mapping)
     summary = (f"Source precision: {', '.join(dtypes)} | Packed matrices: {len(specs)} | "
-               f"Estimated complete DiT: {size/1e9:.3f} GB ({size/2**30:.3f} GiB). "
-               "Full architecture compatibility requires strict Forge loading.")
+               f"Estimated complete DiT: {size/1e9:.3f} GB ({size/2**30:.3f} GiB). " +
+               ("Forge architecture inventory verified." if forge_preflight else
+                "Full architecture compatibility requires strict Forge loading."))
     print(summary)
     return size, summary
 
 
-def convert_finetune(path, output, rows=128, device="cpu", compact=True, progress=None):
+def convert_finetune(path, output, rows=128, device="cpu", compact=True, progress=None, *, forge_preflight=False):
     path, output = Path(path), Path(output)
     if output.suffix != ".safetensors" or output.exists():
         raise ValueError("Output must be a new .safetensors file")
@@ -406,7 +432,7 @@ def convert_finetune(path, output, rows=128, device="cpu", compact=True, progres
     temporary = output.with_name(output.name + ".partial")
     if temporary.exists():
         raise ValueError("Partial output already exists")
-    estimate, summary = inspect_source(path, compact)
+    estimate, summary = inspect_source(path, compact, forge_preflight=forge_preflight)
     import shutil
     if shutil.disk_usage(output.parent).free < estimate + 1024*1024:
         raise ValueError("Not enough disk space for the standalone checkpoint")
@@ -415,6 +441,8 @@ def convert_finetune(path, output, rows=128, device="cpu", compact=True, progres
     try:
         with safe_open(str(path), framework="pt", device="cpu") as source:
             mapping, specs, configs, _, _ = plan_source(source, compact)
+            if forge_preflight:
+                validate_forge_inventory(source, mapping)
             tensors = {}
             done = 0
             for key in data_keys(mapping):
@@ -429,6 +457,8 @@ def convert_finetune(path, output, rows=128, device="cpu", compact=True, progres
                 else:
                     # Quantized non-packed matrices are reconstructed in BF16.
                     tensors[key] = t.bfloat16() if source.get_slice(mapping[key]).get_dtype() in ("F8_E4M3", "F8_E5M2", "I8") else t
+                    if not torch.isfinite(tensors[key]).all():
+                        raise ValueError(f"Non-finite remaining tensor: {key}")
             created = True
             save_file(tensors, str(temporary), metadata={
                 "fizgig_format": CONVERTED, "protocol": PROTOCOL,
@@ -457,6 +487,8 @@ def load_standalone(path, loader):
         metadata = source.metadata() or {}
         fmt = metadata.get("fizgig_format")
         if fmt not in (STANDALONE, CONVERTED):
+            if fmt:
+                raise ValueError("Unknown Fizgig checkpoint format")
             if metadata.get("protocol") == PROTOCOL:
                 raise ValueError("Projection-only archive: export the standalone DiT first")
             return None
@@ -472,6 +504,8 @@ def load_standalone(path, loader):
                 raise ValueError("Invalid converted checkpoint provenance")
             expected = infer_projection_keys(source.keys())
         specs = json.loads(metadata[FORMAT])
+        if not isinstance(specs, dict):
+            raise ValueError("Invalid packed matrix manifest")
         if fmt == CONVERTED and metadata.get("conversion_method") == COMPACT_METHOD:
             if not expected <= set(specs) or any(k not in expected and not EXTRA_LINEAR.fullmatch(k) for k in specs):
                 raise ValueError("Invalid compact matrix inventory")
@@ -675,7 +709,7 @@ def install():
         generic_online = any(additive_lora_terms(fns, module.logical_shape) is None
                              for key, fns in self.weight_wrapper_patches.items()
                              if (module := packed_module(self.model, key)) is not None)
-        factor = 12 if generic_online else 2 if triton is not None else 6
+        factor = 16 if generic_online else 2 if triton is not None else 8
         return original + largest*factor
 
     def unpatch_model(self, device_to=None, unpatch_weights=True):
@@ -683,10 +717,13 @@ def install():
         if unpatch_weights:
             # Forge only clears wrapper functions on low-VRAM unload. The
             # fully resident packed model must also forget old adapters.
-            for m in self.model.modules():
-                if hasattr(m, "logical_shape") and getattr(m, "weight", None) is not None and m.weight.dtype == torch.uint8:
-                    m.weight_function = []
-                    m.bias_function = []
+            modules = list(self.model.modules())
+            if any(hasattr(m, "logical_shape") and getattr(m, "weight", None) is not None and m.weight.dtype == torch.uint8 for m in modules):
+                for m in modules:
+                    if hasattr(m, "weight_function"):
+                        m.weight_function = []
+                    if hasattr(m, "bias_function"):
+                        m.bias_function = []
         return result
 
     loader._load_unet = load
@@ -716,7 +753,7 @@ def register_ui():
 
     def inspect(title, compact):
         try:
-            return inspect_source(resolve(title), compact)[1]
+            return inspect_source(resolve(title), compact, forge_preflight=True)[1]
         except Exception as exc:
             return f"Inspection failed: {exc}"
 
@@ -733,7 +770,7 @@ def register_ui():
                 memory_management.unload_all_models()
                 memory_management.soft_empty_cache()
                 device = "cuda" if torch.cuda.is_available() and torch.version.hip is None else "cpu"
-                message = convert_finetune(path, output, device=device, compact=compact, progress=progress)
+                message = convert_finetune(path, output, device=device, compact=compact, progress=progress, forge_preflight=True)
                 sd_models.list_models()
             return message + "\nRefresh the Forge checkpoint dropdown, select the new model, and generate."
         except Exception as exc:
