@@ -181,3 +181,26 @@ RTX 4070 Ti (12 GiB), 64 GiB host, native queue, 26 swaps. User-provided logs: t
 Test 08 Refined INT4 rank 64 failed before learning, at the generic FactorGroup 1,000,000-element guard, not physical RAM exhaustion. Sampled dedicated peak 4,477,730,816 bytes, host peak 23,252,996,096 bytes. The qualification runner now derives the group allowance from the existing 8M basis-element budget divided by requested directions (4M for the queued two-direction test), and reports explicit configuration rejections as ValueError, not OOM. CPU regression added; actual rank-64 rerun still required. No acceptance threshold relaxed.
 
 User priority: demonstrate meaningful repeated learning, held-out improvement and a useful adapter before optimizing residency/speed. Finish existing queue, then focus on a known-achievable target and real small image/caption dataset. Remaining results not yet available.
+
+
+### 2026-12-11 — Complete first hardware suite archive audit
+
+User supplied the full qualification archive (suite 033117-9d70ca). Ten of eleven jobs completed; rank 64 stopped before correction at the previously diagnosed factor-group cap. Fifteen cycles completed including restarted cycle 2; zero accepted, zero independent confirmation evaluations. Maximum candidate selection gain 0.151777% (INT4 0.75 MP), below the configured 0.2% gate. Direct safetensors inspection: all ten exports have exactly zero B factors, all ten final checkpoints' original and factor tensors are identical, and none contains an accepted-update history. This is an execution success but a learning failure, not a usable LoRA.
+
+| Job | Cycle seconds (sum) | Peak reserved GiB | Best selection gain % |
+| --- | ---: | ---: | ---: |
+| INT8 496 | 24.340 | 2.598 | 0.094228 |
+| Refined INT4 496 | 14.153 | 2.354 | 0.104779 |
+| INT8 704 | 25.490 | 2.955 | -0.007909 |
+| Refined INT4 704 | 16.649 | 2.531 | -0.002332 |
+| Refined INT4 864 | 24.277 | 2.813 | 0.151777 |
+| Refined INT4 992 | 30.642 | 3.076 | 0.088138 |
+| INT4 rank 32 | 12.317 | 2.352 | 0.020305 |
+| INT4 rank 64 | blocked | — | — |
+| Random, 3 cycles | 41.082 | 2.354 | 0.142318 |
+| Adaptive, 3 cycles | 37.787 | 2.354 | 0.142318 |
+| Resume, 2 stages | 25.962 | 2.354 | 0.142318 |
+
+Every recorded cycle has zero D2H bytes/copies; rank-4 INT8 H2D 168.188 GiB/cycle, INT4 89.350 GiB/cycle. Matched INT4 rank-4 resolution change 496→992 (4x area): allocated +19.28%, reserved +30.71%; no claim about full-adapter training. Random and adaptive selection arrays exactly equal on every matched cycle: without accepted history the adaptive implementation reduces to the same random exploration. Resume completed from cycle 1 into cycle 2, but accepted-update continuation remains unqualified. Actual checkpoint A/B shapes for MLP down are [r,16384] and [6144,r], so rank 64 needs 1,441,792 elements; the patched two-direction budget accommodates this. Existing regression uses a larger representative shape, not this exact shape.
+
+Next learning-first priority: known-achievable teacher-generated target with independent sources and a positive oracle control, fixed A and known B edit; verify native prediction response, finite-difference signal against numerical noise, coefficient/damping/radius diagnostics and discovery-to-held-out transfer. Compare structured/activation-derived directions to random directions under equal forward budgets; include direct readout ridge control where applicable. Keep acceptance criteria intact, require nonzero committed factor, multiple accepted cycles and independent confirmation improvement before real small image/caption dataset and conventional LoRA comparison. No further residency or speed tuning until learning is demonstrated.
