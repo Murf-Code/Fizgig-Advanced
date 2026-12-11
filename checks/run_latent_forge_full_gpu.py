@@ -111,7 +111,8 @@ def qualify(config,emit=print):
                  else ForgeSession(b,group,identity=identity,config=cfg))
         if session.config!=cfg:
             raise ValueError("resume solver configuration differs")
-        report=dict(version=1,scope="full-size synthetic execution only",device=torch.cuda.get_device_name(device),
+        report_path=output/("qualification-resume.json" if c["resume"] else "qualification.json")
+        report=dict(version=1,resumed_from_cycle=session.cycle,scope="full-size synthetic execution only",device=torch.cuda.get_device_name(device),
                     torch=torch.__version__,cuda=torch.version.cuda,precision=c["precision"],swap=swap,
                     pixels=c["pixels"],rank=c["rank"],alpha=c["alpha"],block=c["block"],cycles=[],
                     copier=type(off.copier).__name__,streamed_blocks=off.S,ring_slots=off.B,
@@ -119,9 +120,9 @@ def qualify(config,emit=print):
                     load_peak_reserved=torch.cuda.max_memory_reserved(device),allocator_limit=limit)
         def publish(status):
             report["status"]=status
-            tmp=output/"qualification.json.tmp"
+            tmp=report_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(report,indent=2,sort_keys=True),encoding="utf-8")
-            os.replace(tmp,output/"qualification.json")
+            os.replace(tmp,report_path)
         publish("running")
         for _ in range(c["cycles"]):
             emit(f"Cycle {session.cycle+1}: checking native prefix parity")
@@ -159,6 +160,7 @@ def qualify(config,emit=print):
             emit(json.dumps(row,sort_keys=True))
         report["accepted_total"]=session.accepted
         publish("completed")
+        emit("Qualification report: "+str(report_path))
         return report
     finally:
         if isinstance(off,LoRAStreamOffloader):
