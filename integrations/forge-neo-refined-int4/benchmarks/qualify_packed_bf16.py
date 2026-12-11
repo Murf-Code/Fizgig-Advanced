@@ -224,12 +224,27 @@ def run(args,b,ext):
         raise ValueError("Checkpoint is read-only")
     torch.manual_seed(43)
     self_test(b,ext,cuda=False)
+    if b.triton is not None:
+        # First CUDA correctness gate; strict matmul reference for small tests.
+        old_tf32=torch.backends.cuda.matmul.allow_tf32
+        old_red=torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+        try:
+            torch.backends.cuda.matmul.allow_tf32=False
+            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction=False
+            self_test(b,ext,cuda=True)
+        finally:
+            torch.backends.cuda.matmul.allow_tf32=old_tf32
+            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction=old_red
+    h32=ext.hadamard(torch.device("cuda")).float()
     report={"status":"running","gpu":torch.cuda.get_device_name(),
             "sm":list(torch.cuda.get_device_capability()),"torch":torch.__version__,
             "triton":getattr(b.triton,"__version__",None),
             "checkpoint":str(args.checkpoint.resolve()),
             "checkpoint_bytes":args.checkpoint.stat().st_size,
             "warmup":args.warmup,"repeats":args.repeats,
+            "mode":"full" if args.full else "minimal",
+            "allow_tf32":torch.backends.cuda.matmul.allow_tf32,
+            "allow_bf16_reduced_precision_reduction":torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction,
             "note":"Synthetic BF16 inputs, actual packed weights; no production qualification. Input gradient includes existing FP32 inverse H64 after BF16 GEMM.",
             "cases":[]}
     persist(report,args.output)
@@ -240,6 +255,7 @@ def run(args,b,ext):
                 raise ValueError("Wrong packed codec")
             manifest=json.loads(md["fizgig-independent-compact-v2"])
             for key,screen in DEFAULT_CASES.items():
+                if not args.full and key not in ("blocks.0.attn.wq.weight","blocks.0.mlp.up.weight","blocks.0.mlp.down.weight"): continue
                 if key not in manifest: continue
                 sp=manifest[key]
                 if sp.get("codec")!=b.PROTOCOL or sp.get("group")!=64:
@@ -248,7 +264,7 @@ def run(args,b,ext):
                 n,k=shape
                 p=f.get_tensor(key).to("cuda")
                 ext.validate_payload(p,shape)
-                for m in FULL_ROWS if args.full else screen:
+                for m in FULL_ROWS if args.full else (1024,4096):
                     free,_=torch.cuda.mem_get_info()
                     if 14*n*k+16*m*(n+k)+512*2**20 > free:
                         report["cases"].append({"key":key,"rows":m,"status":"skipped_memory_headroom"})
@@ -259,10 +275,17 @@ def run(args,b,ext):
                         a=x if back else ext.rotate(x).contiguous()
                         # Existing trainer's inverse H64: FP32 rotation then BF16.
                         def inverse(y):
-                            return (y.float().reshape(-1,64) @ ext.hadamard(y.device).float()).reshape(y.shape).bfloat16()
+                            return (y.float().reshape(-1,64) @ h32).reshape(y.shape).bfloat16()
                         def complete(fn):
                             return inverse(fn(a)) if back else fn(ext.rotate(x).contiguous())
-                        ref=b.dense_reference(a,p,shape,backward=back)
+                        # Reference decoded exactly once; strict BF16 GEMM, then
+                        # release dense storage before measuring packed routes.
+                        old_red=torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+                        try:
+                            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction=False
+                            ref=b.dense_reference(a,p,shape,backward=back)
+                        finally:
+                            torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction=old_red
                         ref_full=inverse(ref) if back else ref
                         case={"key":key,"shape":list(shape),"rows":m,"direction":"input_gradient" if back else "forward",
                               "routes":{},"rotation":measure(lambda:inverse(ref) if back else ext.rotate(x),args.warmup,args.repeats)}
@@ -274,19 +297,33 @@ def run(args,b,ext):
                             funcs["triton_dense"]=triton_dense
                         else:
                             case["routes"]["triton_dense"]={"status":"unavailable"}
-                        for mib in (32,128):
-                            funcs[f"slab_{mib}MiB"]=lambda z,mib=mib:b.slabs(z,p,shape,backward=back,slab_bytes=mib*2**20)
+                        # Include predecoded cuBLAS independently, with storage
+                        # lifetime and cost reported rather than hidden.
+                        for mib in ((32,128) if args.full else (128,)):
+                            dec="triton" if b.triton is not None else "torch"
+                            funcs[f"slab_{dec}_{mib}MiB"]=lambda z,mib=mib,dec=dec:b.slabs(z,p,shape,backward=back,slab_bytes=mib*2**20,decoder=dec)
                         if b.triton is None:
                             case["routes"]["fused"]={"status":"unavailable"}
                         else:
-                            for tile in b.BACKWARD_TILES if back else b.FORWARD_TILES:
-                                name=f"fused_{tile.m}x{tile.n}x{tile.k}_w{tile.warps}_s{tile.stages}"
-                                funcs[name]=lambda z,tile=tile:b.fused(z,p,shape,backward=back,tile=tile)
-                        for name,fn in funcs.items():
+                            tiles=b.BACKWARD_TILES if back else b.FORWARD_TILES
+                            paired_tiles=b.PAIRED_BACKWARD_TILES if back else b.PAIRED_FORWARD_TILES
+                            for paired,ts in [(False,tiles if args.full else tiles[:1]),(True,paired_tiles if args.full else paired_tiles[:2])]:
+                                for tile in ts:
+                                    for group in ([0,4] if paired and args.full else [0]):
+                                        name=f"{'paired' if paired else 'fused'}_{tile.m}x{tile.n}x{tile.k}_w{tile.warps}_s{tile.stages}_g{group}"
+                                        funcs[name]=lambda z,tile=tile,paired=paired,group=group:b.fused(z,p,shape,backward=back,tile=tile,paired=paired,group=group)
+                        order=list(funcs)
+                        random.Random(43+m+int(back)).shuffle(order)
+                        for name in order:
+                            fn=funcs[name]
                             row={}
                             case["routes"][name]=row
                             try:
+                                torch.cuda.synchronize()
+                                start=time.perf_counter()
                                 y=fn(a)
+                                torch.cuda.synchronize()
+                                row["first_case_call_wall_ms"]=(time.perf_counter()-start)*1000
                                 row["raw_parity"]=errors(y,ref)
                                 del y
                                 y=complete(fn)
@@ -296,17 +333,45 @@ def run(args,b,ext):
                                 row["complete"]=measure(lambda:complete(fn),args.warmup,args.repeats)
                                 row["status"]="measured"
                                 # Provisional screening threshold only; not a production gate.
-                                row["screen_pass"]=all(e.get("finite") and e.get("relative_l2",1.)<=.01 for e in (row["raw_parity"],row["complete_parity"]))
+                                raw,full=row["raw_parity"],row["complete_parity"]
+                                row["screen_pass"]=raw.get("finite") and full.get("finite") and raw.get("relative_l2",1.)<=.003 and full.get("relative_l2",1.)<=(.005 if back else .003) and full.get("cosine",0.)>=.99999
+                                if args.trace:
+                                    row["trace"]=trace_kernels(lambda:fn(a))
                             except Exception as e:
                                 row.update(status="error",error=repr(e))
                                 traceback.print_exc()
                                 torch.cuda.empty_cache()
                             print(key,m,case["direction"],name,row.get("status"),row.get("complete",{}).get("median_ms"),flush=True)
+                        # Predecoded comparator: separately measure cache
+                        # allocation, then cached GEMM. Never leave it live
+                        # while measuring the noncached competitors.
+                        row={"persistent_decoded_mib":2*n*k/2**20}
+                        case["routes"]["predecoded_cublas"]=row
+                        try:
+                            decode=lambda:ext.decode_runtime(p,shape)
+                            row["decode"]=measure(decode,args.warmup,args.repeats)
+                            w=decode()
+                            fn=lambda z:z@w if back else torch.nn.functional.linear(z,w)
+                            y=fn(a)
+                            row["raw_parity"]=errors(y,ref)
+                            del y
+                            row["raw"]=measure(lambda:fn(a),args.warmup,args.repeats)
+                            row["complete"]=measure(lambda:complete(fn),args.warmup,args.repeats)
+                            row["status"]="measured"
+                            row["replay_cache_eligible_by_size"]=2*n*k<=256*2**20
+                            if args.trace: row["trace"]=trace_kernels(lambda:fn(a))
+                            del fn,w
+                        except Exception as e:
+                            row.update(status="error",error=repr(e))
+                            if "w" in locals(): del w
+                            if "fn" in locals(): del fn
+                            torch.cuda.empty_cache()
                         candidates=[(name,r["complete"]["median_ms"]) for name,r in case["routes"].items() if r.get("screen_pass")]
                         case["screen_fastest"]=min(candidates,key=lambda pair:pair[1])[0] if candidates else None
                         report["cases"].append(case)
                         persist(report,args.output)
                         del x,a,ref,ref_full,funcs
+                        if "fn" in locals(): del fn
                         torch.cuda.empty_cache()
                 del p
                 torch.cuda.empty_cache()
@@ -324,8 +389,9 @@ def main():
     p.add_argument("--extension",type=Path)
     p.add_argument("--checkpoint",type=Path)
     p.add_argument("--output",type=Path,default=Path("packed-bf16-qualification.json"))
-    p.add_argument("--warmup",type=int,default=2)
-    p.add_argument("--repeats",type=int,default=5)
+    p.add_argument("--warmup",type=int,default=5)
+    p.add_argument("--repeats",type=int,default=20)
+    p.add_argument("--trace",action="store_true")
     p.add_argument("--full",action="store_true")
     p.add_argument("--self-test",action="store_true")
     p.add_argument("--cuda-self-test",action="store_true")
