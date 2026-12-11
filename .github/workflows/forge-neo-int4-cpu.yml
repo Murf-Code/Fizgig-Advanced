@@ -28,3 +28,4 @@ jobs:
       - run: python -m py_compile integrations/forge-neo-refined-int4/scripts/fizgig_refined_int4.py
       - run: python integrations/forge-neo-refined-int4/scripts/fizgig_refined_int4.py --self-test
       - run: python integrations/forge-neo-refined-int4/tests/forge_cpu_integration.py forge-upstream
+      - run: python integrations/forge-neo-refined-int4/benchmarks/compare_int4_cuda.py --self-test
