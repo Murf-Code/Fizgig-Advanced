@@ -56,7 +56,30 @@ def self_test(b, ext, cuda=False):
                     e = errors(got,want)
                     assert e["finite"] and e["relative_l2"] <= .01, (tile,e)
             assert torch.equal(p,before)
-    print("Synthetic codec, complement, slab and tail-shape checks passed; CUDA:",cuda)
+    # Same LoRA residual, original coordinates, independently selected modes.
+    n,k,m,rank=65,128,9,4
+    p=synthetic(n,k,device)
+    h=ext.hadamard(torch.device(device))
+    base=[torch.randn(m,k,device=device,dtype=torch.bfloat16),
+          torch.randn(rank,k,device=device,dtype=torch.bfloat16),
+          torch.randn(n,rank,device=device,dtype=torch.bfloat16)]
+    dy=torch.randn(m,n,device=device,dtype=torch.bfloat16)
+    def trajectory(fwd,back):
+        with torch.inference_mode(False), torch.enable_grad():
+            x,d,u=[v.clone().requires_grad_(True) for v in base]
+            # Clone outside inference mode even if invoked by run().
+            packed=p.clone()
+            transform=h.clone()
+            y=b.frozen_linear(x,packed,transform,(n,k),forward_mode=fwd,backward_mode=back,
+                              slab_bytes=2*n*64)+torch.nn.functional.linear(torch.nn.functional.linear(x,d),u)
+            return (y.detach(), *torch.autograd.grad(y,(x,d,u),dy.clone()))
+    ref=trajectory("dense","dense")
+    for modes in [("slabs","slabs"),("dense","slabs")]+([("fused","fused"),("dense","fused")] if cuda else []):
+        got=trajectory(*modes)
+        for a,z in zip(got,ref):
+            e=errors(a,z)
+            assert e["finite"] and e["relative_l2"]<=.01,(modes,e)
+    print("Synthetic codec, complement, slab, tail-shape and frozen/LoRA gradient checks passed; CUDA:",cuda)
 
 
 @torch.inference_mode()
