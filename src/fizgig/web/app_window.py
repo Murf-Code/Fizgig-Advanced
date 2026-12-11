@@ -1014,7 +1014,7 @@ def main():
                 startup_profile.mark("desktop.bridge-ready")
 
             def startup_visible(self):
-                """The real UI, login or startup error can now replace the native splash."""
+                """Acknowledge the real UI, login or startup error as visible."""
                 from fizgig.web.startup_ready import ready
                 ok = ready()
                 recovery.ready()
@@ -1116,19 +1116,10 @@ def main():
         first = url
         navigated = threading.Event()
         from fizgig.web.startup_ready import desktop_splash_html
-        # Windows WebView2 can briefly expose the blank surface when replacing
-        # the embedded splash document with the real app. Start the server in
-        # parallel with native setup above, then open the actual page directly.
-        # Keep the old immediate splash on other desktop engines.
-        # Overlap renderer startup only under an already mapped independent
-        # cover. Keep direct navigation for missing Tk, --no-splash and reuse.
-        marker = os.environ.get("FIZGIG_SPLASH_READY", "")
-        parallel = (os.name == "nt" and own is not None and marker
-                    and os.environ.get("FIZGIG_PARALLEL_WEBVIEW") == "1"
-                    and os.path.isfile(marker + ".mapped"))
-        direct_start = os.name == "nt" and not parallel
-        if parallel:
-            startup_profile.mark("desktop.parallel-webview")
+        # Only the real desktop window is shown. Windows opens the actual
+        # local page directly to avoid an intermediate blank WebView2 frame.
+        # Other engines may show the embedded cover in that same window.
+        direct_start = os.name == "nt"
         server_ready = wait_server(startup_cancel) if direct_start else False
         if direct_start and server_ready:
             first = _last_pod(port) or url
@@ -1140,8 +1131,6 @@ def main():
         elif direct_start:
             _log("[app] local server did not start; see the console with python fizgig.py --web")
             initial_page = {"html": desktop_splash_html(error=True)}
-        elif parallel:
-            initial_page = {"html": '<!doctype html><body style="background:#0d0c10">Starting Fizgig…</body>'}
         else:
             initial_page = {"html": desktop_splash_html()}
         startup_profile.mark("desktop.window-requested")

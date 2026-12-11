@@ -134,21 +134,7 @@ def test_early_startup_get_post_route_barrier():
     assert files and files[0].endswith("startup-pigeon.js")
 
 
-def test_only_browser_launch_can_show_external_splash():
-    import importlib.util
-    from pathlib import Path
-    spec = importlib.util.spec_from_file_location(
-        "launch_native_test", Path(__file__).resolve().parents[1] / "launch_native.py")
-    launcher = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(launcher)
-    for disabled in (False, True):
-        assert not launcher.external_splash_enabled("desktop", disabled)
-        assert not launcher.external_splash_enabled("headless", disabled)
-    assert launcher.external_splash_enabled("browser", False)
-    assert not launcher.external_splash_enabled("browser", True)
-
-
-def test_desktop_launch_never_creates_external_splash(tmp_path, monkeypatch):
+def test_native_launch_modes_never_create_external_splash(tmp_path, monkeypatch):
     import importlib.util
     from pathlib import Path
     from types import SimpleNamespace
@@ -160,17 +146,27 @@ def test_desktop_launch_never_creates_external_splash(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "ROOT", tmp_path)
     monkeypatch.setattr(launcher, "launcher_prefs", lambda: {"launch_mode": "desktop"})
     monkeypatch.setattr(launcher, "is_rocm", lambda: False)
-    monkeypatch.setattr(sys, "argv", ["launch_native.py"])
     monkeypatch.setenv("FIZGIG_SPLASH_READY", "stale-marker")
+    monkeypatch.setenv("FIZGIG_PARALLEL_WEBVIEW", "1")
     monkeypatch.delenv("FIZGIG_STARTUP_PROFILE", raising=False)
+    launched = []
     def spawn(cmd, **kwargs):
         assert "FIZGIG_SPLASH_READY" not in kwargs["env"]
+        assert "FIZGIG_PARALLEL_WEBVIEW" not in kwargs["env"]
+        launched.append(cmd)
         return SimpleNamespace(poll=lambda: None)
-    def unexpected(*args, **kwargs):
-        raise AssertionError("desktop must not create a second startup window")
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
-    monkeypatch.setattr(launcher, "splash", unexpected)
-    assert launcher.main() == 0
+    monkeypatch.setattr(launcher.subprocess, "call", lambda cmd, **kw: spawn(cmd, **kw).poll() or 0)
+    monkeypatch.setattr(launcher.os, "execvpe", lambda exe, cmd, env: spawn(cmd, env=env).poll() or 0)
+    monkeypatch.setattr(launcher.subprocess, "CREATE_NEW_CONSOLE", 16, raising=False)
+    for flags in ([], ["--desktop"], ["--browser"], ["--browser", "--no-splash"], ["--headless"]):
+        monkeypatch.setattr(sys, "argv", ["launch_native.py", *flags])
+        assert launcher.main() == 0
+    assert len(launched) == 5
+    assert "--open" not in launched[0]
+    assert "--open" in launched[2] and "--open" in launched[3]
+    assert "--web" in launched[4] and "--open" not in launched[4]
+    assert not hasattr(launcher, "splash")
 
 
 def test_native_splash_ready_is_one_shot(tmp_path, monkeypatch):
