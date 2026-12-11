@@ -21,7 +21,7 @@ def run(c):
     atomic_json(private/"unblind-key.json",{"manifest":c["manifest"],"muon":c["muon"],"forge":c["forge"]})
     start=time.perf_counter()
     report=dict(status="running",scope="inference only; not a training benchmark",
-                provenance_limit=c["provenance_limit"],arms={},completed=0,total=len(c["manifest"]),training_steps=0)
+                provenance_limit=c["provenance_limit"],provenance_warnings=c.get("provenance_warnings",[]),arms={},completed=0,total=len(c["manifest"]),training_steps=0)
     def save():
         report["elapsed_seconds"]=time.perf_counter()-start
         atomic_json(report_path,report)
