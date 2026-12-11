@@ -16,7 +16,7 @@ SAMPLE_SIZE=768
 SAMPLE_STEPS=32
 
 
-def probe_values(draft, output, prefix, *, smoke=False, capacity=False, accumulation=False):
+def probe_values(draft, output, prefix, *, smoke=False, capacity=False, accumulation=False, directional=False):
     from fizgig.families import form, launch
     # Only dataset path/caption extension and optional explicit holdout picks
     # come from the draft; prevent hidden advanced settings from contaminating
@@ -39,14 +39,15 @@ def probe_values(draft, output, prefix, *, smoke=False, capacity=False, accumula
             "SAVE_EVERY_N_EPOCHS":"1","OPTIMIZER_TYPE":"muon_me","LEARNING_RATE":"0.00045",
             "OPTIMIZER_ARGS":"","FAMILY_EMA":"Off","ADAPTIVE_LR":False,
             "COMPILE_BLOCKS":"off","GRADIENT_CHECKPOINTING":"on","RESUME_TRAINING":""}
-    if sum(map(bool,(smoke,capacity,accumulation)))>1:
-        raise ValueError("Choose either sampling, capacity or accumulation qualification")
+    if sum(map(bool,(smoke,capacity,accumulation,directional)))>1:
+        raise ValueError("Choose one research qualification")
     result=[]
-    for kind in (("accumulation",) if accumulation else ("capacity",) if capacity else ("smoke","native-smoke") if smoke else ("readout","muon")):
+    for kind in (("directional",) if directional else ("accumulation",) if accumulation else ("capacity",) if capacity else ("smoke","native-smoke") if smoke else ("readout","muon")):
         name=f"{prefix}-{kind}"
         result.append({**common,MARKER:kind,"LORA_NAME":name,
                        **({"SAMPLE_PROMPT":"\n".join(PROMPTS[:2])} if smoke else {}),
-                       **({"SAMPLE_ENABLED":False,"SAMPLE_AT_FIRST":False} if capacity or accumulation else {}),
+                       **({"SAMPLE_ENABLED":False,"SAMPLE_AT_FIRST":False} if capacity or accumulation or directional else {}),
+                       **({"NETWORK_DIM":"1","NETWORK_ALPHA":"1"} if directional else {}),
                        "LORA_OUTPUT_DIR":str(Path(output)/prefix/kind)})
     return result
 
@@ -72,7 +73,7 @@ def adapt_plan(inputs, plan, values):
             raise ValueError("Expected native training stage")
         def arg(key, default=None):
             return train.cmd[train.cmd.index(key)+1] if key in train.cmd else default
-        if values[MARKER] in ("capacity","accumulation"):
+        if values[MARKER] in ("capacity","accumulation","directional"):
             from fizgig.families.launch import _model
             from fizgig.families.registry import get
             desc=get("krea2")
@@ -83,6 +84,14 @@ def adapt_plan(inputs, plan, values):
                      seed=42,rank=32,alpha=32,swap=26,holdout_paths=held["paths"])
             if not all(cfg[k] and Path(cfg[k]).is_file() for k in ("raw","archive","vae","te")):
                 raise ValueError("Set the Krea 2 RAW, Refined INT4, VAE and text encoder files in Preferences.")
+            if values[MARKER]=="directional":
+                cfg.update(rank=1,alpha=1)
+                config_path=Path(cfg["output"])/"latent-forge-directional-config.json"
+                plan.files.append((str(config_path),json.dumps(cfg,indent=2)))
+                script=Path(inputs["repo_dir"])/"checks"/"run_latent_forge_directional_gpu.py"
+                plan.stages[-1]=Stage("Latent Forge native directional qualification",[inputs["python"],"-u",str(script),str(config_path)])
+                plan.console.append("Eight development cases; planted rank-one internal edit, all 56 projection writes, native hook/LoRA/prefix/reload checks. No character training, holdout scoring or previews.")
+                return plan
             if values[MARKER]=="accumulation":
                 cfg.update(prompts=[PROMPTS[0],
                     "Ferwildir, anthro wolf male, walking outdoors, three quarter view, detailed fur, soft daylight",
