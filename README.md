@@ -44,9 +44,7 @@ In **Setup**, choose the model, training method, optimizer, and precision. Use *
 
 Check estimated VRAM, optimizer memory, and system RAM as you adjust the recipe. Supported paths include Refined INT4 for Krea 2 RAW and optimizer options such as Muon-ME, Polaris-ME, Vesper-ME, PureSOAP, and CAME.
 
-<img src="docs/assets/screenshots/readme/memory-planner.webp" alt="Training Setup memory planner with Total VRAM, Optimizer, and System RAM views" width="503">
-
-*Example memory breakdown for a separate configuration.*
+Open **Optimizer** to see how much memory goes to adapter weights, gradients, optimizer state, and temporary update buffers.
 
 <details>
 <summary>Training options</summary>
@@ -90,21 +88,21 @@ All listed models support LoRA training.
 
 The **Captions** tab gives you three ways to inspect the same dataset.
 
-### Tags
-
-Review an image and its tokens side by side. Edit individual tags, write a natural-language caption, search the dataset-wide tag index, or review duplicates. When a caption has tags on its first line and prose below, bulk tag edits preserve the prose.
-
-![Caption Workbench Tags view with a selected image, its caption tags, and the All Tags index](docs/assets/screenshots/readme/caption-workbench.webp)
-
 ### Waterfall
 
-Scan the dataset as a continuous gallery. With **Loss Status** enabled for a tracked run, the colored outlines show which images are easy, still learning, or worth investigating.
+Scan the whole dataset and turn on **Loss Status** to spot which images are still learning or need a closer look.
 
 ![Waterfall gallery displaying a mixed-aspect-ratio dataset](docs/assets/screenshots/readme/waterfall.webp)
 
+### Tags
+
+Open an image to edit its tags or natural-language caption, search the dataset tag index, or review duplicates. Bulk tag edits preserve the prose below the tag line.
+
+![Caption Workbench Tags view with a selected image, its caption tags, and the All Tags index](docs/assets/screenshots/readme/caption-workbench.webp)
+
 ### Constellation
 
-Select a tag to explore the tags it occurs with and find the corresponding images. The shared tag palette helps you follow the same groups across the map and tag lists.
+Select a tag to see which other tags appear alongside it and find the images they share.
 
 ![Constellation map focused on the upper body tag, with related tags and images arranged around it](docs/assets/screenshots/readme/constellation.webp)
 
@@ -168,7 +166,7 @@ FIZGIG_REF=fizgig-advanced
 
 On RunPod, add the [**300 GB Volume disk**](docker/README.md#give-it-a-disk-on-runpods-deploy-page) during deployment. Once the log says **Ready**, open **Connect → HTTP port 8081**, sign in with the password from the log, and get your model from **Preferences**. Upload the dataset on **Start**. A pod pinned to a release keeps that version until you change its pin. [RunPod quick start](docker/README.md#quick-start-nothing-installed-on-your-computer) · [Storage and version pinning](docker/README.md) · [Vast.ai](docs/VAST.md)
 
-## Your first run
+### Your first run
 
 Peter Neill’s original Fizgig tutorial walks through installation, dataset prep, captioning, training, and the workbench. [Full YouTube tutorial](https://www.youtube.com/watch?v=yrz0l6URGGk) · [Short app tour](https://youtu.be/F8F-vuiZd88) · [Original tutorial artwork](docs/assets/fizgig_v8.jpg)
 
