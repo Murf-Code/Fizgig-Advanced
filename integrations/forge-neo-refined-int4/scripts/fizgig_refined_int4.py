@@ -6,6 +6,7 @@ Phase 1: base inference only. Do not use LoRAs with this prototype.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -125,9 +126,8 @@ def export_standalone(raw_path, archive_path, output):
                 FORMAT: json.dumps(specs, separators=(",", ":")),
             })
         # Refuse a concurrent destination rather than overwrite an existing model.
-        if output.exists():
-            raise FileExistsError(output)
-        temporary.rename(output)
+        os.link(temporary, output)
+        temporary.unlink()
         created = False
     finally:
         if created:
@@ -264,6 +264,8 @@ def install():
         return original_add(self, patches, *args, **kwargs)
 
     def patch_weight(self, key, device_to=None, inplace_update=False, return_weight=False, force_cast=False):
+        if not any(key == k or key.endswith('.' + k) for k in KEYS):
+            return original_patch(self, key, device_to, inplace_update, return_weight, force_cast)
         module_name, _, attr = key.rpartition(".")
         module = self.model.get_submodule(module_name) if module_name else self.model
         if attr == "weight" and hasattr(module, "logical_shape") and module.weight.dtype == torch.uint8:
