@@ -1,0 +1,90 @@
+"""Native plan adapter for the first real-image Latent Forge research probe."""
+import json
+from pathlib import Path
+
+PROMPTS = (
+    "Ferwildir, solo, anthro, portrait, male, smiling, looking at viewer, vibrant colors, male focus, smile, detailed fur, expressive eyes, white fur, wolf, cute, blue eyes, purple background, canine, side view, fluffy, blue fur, purple fur, blue hair, spiky hair, upper body, confident expression, purple eyes",
+    "Ferwildir, anthro wolf male, solo, upper body portrait, smiling, looking at viewer, fluffy fur, blue and purple fur, white fur accents, spiky blue hair, expressive eyes, vibrant colors, confident expression, detailed fur, soft lighting",
+    "Ferwildir, anthro wolf male, portrait, cute, fluffy, blue and purple fur, white fur, expressive eyes, confident smile, colorful background",
+    "Ferwildir, anthro wolf male, three quarter portrait, confident expression, detailed fur, fluffy hair, blue and purple fur, white fur, vivid background lighting",
+    "anthro wolf male, portrait, smiling, detailed fur, colorful background",
+)
+MARKER="LF_REAL_PROBE"
+HOLDOUT="LF_REAL_HOLDOUT"
+EPOCHS=6
+
+
+def probe_values(draft, output, prefix):
+    from fizgig.families import form, launch
+    # Only dataset path/caption extension and optional explicit holdout picks
+    # come from the draft; prevent hidden advanced settings from contaminating
+    # the control. Both jobs use native cache and holdout preparation.
+    common={**form.DEFAULTS,"DATASET_CAPTION_EXT":draft.get("DATASET_CAPTION_EXT") or ".txt",
+            "FAMILY_KIND":"standard","KREA2_TRAINING_METHOD":"Standard",
+            "FAMILY_PRECISION":launch.PRECISION_LABELS["refined_int4"],"BLOCKS_SWAP":"26",
+            "DATASET_MEGAPIXELS":"0.5","NETWORK_DIM":"32","NETWORK_ALPHA":"32",
+            "BATCH_SIZE":"1","GRADIENT_ACCUMULATION":"1","MAX_TRAIN_EPOCHS":str(EPOCHS),
+            "SEED":"42","ENABLE_CACHE":True,"ENABLE_BUCKET":True,"SMART_BUCKETING":False,
+            "BALANCE_BUCKETS":False,"TRAIN_SUBFOLDERS":False,"TAG_SHUFFLE":False,
+            "TAG_DROPOUT":"0","CAPTION_DROPOUT":"Off","VALIDATION_HOLDOUT":True,
+            "VALIDATION_LOSS":True,"VALIDATION_IMAGES":"2","VALIDATION_GROUPS":"2",
+            "VALIDATION_TIMESTEPS":"4","VALIDATION_SEED":"42",
+            "VALIDATION_PICKED":draft.get("VALIDATION_PICKED") or [],
+            "SAMPLE_ENABLED":True,"SAMPLE_PROMPT":"\n".join(PROMPTS),"SAMPLE_SEED":"1234",
+            "SAMPLE_WIDTH":"512","SAMPLE_HEIGHT":"512","SAMPLE_STEPS":"16","SAMPLE_CFG_SCALE":"1",
+            "SAMPLE_AT_FIRST":True,"SAMPLE_EVERY_N_EPOCHS":"1","SAMPLE_CHECKPOINT":False,
+            "FAMILY_TURBO_ON":False,"SAMPLE_STRENGTHS":False,"FAMILY_PREVIEW_LOOK":False,
+            "SAVE_EVERY_N_EPOCHS":"1","OPTIMIZER_TYPE":"muon_me","LEARNING_RATE":"0.00045",
+            "OPTIMIZER_ARGS":"","FAMILY_EMA":"Off","ADAPTIVE_LR":False,
+            "COMPILE_BLOCKS":"off","GRADIENT_CHECKPOINTING":"on","RESUME_TRAINING":""}
+    result=[]
+    for kind in ("readout","muon"):
+        name=f"{prefix}-{kind}"
+        result.append({**common,MARKER:kind,"LORA_NAME":name,
+                       "LORA_OUTPUT_DIR":str(Path(output)/name)})
+    return result
+
+
+def holdout_from_plan(plan):
+    rows=[json.loads(data) for path,data in plan.files if str(path).endswith("_holdout.json")]
+    if len(rows)!=1 or len(rows[0].get("paths",[]))!=4 or len(rows[0].get("names",[]))!=4:
+        raise ValueError("Real-data comparison requires exactly four hold-out images. Use a 20–50 image dataset or pick four validation pictures.")
+    return rows[0]
+
+
+def adapt_plan(inputs, plan, values):
+    from fizgig.families.launch import Stage
+    if plan.problems:
+        return plan
+    try:
+        held=holdout_from_plan(plan)
+        expected=values.get(HOLDOUT)
+        if expected is not None and held["paths"]!=expected:
+            raise ValueError("The pinned comparison holdout changed; recreate the paired queue.")
+        train=plan.stages[-1]
+        if train.name!="Training":
+            raise ValueError("Expected native training stage")
+        def arg(key, default=None):
+            return train.cmd[train.cmd.index(key)+1] if key in train.cmd else default
+        if "--speed_lora" in train.cmd or "--preview_checkpoint" in train.cmd:
+            raise ValueError("Real-data comparison requires native base sampling without a preview adapter.")
+        if values[MARKER]=="readout":
+            cfg=dict(raw=arg("--dit"),archive=arg("--refined_int4_archive"),
+                     dataset_config=arg("--dataset_config"),output=arg("--output_dir"),
+                     name=arg("--output_name"),vae=arg("--vae"),te=arg("--text_encoder"),
+                     epochs=EPOCHS,seed=42,rank=32,alpha=32,swap=26,
+                     prompts=list(PROMPTS),sample_seed=1234,width=512,height=512,steps=16,
+                     holdout_paths=held["paths"])
+            if not all(cfg[k] and Path(cfg[k]).is_file() for k in ("raw","archive","vae","te")):
+                raise ValueError("Set the Krea 2 RAW, Refined INT4, VAE and text encoder files in Preferences.")
+            config_path=Path(cfg["output"])/"latent-forge-real-config.json"
+            plan.files.append((str(config_path),json.dumps(cfg,indent=2)))
+            script=Path(inputs["repo_dir"])/"checks"/"run_latent_forge_real_data.py"
+            plan.stages[-1]=Stage("Latent Forge real dataset", [inputs["python"],"-u",str(script),str(config_path)])
+            plan.console.append("Research: fixed-A rank-32 output-head correction only; actual cached images/captions; not full-model Latent Forge.")
+        elif values[MARKER]!="muon":
+            raise ValueError("Invalid real-data comparison method")
+        plan.console.append("Paired Ferwildir test: 6 epochs, 4 shared holdout images, 5 fixed prompts, baseline and epoch samples.")
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        plan.problems.append(str(exc))
+    return plan

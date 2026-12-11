@@ -66,14 +66,14 @@ def add(family, values, image_folder, lora, output_dir):
     return item
 
 
-def add_qualification_batch(entries):
+def add_qualification_batch(entries, *, image_folder=""):
     """Atomically append a prevalidated suite; require an empty queue and explicit Start."""
     with _lock:
         if _q["items"]:
             raise ValueError("Finish or remove the existing queue before adding a qualification suite.")
         now = time.strftime("%Y-%m-%d %H:%M")
         items = [{"id": uuid.uuid4().hex[:10], "family": family, "values": dict(values),
-                  "image_folder": "", "lora": lora, "output_dir": output_dir, "queued_at": now}
+                  "image_folder": image_folder, "lora": lora, "output_dir": output_dir, "queued_at": now}
                  for family, values, lora, output_dir in entries]
         _cancel_timer()
         _q.update(items=items, held=True, reason="Latent Forge qualification suite ready. Press Start queue.",

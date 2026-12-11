@@ -168,3 +168,25 @@ def test_teacher_generation_is_independent_and_oracle_is_explicit():
         learning_solver({"experiment":"random"},"x",oracle_direction=teacher)
     with pytest.raises(ValueError,match="oracle"):
         learning_solver({"experiment":"oracle"},"x")
+
+
+
+def test_real_probe_fixed_settings_and_split(tmp_path):
+    from fizgig.training.latent_forge.real_probe import probe_values,MARKER,PROMPTS
+    from run_latent_forge_real_data import split_indices
+    vals=probe_values({"MASKED_TRAINING":True,"OPTIMIZER_TYPE":"other"},tmp_path,"test")
+    assert [v[MARKER] for v in vals]==["readout","muon"]
+    assert vals[0]["LORA_OUTPUT_DIR"]!=vals[1]["LORA_OUTPUT_DIR"]
+    for v in vals:
+        assert v["SAMPLE_PROMPT"].splitlines()==list(PROMPTS)
+        assert v["NETWORK_DIM"]=="32" and v["DATASET_MEGAPIXELS"]=="0.5"
+        assert v["OPTIMIZER_TYPE"]=="muon_me" and not v["MASKED_TRAINING"]
+        assert v["SAMPLE_AT_FIRST"] and v["SAMPLE_EVERY_N_EPOCHS"]=="1"
+        assert v["VALIDATION_HOLDOUT"] and v["VALIDATION_GROUPS"]=="2"
+    d,s,c=split_indices(20,42,1)
+    assert len(d)==12 and len(s)==len(c)==4
+    assert sorted(d+s+c)==list(range(20))
+    assert (d,s,c)==split_indices(20,42,1)
+    assert (d,s,c)!=split_indices(20,42,2)
+    with pytest.raises(ValueError,match="12"):
+        split_indices(11,42,1)

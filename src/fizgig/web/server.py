@@ -695,6 +695,8 @@ def _draft_values(values):
     out.pop("__continue", None)
     out.pop("LF_QUALIFICATION", None)
     out.pop("LF_RESUME_TEST", None)
+    out.pop("LF_REAL_PROBE", None)
+    out.pop("LF_REAL_HOLDOUT", None)
     return out
 
 
@@ -1325,6 +1327,12 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     values = dict(values or {})
     from fizgig.training.latent_forge.qualification_config import is_qualification, qualification_plan
     from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
+    if family_key=="krea2" and values.get("LF_REAL_PROBE"):
+        from fizgig.training.latent_forge.real_probe import adapt_plan
+        ordinary={k:v for k,v in values.items() if k not in ("LF_REAL_PROBE","LF_REAL_HOLDOUT")}
+        ordinary["KREA2_TRAINING_METHOD"]="Standard"
+        desc,inputs,plan=_plan(family_key,ordinary,image_folder,resume,ft_continue,models)
+        return desc,inputs,adapt_plan(inputs,plan,values)
     if is_qualification(family_key, values):
         model_paths = {**{k: pref_path(prefs, k) for k in form.model_keys(desc)},
                        **(models or {}), **pinned_models(family_key, values)}
@@ -5523,6 +5531,43 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
+            if path == "/api/latent_forge/real_queue":
+                from fizgig.training.latent_forge.real_probe import probe_values,holdout_from_plan,HOLDOUT
+                from fizgig.krea2.refined_int4_archive import pin_launch
+                if b.get("family")!="krea2" or not form.latent_forge_selected(get_family("krea2"),b.get("values") or {}):
+                    return self.json({"problems":["Select Krea 2 Latent Forge first."]})
+                folder=str(b.get("image_folder") or "").strip()
+                if not os.path.isdir(folder):
+                    return self.json({"problems":["Select your captioned Ferwildir dataset folder first."]})
+                with _lock:
+                    busy=(_run["proc"] is not None and _run["proc"].poll() is None
+                          or _run["state"] in ("starting","running") or _stop_pending(_run))
+                if busy or webqueue.status()["items"]:
+                    return self.json({"problems":["Finish the active run and queue before adding the real-data pair."]})
+                vals=_draft_values(b.get("values"))
+                output=str(vals.get("LORA_OUTPUT_DIR") or default_output_dir())
+                prefix="ferwildir-compare-"+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
+                entries=[]
+                held=None
+                try:
+                    for v in probe_values(vals,output,prefix):
+                        if held is not None:
+                            v["VALIDATION_PICKED"]=held["names"]
+                            v[HOLDOUT]=held["paths"]
+                        desc,inputs,plan=_plan("krea2",v,folder)
+                        if plan.problems:
+                            return self.json({"problems":plan.problems})
+                        chosen=holdout_from_plan(plan)
+                        if held is None:
+                            held=chosen
+                        v["VALIDATION_PICKED"]=held["names"]
+                        v[HOLDOUT]=held["paths"]
+                        v=pin_launch(v,inputs["models"],allow_download=False)
+                        entries.append(("krea2",v,inputs["LORA_NAME"],inputs["LORA_OUTPUT_DIR"]))
+                    items=webqueue.add_qualification_batch(entries,image_folder=folder)
+                except (ValueError,OSError) as exc:
+                    return self.json({"problems":[str(exc)]})
+                return self.json({"ok":True,"count":len(items)})
             if path == "/api/latent_forge/queue":
                 from fizgig.training.latent_forge.qualification_config import learning_suite_values
                 from fizgig.krea2.refined_int4_archive import pin_launch
@@ -5558,9 +5603,9 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.krea2.refined_int4_archive import pin_launch, PIN_KEY, preserve_edit_pin
                 was = (existing or {}).get("values") or {}
                 from fizgig.training.latent_forge.qualification_config import is_qualification
-                if is_qualification((existing or {}).get("family"), was):
+                if is_qualification((existing or {}).get("family"), was) or was.get("LF_REAL_PROBE"):
                     return self.json({"problems": ["Qualification suite jobs are fixed; remove a job or add a new suite instead."]})
-                vals = {k: v for k, v in vals.items() if k not in ("LF_QUALIFICATION", "LF_RESUME_TEST")}
+                vals = {k: v for k, v in vals.items() if k not in ("LF_QUALIFICATION", "LF_RESUME_TEST", "LF_REAL_PROBE", "LF_REAL_HOLDOUT")}
                 if not editing:
                     vals = _draft_values(vals)
                     if _fresh_precision(fam, vals):

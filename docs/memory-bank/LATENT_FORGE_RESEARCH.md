@@ -209,3 +209,8 @@ Next learning-first priority: known-achievable teacher-generated target with ind
 ### Overnight learning-first qualification (next run)
 
 24 independent native queue jobs: rank-64 hardware rerun, direct readout fixed-A teacher and native flow tests, explicitly privileged known-direction oracle, blind random/adaptive/activation bases, perturbation scale and rank/depth/precision/seed variations, and process-restart learning control. Teacher targets use a deterministic distinct seeded B edit and are generated through actual native prediction; only the labeled oracle receives the hidden direction. Acceptance remains 0.2% paired selection and independent confirmation with the existing worst-case regression guard. All learning strategies use fixed A, not full adapter training. Each job writes numerical repeatability/perturbation diagnostics, cycle losses and committed change norms, checkpoint/export, and a final independent 16-source holdout not used for acceptance. No real-image claim. Native queue button simplified; no extra UI or CLI. Full GPU outcomes pending.
+
+
+### Real Ferwildir comparison
+
+Native queue adds two isolated jobs with shared deterministic/pinned four-image holdout, rank/alpha 32, 0.5 MP, Refined INT4, 26 swaps, batch 1, six epochs, five fixed prompts (watermark tag removed), 512px/16-step/CFG 1 previews before and after each epoch. Real-data experimental path uses native cached latents and conditioning, fixed-A output head only; discovery/selection/confirmation rotate within training images, holdout never determines acceptance. Muon-ME full conventional adapter is a practical quality control, not matched parameter coverage. Report/export per epoch; no resume claim. CPU/native cache and GPU/sampling qualification outstanding.
