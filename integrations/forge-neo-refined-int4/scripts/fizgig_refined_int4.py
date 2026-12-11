@@ -57,6 +57,8 @@ def check_specs(specs, expected=KEYS, locked=True):
     if not isinstance(specs, dict) or set(specs) != expected:
         raise ValueError("Refined INT4 projection inventory mismatch")
     for key, spec in specs.items():
+        if not isinstance(spec, dict):
+            raise ValueError(f"Invalid Refined INT4 spec: {key}")
         shape = spec.get("shape")
         if (not isinstance(shape, list) or len(shape) != 2
                 or any(type(v) is not int or v <= 0 for v in shape)
@@ -76,6 +78,12 @@ def parts(payload, shape):
             or payload.numel() != cut + 2*m*(n//64)):
         raise ValueError("Invalid Refined INT4 packed tensor")
     return payload[:cut].reshape(m, n//2), payload[cut:].view(torch.bfloat16).reshape(m, n//64)
+
+
+def validate_payload(payload, shape):
+    _, scales = parts(payload, shape)
+    if not torch.isfinite(scales).all() or (scales < 0).any():
+        raise ValueError("Invalid packed scale values")
 
 
 def decode(payload, shape):
@@ -164,7 +172,7 @@ def export_standalone(raw_path, archive_path, output):
                     if list(raw.get_slice(key).get_shape()) != shape:
                         raise ValueError(f"RAW shape mismatch: {key}")
                     tensor = archive.get_tensor(key)
-                    parts(tensor, shape)
+                    validate_payload(tensor, shape)
                 else:
                     tensor = raw.get_tensor(key)
                 tensors[key] = tensor
@@ -174,6 +182,8 @@ def export_standalone(raw_path, archive_path, output):
                 "raw_sha256": RAW_SHA, "archive_sha256": ARCHIVE_SHA,
                 FORMAT: json.dumps(specs, separators=(",", ":")),
             })
+        if sha256(raw_path) != RAW_SHA or sha256(archive_path) != ARCHIVE_SHA:
+            raise ValueError("Locked source changed during export")
         # Refuse a concurrent destination rather than overwrite an existing model.
         os.link(temporary, output)
         temporary.unlink()
@@ -253,19 +263,27 @@ def source_inventory(source):
     if meta.get("fizgig_format") or any(k.endswith(SHAPE_SUFFIX) for k in mapping):
         raise ValueError("Already converted source")
     configs = {}
+    def record(name, config):
+        if name in configs and configs[name] != config:
+            raise ValueError(f"Conflicting quantization metadata: {name}")
+        configs[name] = config
     if "_quantization_metadata" in meta:
         obj = json.loads(meta["_quantization_metadata"])
-        for name, config in obj.get("layers", {}).items():
+        if not isinstance(obj, dict) or not isinstance(obj.get("layers"), dict):
+            raise ValueError("Malformed quantization metadata")
+        for name, config in obj["layers"].items():
             name = name.removeprefix(prefix)
-            configs[name.removesuffix(".weight")] = config
+            record(name.removesuffix(".weight"), config)
     for k, v in mapping.items():
         if k.endswith(".comfy_quant"):
-            configs[k.removesuffix(".comfy_quant")] = json.loads(source.get_tensor(v).numpy().tobytes())
+            record(k.removesuffix(".comfy_quant"), json.loads(source.get_tensor(v).numpy().tobytes()))
     for name, config in configs.items():
         if not isinstance(config, dict):
             raise ValueError(f"Malformed quantization metadata: {name}")
         fmt = config.get("format")
         params = config.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError(f"Malformed quantization parameters: {name}")
         if fmt not in ("float8_e4m3fn", "float8_e5m2", "int8_tensorwise") or config.get("convrot") or params.get("convrot"):
             raise ValueError(f"Unsupported source quantization {fmt} at {name}")
         if name + ".weight" not in mapping:
@@ -359,7 +377,7 @@ def plan_source(source, compact=True):
                 raise ValueError(f"FP8 dtype/metadata mismatch: {key}")
             if scale is None and (fmt or name+".input_scale" in mapping or name+".scale_input" in mapping):
                 raise ValueError(f"Missing FP8 weight scale: {key}")
-        if dtype in ("F16", "BF16", "F32") and (scale is not None or fmt):
+        if dtype in ("F16", "BF16", "F32") and (scale is not None or fmt or name+".input_scale" in mapping or name+".scale_input" in mapping):
             raise ValueError(f"Unexpected scale on floating-point weight: {key}")
         if dtype in ("F8_E4M3", "F8_E5M2", "I8") and (not key.endswith(".weight") or len(shape) != 2):
             raise ValueError(f"Unsupported quantized non-matrix: {key}")
@@ -467,7 +485,7 @@ def load_standalone(path, loader):
     logical = dict(sd)
     for key, spec in specs.items():
         shape = spec["shape"]
-        parts(sd[key], shape)
+        validate_payload(sd[key], shape)
         # Forge's model detection only needs logical shapes, not decoded matrices.
         logical[key] = torch.empty(shape, dtype=torch.bfloat16, device="meta")
         sd[key + SHAPE_SUFFIX] = torch.tensor(shape, dtype=torch.int64)
@@ -551,14 +569,14 @@ class PackedLinear(torch.nn.Module):
         return F.linear(x, dense.to(x.dtype), bias)
 
 
-def build_transformer(guess, state_dict):
+def build_transformer(guess, state_dict, *, _test_cpu=False):
     from backend import memory_management
     from backend.operations import using_forge_operations
     from backend.nn.krea import SingleStreamDiT
 
     config = guess.unet_config.copy()
     load_device = memory_management.get_torch_device()
-    if load_device.type != "cuda" or torch.version.hip is not None or not torch.cuda.is_bf16_supported():
+    if not _test_cpu and (load_device.type != "cuda" or torch.version.hip is not None or not torch.cuda.is_bf16_supported()):
         raise RuntimeError("Experimental Refined INT4 loader requires NVIDIA CUDA BF16")
     sd = dict(state_dict)
     markers = {k[:-len(SHAPE_SUFFIX)] for k in sd if k.endswith(SHAPE_SUFFIX)}
@@ -600,8 +618,9 @@ def install():
     original_add = ModelPatcher.add_patches
     original_patch = ModelPatcher.patch_weight_to_device
     original_memory = ModelPatcher.memory_required
+    original_unpatch = ModelPatcher.unpatch_model
     # Fail early on unsupported Forge versions, before installing any hook.
-    for fn in (original_load, original_component, original_add, original_patch, original_memory):
+    for fn in (original_load, original_component, original_add, original_patch, original_memory, original_unpatch):
         if not callable(fn):
             raise RuntimeError("Unsupported Forge Neo loader interface")
 
@@ -659,11 +678,23 @@ def install():
         factor = 12 if generic_online else 2 if triton is not None else 6
         return original + largest*factor
 
+    def unpatch_model(self, device_to=None, unpatch_weights=True):
+        result = original_unpatch(self, device_to=device_to, unpatch_weights=unpatch_weights)
+        if unpatch_weights:
+            # Forge only clears wrapper functions on low-VRAM unload. The
+            # fully resident packed model must also forget old adapters.
+            for m in self.model.modules():
+                if hasattr(m, "logical_shape") and getattr(m, "weight", None) is not None and m.weight.dtype == torch.uint8:
+                    m.weight_function = []
+                    m.bias_function = []
+        return result
+
     loader._load_unet = load
     loader.load_huggingface_component = component
     ModelPatcher.add_patches = add_patches
     ModelPatcher.patch_weight_to_device = patch_weight
     ModelPatcher.memory_required = memory_required
+    ModelPatcher.unpatch_model = unpatch_model
     loader._fizgig_refined_int4_v1 = True
     print("[Fizgig Refined INT4] Experimental Forge Neo compact loader installed (online patches)")
 
@@ -860,6 +891,6 @@ if __name__ == "__main__":
         export_standalone(args.raw, args.archive, args.output)
     else:
         parser.error("Use --inspect CHECKPOINT, --convert CHECKPOINT --output FILE, --raw RAW --archive ARCHIVE --output FILE, or --self-test")
-else:
+elif not __import__("os").environ.get("FIZGIG_INT4_TEST_IMPORT"):
     install()
     register_ui()
