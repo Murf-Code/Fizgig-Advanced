@@ -73,3 +73,50 @@ def test_native_metric_uses_paired_response():
     assert m['relative_gain']==pytest.approx(.75)
     assert m['response_rms']==pytest.approx(.5)
     assert m['changed_elements']==8
+
+
+def test_provisional_gate_uses_sources_not_draws():
+    from fizgig.training.latent_forge.accumulation import provisional_gate
+    cases=[dict(source="a",baseline=1.,edited=.99)]*40
+    cases += [dict(source=k,baseline=1.,edited=1.001) for k in "bc"]
+    report=provisional_gate(cases)
+    assert not report["passed"]
+    assert report["positive_sources"]==1
+    assert report["relative_gain"]==pytest.approx(.008/3)
+    assert provisional_gate([dict(source=k,baseline=1.,edited=.999) for k in "abc"])["passed"]
+    assert not provisional_gate([dict(source=k,baseline=1.,edited=.99999) for k in "abc"])["passed"]
+
+
+def test_radius_feedback_is_bounded_and_independent_of_gate():
+    from fizgig.training.latent_forge.accumulation import next_radius
+    assert next_radius(.25,.001,-.001,False)==pytest.approx(.125)
+    assert next_radius(.025,.001,0.,False)==.025
+    assert next_radius(.1,.001,.0009,True)==pytest.approx(.125)
+    assert next_radius(.25,.001,.001,True)==.25
+    assert next_radius(.1,.001,.001,False)==.1
+
+
+def test_small_independently_scored_corrections_accumulate():
+    from fizgig.training.latent_forge.accumulation import provisional_gate
+    g=torch.Generator().manual_seed(23)
+    truth=torch.randn(2,3,generator=g,dtype=torch.float64)
+    b=torch.zeros_like(truth)
+    held=torch.randn(16,3,generator=g,dtype=torch.float64)
+    previous=float((held@(truth-b).T).square().mean())
+    for _ in range(4):
+        x=torch.randn(24,3,generator=g,dtype=torch.float64)
+        s=HeadStats(3,2)
+        s.add(x,x@(truth-b).T)
+        direction,_=s.solve()
+        direction,_=s.bounded(direction,residual_fraction=.125)
+        candidate=b+direction
+        cases=[]
+        for j in range(6):
+            q=torch.randn(12,3,generator=g,dtype=torch.float64)
+            target=q@truth.T
+            cases.append(dict(source=str(j),**native_metrics(q@b.T,q@candidate.T,target)))
+        assert provisional_gate(cases)["passed"]
+        b=candidate
+        now=float((held@(truth-b).T).square().mean())
+        assert now<previous
+        previous=now
