@@ -33,7 +33,7 @@ def probe_values(draft, output, prefix):
             "SAMPLE_ENABLED":True,"SAMPLE_PROMPT":"\n".join(PROMPTS),"SAMPLE_SEED":"1234",
             "SAMPLE_WIDTH":"512","SAMPLE_HEIGHT":"512","SAMPLE_STEPS":"16","SAMPLE_CFG_SCALE":"1",
             "SAMPLE_AT_FIRST":True,"SAMPLE_EVERY_N_EPOCHS":"1","SAMPLE_CHECKPOINT":False,
-            "FAMILY_TURBO_ON":False,"SAMPLE_STRENGTHS":False,"FAMILY_PREVIEW_LOOK":False,
+            "FAMILY_TURBO_ON":False,"FAMILY_TURBO_STRENGTH":"0","SAMPLE_STRENGTHS":False,"FAMILY_PREVIEW_LOOK":False,
             "SAVE_EVERY_N_EPOCHS":"1","OPTIMIZER_TYPE":"muon_me","LEARNING_RATE":"0.00045",
             "OPTIMIZER_ARGS":"","FAMILY_EMA":"Off","ADAPTIVE_LR":False,
             "COMPILE_BLOCKS":"off","GRADIENT_CHECKPOINTING":"on","RESUME_TRAINING":""}
@@ -66,15 +66,24 @@ def adapt_plan(inputs, plan, values):
             raise ValueError("Expected native training stage")
         def arg(key, default=None):
             return train.cmd[train.cmd.index(key)+1] if key in train.cmd else default
-        if ("--speed_lora" in train.cmd and float(arg("--speed_lora_strength",1))!=0) or "--preview_checkpoint" in train.cmd:
-            raise ValueError("Real-data comparison requires native base sampling without a preview adapter.")
-        if "--speed_lora" in train.cmd:
-            # Native plan retains the disabled Turbo path for live controls.
-            # Remove it from this fixed comparison so it cannot affect samples.
-            for flag in ("--speed_lora","--speed_lora_strength"):
-                if flag in train.cmd:
-                    i=train.cmd.index(flag)
-                    del train.cmd[i:i+2]
+        # Krea 2 has a strength control, not necessarily a Turbo on/off
+        # tick. Normalize the generated command rather than reject a plan
+        # because Preferences contains a Turbo or other preview model.
+        def remove_flag(flag, valued=True):
+            while flag in train.cmd:
+                i=train.cmd.index(flag)
+                del train.cmd[i:i+(2 if valued else 1)]
+            train.cmd[:]=[v for v in train.cmd if not v.startswith(flag+"=")]
+        for flag in ("--speed_lora","--speed_lora_strength","--preview_checkpoint",
+                     "--preview_checkpoint_cache","--preview_lora","--preview_lora_strength"):
+            remove_flag(flag)
+        remove_flag("--preview_int8",False)
+        for flag,val in (("--sample_width","512"),("--sample_height","512"),
+                         ("--sample_steps","16"),("--sample_cfg_scale","1"),
+                         ("--sample_seed","1234"),("--sample_every_n_epochs","1")):
+            remove_flag(flag)
+            train.cmd.extend([flag,val])
+        plan.console.append("Comparison previews: native base, no Turbo/look adapter, 512x512, 16 steps, CFG 1.")
         if values[MARKER]=="readout":
             cfg=dict(raw=arg("--dit"),archive=arg("--refined_int4_archive"),
                      dataset_config=arg("--dataset_config"),output=arg("--output_dir"),

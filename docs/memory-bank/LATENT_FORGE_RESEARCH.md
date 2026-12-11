@@ -214,3 +214,5 @@ Next learning-first priority: known-achievable teacher-generated target with ind
 ### Real Ferwildir comparison
 
 Native queue adds two isolated jobs with shared deterministic/pinned four-image holdout, rank/alpha 32, 0.5 MP, Refined INT4, 26 swaps, batch 1, six epochs, five fixed prompts (watermark tag removed), 512px/16-step/CFG 1 previews before and after each epoch. Real-data experimental path uses native cached latents and conditioning, fixed-A output head only; discovery/selection/confirmation rotate within training images, holdout never determines acceptance. Muon-ME full conventional adapter is a practical quality control, not matched parameter coverage. Report/export per epoch; no resume claim. CPU/native cache and GPU/sampling qualification outstanding.
+
+Real-data queue admission follow-up: Krea 2's Turbo is strength-controlled; the generic off tick does not necessarily apply. Explicit zero strength and normalization of native preview arguments now enforce the same base sampling recipe instead of rejecting a configured preview adapter. Ordinary training settings and Preferences remain untouched.

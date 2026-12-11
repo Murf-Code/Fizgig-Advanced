@@ -219,3 +219,37 @@ def test_real_probe_adapts_native_cache_plan_and_keeps_control(tmp_path):
     assert not p.problems and p.stages[-1].name=="Training"
     assert "--speed_lora" not in p.stages[-1].cmd
     assert adapt_plan(inputs,plan(),{MARKER:"muon",HOLDOUT:paths[::-1]}).problems
+
+
+def test_real_probe_disables_krea2_turbo_with_preferences_model(tmp_path):
+    from fizgig.families import form, launch
+    from fizgig.families.krea2 import KREA2
+    from fizgig.training.latent_forge.real_probe import probe_values
+    speed=KREA2.preview_speed()
+    turbo=tmp_path/"turbo.safetensors"; turbo.touch()
+    for values in probe_values({"FAMILY_TURBO_ON":True,"FAMILY_TURBO_STRENGTH":"0.7"},tmp_path,"test"):
+        inputs=form.inputs(KREA2,values,models={speed.pref_key:str(turbo)},python="python",
+                          repo_dir=".",image_folder=str(tmp_path),cache_root=str(tmp_path),
+                          samples_dir=str(tmp_path/"sample"))
+        assert inputs["FAMILY_TURBO_STRENGTH"]=="0"
+        flags=launch._preview_flags(KREA2,inputs,launch.LaunchPlan(),[])
+        assert "--speed_lora" not in flags or flags[flags.index("--speed_lora_strength")+1]=="0"
+
+
+def test_real_probe_normalizes_active_preview_flags(tmp_path):
+    import json
+    from fizgig.families.launch import Stage,LaunchPlan
+    from fizgig.training.latent_forge.real_probe import adapt_plan,MARKER,HOLDOUT
+    paths=[str(tmp_path/f"image{i}.png") for i in range(4)]
+    cmd=["python","train","--speed_lora","turbo","--speed_lora_strength","0.7",
+         "--preview_checkpoint","alternate","--preview_checkpoint_cache","auto","--preview_int8",
+         "--preview_lora=look","--preview_lora_strength","0.8","--sample_steps","8",
+         "--sample_cfg_scale","2","--sample_width","768"]
+    plan=LaunchPlan(files=[("test_holdout.json",json.dumps({"paths":paths,"names":paths}))],
+                    stages=[Stage("Training",cmd)])
+    p=adapt_plan({"repo_dir":".","python":"python"},plan,{MARKER:"muon",HOLDOUT:paths})
+    assert not p.problems
+    assert not any(x.startswith(("--speed_lora","--preview_checkpoint","--preview_int8","--preview_lora")) for x in cmd)
+    assert cmd[cmd.index("--sample_steps")+1]=="16"
+    assert cmd[cmd.index("--sample_cfg_scale")+1]=="1"
+    assert cmd[cmd.index("--sample_width")+1]=="512"
