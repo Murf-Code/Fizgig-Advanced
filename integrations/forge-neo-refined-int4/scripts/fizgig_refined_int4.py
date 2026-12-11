@@ -1,7 +1,7 @@
 """Experimental Forge Neo loader and standalone exporter for Fizgig Refined INT4.
 
 No Forge source edits; ordinary checkpoints use the original loader.
-Phase 1: base inference only. Do not use LoRAs with this prototype.
+Experimental inference, compact conversion, and online LoRA patching.
 """
 import argparse
 import hashlib
@@ -20,6 +20,9 @@ FORMAT = "fizgig-independent-compact-v2"
 STANDALONE = "fizgig-krea2-refined-int4-standalone-v1"
 CONVERTED = "fizgig-krea2-h64-int4-converted-v1"
 CONVERSION_METHOD = "h64-group64-weight-mse-scale-search-v1"
+COMPACT_METHOD = "h64-group64-weight-mse-scale-search-compact-v2"
+EXTRA_LINEAR = re.compile(r"^(?:txtfusion\.(?:layerwise_blocks|refiner_blocks)\.\d+\.(?:attn\.(?:wq|wk|wv|gate|wo)|mlp\.(?:up|gate|down))|tmlp\.(?:0|2)|txtmlp\.(?:1|3)|tproj\.1|first|last\.linear)\.weight$")
+CONVERT_LOCK = __import__("threading").Lock()
 ARCHIVE_SHA = "80364891a77bb0f0b8b2bf563eeedbf333644bbe0036df6349a3dee4054df251"
 RAW_SHA = "f99bb0ff8e362b77342bc4994e0c50906fe7ef7074864b181b7d48d2fa6d03d7"
 MODULES = ("attn.wq", "attn.wk", "attn.wv", "attn.gate", "attn.wo",
@@ -97,12 +100,38 @@ def rotate(x):
     return (x.reshape(-1, 64) @ hadamard(x.device)).reshape(x.shape)
 
 
+try:
+    import triton
+    import triton.language as tl
+except ImportError:
+    triton = None
+
+if triton is not None:
+    @triton.jit
+    def _decode_kernel(P, S, O, N: tl.constexpr, B: tl.constexpr):
+        i = tl.program_id(0)*B + tl.arange(0, B)
+        valid = i < N
+        byte = tl.load(P+i//2, valid, other=0).to(tl.int32)
+        code = ((byte >> ((i%2)*4)) & 15)-7
+        scale = tl.load(S+i//64, valid, other=0).to(tl.float32)
+        tl.store(O+i, (code.to(tl.float32)*scale).to(tl.bfloat16), valid)
+
+
+def decode_runtime(payload, shape):
+    if payload.is_cuda and triton is not None:
+        q, scale = parts(payload, shape)
+        out = torch.empty(shape, device=payload.device, dtype=torch.bfloat16)
+        _decode_kernel[(triton.cdiv(out.numel(), 1024),)](q, scale, out, out.numel(), 1024)
+        return out
+    return decode(payload, shape)
+
+
 def packed_linear(x, payload, shape, bias=None):
     # A single projection is decoded at a time. No persistent dense weight cache.
     # BF16 arithmetic matches the selected Fizgig base projection path.
     dtype = x.dtype
     with torch.autocast(x.device.type, enabled=False):
-        y = F.linear(rotate(x.bfloat16()), decode(payload, shape))
+        y = F.linear(rotate(x.bfloat16()), decode_runtime(payload, shape))
         if bias is not None:
             y = y + bias.bfloat16()
     return y.to(dtype)
@@ -161,8 +190,8 @@ def quantize_projection(weight, rows=128, device="cpu"):
     This is format-compatible with the locked archive, NOT its calibrated
     activation-aware refinement algorithm. Only one chunk is on the compute device.
     """
-    if weight.ndim != 2 or weight.dtype not in (torch.float16, torch.bfloat16):
-        raise ValueError("Converter requires FP16/BF16 projection weights")
+    if weight.ndim != 2 or weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        raise ValueError("Converter requires floating-point decoded projection weights")
     m, n = weight.shape
     if not m or not n or n % 64 or rows < 1:
         raise ValueError("Projection must have positive dimensions, K divisible by 64")
@@ -202,11 +231,15 @@ def quantize_projection(weight, rows=128, device="cpu"):
     return payload
 
 
+FP8_DTYPES = tuple(getattr(torch, n) for n in ("float8_e4m3fn", "float8_e5m2") if hasattr(torch, n))
+FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+SCALE_SUFFIXES = (".weight_scale", ".scale_weight", ".input_scale", ".scale_input", ".comfy_quant")
+
+
 def source_inventory(source):
     names = list(source.keys())
     prefix = "model.diffusion_model."
     if any(k.startswith(prefix) for k in names):
-        # Do not silently drop a bundled text encoder or VAE.
         if not all(k.startswith(prefix) for k in names):
             raise ValueError("Use a DiT-only checkpoint, not a bundled pipeline")
         mapping = {k[len(prefix):]: k for k in names}
@@ -215,70 +248,170 @@ def source_inventory(source):
     for required in ("first.weight", "txtfusion.projector.weight",
                      "txtfusion.layerwise_blocks.0.prenorm.scale", "last.linear.weight"):
         if required not in mapping:
-            raise ValueError(f"Not a supported native Krea 2 DiT: missing {required}")
-    if any(k.endswith(SHAPE_SUFFIX) or k.endswith(".comfy_quant") for k in mapping):
-        raise ValueError("Already packed or mixed quantized source not supported")
+            raise ValueError(f"Not a native Krea 2 DiT: missing {required}")
+    meta = source.metadata() or {}
+    if meta.get("fizgig_format") or any(k.endswith(SHAPE_SUFFIX) for k in mapping):
+        raise ValueError("Already converted source")
+    configs = {}
+    if "_quantization_metadata" in meta:
+        obj = json.loads(meta["_quantization_metadata"])
+        for name, config in obj.get("layers", {}).items():
+            name = name.removeprefix(prefix)
+            configs[name.removesuffix(".weight")] = config
+    for k, v in mapping.items():
+        if k.endswith(".comfy_quant"):
+            configs[k.removesuffix(".comfy_quant")] = json.loads(source.get_tensor(v).numpy().tobytes())
+    for name, config in configs.items():
+        if not isinstance(config, dict):
+            raise ValueError(f"Malformed quantization metadata: {name}")
+        fmt = config.get("format")
+        params = config.get("params") or {}
+        if fmt not in ("float8_e4m3fn", "float8_e5m2", "int8_tensorwise") or config.get("convrot") or params.get("convrot"):
+            raise ValueError(f"Unsupported source quantization {fmt} at {name}")
+        if name + ".weight" not in mapping:
+            raise ValueError(f"Missing weight for quantization metadata: {name}")
     expected = infer_projection_keys(mapping)
-    for key in expected:
+    return mapping, expected, configs
+
+
+def scale_for(source, mapping, name, shape):
+    candidates = [name + suffix for suffix in (".weight_scale", ".scale_weight")
+                  if name + suffix in mapping]
+    if len(candidates) > 1:
+        raise ValueError(f"Ambiguous scales: {name}")
+    if not candidates:
+        return None
+    scale = source.get_tensor(mapping[candidates[0]]).float()
+    if not torch.isfinite(scale).all() or not (scale > 0).all():
+        raise ValueError(f"Invalid source scale: {name}")
+    if scale.numel() == 1:
+        return scale.reshape(())
+    if len(shape) == 2 and tuple(scale.shape) in ((shape[0],), (shape[0], 1)):
+        return scale.reshape(shape[0], 1)
+    raise ValueError(f"Unsupported scale shape at {name}: {tuple(scale.shape)}")
+
+
+def read_source_tensor(source, mapping, configs, key):
+    t = source.get_tensor(mapping[key])
+    name = key.removesuffix(".weight")
+    scale = scale_for(source, mapping, name, t.shape) if key.endswith(".weight") else None
+    config = configs.get(name, {}) if key.endswith(".weight") else {}
+    fmt = config.get("format")
+    if t.dtype in FLOAT_DTYPES:
+        if scale is not None or fmt:
+            raise ValueError(f"Unexpected scale/quant metadata on floating tensor: {key}")
+        return t
+    if t.dtype in FP8_DTYPES or t.dtype == torch.int8:
+        if not key.endswith(".weight") or t.ndim != 2:
+            raise ValueError(f"Unsupported quantized non-matrix: {key}")
+        if t.dtype == torch.int8 and (scale is None or fmt not in (None, "int8_tensorwise")):
+            raise ValueError(f"INT8 requires explicit scalar or per-row scale: {key}")
+        if t.dtype in FP8_DTYPES and fmt not in (None, str(t.dtype).removeprefix("torch.")):
+            raise ValueError(f"FP8 dtype/metadata mismatch: {key}")
+        if fmt and scale is None:
+            raise ValueError(f"Missing explicit quantization scale: {key}")
+        if t.dtype in FP8_DTYPES and scale is None and (name+".input_scale" in mapping or name+".scale_input" in mapping):
+            raise ValueError(f"Activation scale without weight scale: {key}")
+        # Source reconstruction uses FP32; the converter scores the BF16 decoder.
+        return t.float() if scale is None else t.float()*scale
+    raise ValueError(f"Unsupported source tensor dtype {t.dtype}: {key}")
+
+
+def data_keys(mapping):
+    for k in mapping:
+        if k == "scaled_fp8":
+            continue
+        if k.endswith(SCALE_SUFFIXES):
+            name = k.rsplit(".", 1)[0]
+            if name+".weight" not in mapping:
+                raise ValueError(f"Orphan quantization tensor: {k}")
+            continue
+        yield k
+
+
+def plan_source(source, compact=True):
+    mapping, expected, configs = source_inventory(source)
+    specs, size, dtypes = {}, 0, set()
+    for key in data_keys(mapping):
         sl = source.get_slice(mapping[key])
-        if sl.get_dtype() not in ("F16", "BF16"):
-            raise ValueError(f"{key}: expected FP16/BF16, got {sl.get_dtype()}")
         shape = sl.get_shape()
-        if len(shape) != 2 or min(shape) <= 0 or shape[1] % 64:
-            raise ValueError(f"Unsupported projection shape: {key}: {shape}")
-    return mapping, expected
+        dtype = sl.get_dtype()
+        dtypes.add(dtype)
+        if dtype not in ("F16", "BF16", "F32", "F8_E4M3", "F8_E5M2", "I8"):
+            raise ValueError(f"Unsupported tensor {key}: {dtype}")
+        pack = key in expected or (compact and EXTRA_LINEAR.fullmatch(key) and len(shape) == 2 and shape[1]%64 == 0)
+        if pack:
+            if len(shape) != 2 or min(shape) <= 0 or shape[1]%64:
+                raise ValueError(f"Invalid projection shape: {key}: {shape}")
+            specs[key] = {"shape": list(shape), "codec": PROTOCOL, "group": 64}
+            size += shape[0]*shape[1]*17//32
+        else:
+            size += __import__("math").prod(shape)*(4 if dtype == "F32" else 2)
+        # Validate metadata without materializing every source matrix.
+        name = key.removesuffix(".weight")
+        fmt = configs.get(name, {}).get("format")
+        scale = scale_for(source, mapping, name, shape) if key.endswith(".weight") else None
+        if dtype == "I8" and (scale is None or fmt not in (None, "int8_tensorwise")):
+            raise ValueError(f"INT8 requires explicit scalar or per-row scale: {key}")
+        if dtype in ("F8_E4M3", "F8_E5M2") and (fmt and scale is None):
+            raise ValueError(f"Missing FP8 weight scale: {key}")
+        if dtype in ("F16", "BF16", "F32") and (scale is not None or fmt):
+            raise ValueError(f"Unexpected scale on floating-point weight: {key}")
+        if dtype in ("F8_E4M3", "F8_E5M2", "I8") and (not key.endswith(".weight") or len(shape) != 2):
+            raise ValueError(f"Unsupported quantized non-matrix: {key}")
+    check_specs(specs, set(specs), locked=False)
+    if not expected <= set(specs):
+        raise ValueError("Incomplete packed projection inventory")
+    return mapping, specs, configs, size, sorted(dtypes)
 
 
-def inspect_source(path):
+def inspect_source(path, compact=True):
     with safe_open(str(path), framework="pt", device="cpu") as source:
-        mapping, expected = source_inventory(source)
-        projected = sum((m*n//2 + 2*m*(n//64))
-                        for m, n in (source.get_slice(mapping[k]).get_shape() for k in expected))
-        remaining = 0
-        for key, original in mapping.items():
-            if key in expected:
-                continue
-            t = source.get_tensor(original)
-            if t.dtype not in (torch.float16, torch.bfloat16, torch.float32):
-                raise ValueError(f"Unsupported remaining tensor dtype: {key}: {t.dtype}")
-            remaining += t.numel()*t.element_size()
-    print(f"Compatible tensor inventory: {len(expected)//len(MODULES)} blocks, {len(expected)} projections")
-    print(f"Estimated standalone tensor payload: {(projected+remaining)/1e9:.3f} GB")
-    print("Full Forge architecture compatibility still requires strict model loading.")
-    return projected+remaining
+        _, specs, _, size, dtypes = plan_source(source, compact)
+    summary = (f"Source precision: {', '.join(dtypes)} | Packed matrices: {len(specs)} | "
+               f"Estimated complete DiT: {size/1e9:.3f} GB ({size/2**30:.3f} GiB). "
+               "Full architecture compatibility requires strict Forge loading.")
+    print(summary)
+    return size, summary
 
 
-def convert_finetune(path, output, rows=128, device="cpu"):
+def convert_finetune(path, output, rows=128, device="cpu", compact=True, progress=None):
     path, output = Path(path), Path(output)
     if output.suffix != ".safetensors" or output.exists():
         raise ValueError("Output must be a new .safetensors file")
+    if path.resolve() == output.resolve():
+        raise ValueError("Cannot overwrite source checkpoint")
     temporary = output.with_name(output.name + ".partial")
     if temporary.exists():
         raise ValueError("Partial output already exists")
-    inspect_source(path)
+    estimate, summary = inspect_source(path, compact)
+    import shutil
+    if shutil.disk_usage(output.parent).free < estimate + 1024*1024:
+        raise ValueError("Not enough disk space for the standalone checkpoint")
     identity = sha256(path)
     created = False
     try:
         with safe_open(str(path), framework="pt", device="cpu") as source:
-            mapping, expected = source_inventory(source)
-            specs, tensors = {}, {}
+            mapping, specs, configs, _, _ = plan_source(source, compact)
+            tensors = {}
             done = 0
-            for key, original in mapping.items():
-                t = source.get_tensor(original)
-                if key in expected:
-                    specs[key] = {"shape": list(t.shape), "codec": PROTOCOL, "group": 64}
+            for key in data_keys(mapping):
+                t = read_source_tensor(source, mapping, configs, key)
+                if key in specs:
                     tensors[key] = quantize_projection(t, rows, device)
                     done += 1
-                    print(f"INT4 {done}/{len(expected)} {key}", flush=True)
+                    message = f"INT4 {done}/{len(specs)} {key}"
+                    print(message, flush=True)
+                    if progress:
+                        progress(done/len(specs)*.95, desc=message)
                 else:
-                    if t.dtype not in (torch.float16, torch.bfloat16, torch.float32):
-                        raise ValueError(f"Unsupported remaining tensor dtype: {key}")
-                    tensors[key] = t
-            check_specs(specs, expected, locked=False)
+                    # Quantized non-packed matrices are reconstructed in BF16.
+                    tensors[key] = t.bfloat16() if source.get_slice(mapping[key]).get_dtype() in ("F8_E4M3", "F8_E5M2", "I8") else t
             created = True
             save_file(tensors, str(temporary), metadata={
                 "fizgig_format": CONVERTED, "protocol": PROTOCOL,
-                "source_sha256": identity, "conversion_method": CONVERSION_METHOD,
+                "source_sha256": identity,
+                "conversion_method": COMPACT_METHOD if compact else CONVERSION_METHOD,
                 FORMAT: json.dumps(specs, separators=(",", ":")),
             })
         if sha256(path) != identity:
@@ -289,7 +422,9 @@ def convert_finetune(path, output, rows=128, device="cpu"):
     finally:
         if created:
             temporary.unlink(missing_ok=True)
-    print(f"Converted DiT: {output} ({output.stat().st_size:,} bytes)")
+    message = f"Converted DiT: {output} ({output.stat().st_size/1e9:.3f} GB)"
+    print(message)
+    return message
 
 
 def load_standalone(path, loader):
@@ -310,11 +445,15 @@ def load_standalone(path, loader):
                 raise ValueError("Unknown locked Refined INT4 source identity")
             expected = KEYS
         else:
-            if (metadata.get("conversion_method") != CONVERSION_METHOD
+            if (metadata.get("conversion_method") not in (CONVERSION_METHOD, COMPACT_METHOD)
                     or not re.fullmatch(r"[0-9a-f]{64}", metadata.get("source_sha256", ""))):
                 raise ValueError("Invalid converted checkpoint provenance")
             expected = infer_projection_keys(source.keys())
         specs = json.loads(metadata[FORMAT])
+        if fmt == CONVERTED and metadata.get("conversion_method") == COMPACT_METHOD:
+            if not expected <= set(specs) or any(k not in expected and not EXTRA_LINEAR.fullmatch(k) for k in specs):
+                raise ValueError("Invalid compact matrix inventory")
+            expected = set(specs)
         check_specs(specs, expected, locked=fmt == STANDALONE)
         if not expected <= set(source.keys()):
             raise ValueError("Incomplete standalone checkpoint")
@@ -351,12 +490,22 @@ class PackedLinear(torch.nn.Module):
         self.bias_function = []
 
     def forward(self, x):
-        if self.weight_function or self.bias_function:
-            raise RuntimeError("Refined INT4 prototype does not support weight patches or LoRAs")
         # Device transfer preserves uint8. Never cast packed bytes to float.
         weight = self.weight.to(device=x.device)
-        bias = None if self.bias is None else self.bias.to(device=x.device)
-        return packed_linear(x, weight, self.logical_shape, bias)
+        bias = None if self.bias is None else self.bias.to(device=x.device, dtype=x.dtype)
+        for fn in self.bias_function:
+            bias = fn(bias.clone())
+        if not self.weight_function:
+            return packed_linear(x, weight, self.logical_shape, bias)
+        # Forge's online patch functions operate in original coordinates.
+        # Decode only this matrix; never store a merged dense parameter.
+        dense = decode_runtime(weight, self.logical_shape)
+        dense = (dense.reshape(-1, 64).float() @ hadamard(x.device).float()).reshape(self.logical_shape)
+        for fn in self.weight_function:
+            dense = fn(dense)
+            if tuple(dense.shape) != self.logical_shape:
+                raise ValueError("LoRA changed the packed matrix logical shape")
+        return F.linear(x, dense.to(x.dtype), bias)
 
 
 def build_transformer(guess, state_dict):
@@ -370,7 +519,8 @@ def build_transformer(guess, state_dict):
         raise RuntimeError("Experimental Refined INT4 loader requires NVIDIA CUDA BF16")
     sd = dict(state_dict)
     markers = {k[:-len(SHAPE_SUFFIX)] for k in sd if k.endswith(SHAPE_SUFFIX)}
-    if markers != projection_keys(config.get("layers", 28)):
+    required = projection_keys(config.get("layers", 28))
+    if not required <= markers or any(k not in required and not EXTRA_LINEAR.fullmatch(k) for k in markers):
         raise ValueError("Refined INT4 transformer projection inventory mismatch")
     # Build on meta and assign packed/ordinary weights directly from CPU.
     with torch.device("meta"):
@@ -422,21 +572,32 @@ def install():
             return build_transformer(guess, state_dict)
         return original_component(guess, component_name, lib_name, cls_name, repo_path, state_dict)
 
-    def add_patches(self, patches, *args, **kwargs):
-        if patches and any(isinstance(m, PackedLinear) or hasattr(m, "logical_shape") and
-                           isinstance(getattr(m, "weight", None), torch.Tensor) and
-                           m.weight.dtype == torch.uint8 for m in self.model.modules()):
-            raise RuntimeError("Refined INT4 prototype: LoRAs and model patches are not supported yet")
-        return original_add(self, patches, *args, **kwargs)
+    def packed_module(model, key):
+        name, _, attr = key.rpartition(".")
+        if attr != "weight" or not name:
+            return None
+        try:
+            module = model.get_submodule(name)
+        except AttributeError:
+            return None
+        if isinstance(module, PackedLinear) or (hasattr(module, "logical_shape")
+                and getattr(module, "weight", None) is not None and module.weight.dtype == torch.uint8):
+            return module
+        return None
+
+    def add_patches(self, patches, strength_patch=1.0, strength_model=1.0, *, filename=None, online_mode=None):
+        if not any(hasattr(m, "logical_shape") and getattr(m, "weight", None) is not None
+                   and m.weight.dtype == torch.uint8 for m in self.model.modules()):
+            return original_add(self, patches, strength_patch, strength_model, filename=filename, online_mode=online_mode)
+        # Force the supported Forge online path for this model. The ordinary
+        # patcher will manage wrappers on load, unload and clone.
+        return original_add(self, patches, strength_patch, strength_model, filename=filename, online_mode=True)
 
     def patch_weight(self, key, device_to=None, inplace_update=False, return_weight=False, force_cast=False):
-        if not re.search(r"(?:^|\.)blocks\.\d+\.(?:attn\.(?:wq|wk|wv|gate|wo)|mlp\.(?:up|gate|down))\.weight$", key):
-            return original_patch(self, key, device_to, inplace_update, return_weight, force_cast)
-        module_name, _, attr = key.rpartition(".")
-        module = self.model.get_submodule(module_name) if module_name else self.model
-        if attr == "weight" and hasattr(module, "logical_shape") and module.weight.dtype == torch.uint8:
-            if key in self.patches:
-                raise RuntimeError("Cannot merge a patch into packed Refined INT4 weights")
+        module = packed_module(self.model, key)
+        if module is not None:
+            if key in self.patches or force_cast or return_weight:
+                raise RuntimeError("Packed INT4 cannot be destructively merged or exported; use online LoRA")
             return module.weight
         return original_patch(self, key, device_to, inplace_update, return_weight, force_cast)
 
@@ -445,7 +606,66 @@ def install():
     ModelPatcher.add_patches = add_patches
     ModelPatcher.patch_weight_to_device = patch_weight
     loader._fizgig_refined_int4_v1 = True
-    print("[Fizgig Refined INT4] Experimental Forge Neo loader installed (base only)")
+    print("[Fizgig Refined INT4] Experimental Forge Neo compact loader installed (online patches)")
+
+
+def register_ui():
+    from modules import script_callbacks, sd_models
+    import gradio as gr
+
+    def checkpoints():
+        sd_models.list_models()
+        return [info.title for info in sd_models.checkpoints_list.values()
+                if info.filename.lower().endswith(".safetensors")]
+
+    def resolve(title):
+        info = sd_models.checkpoints_list.get(title)
+        if info is None or not info.filename.lower().endswith(".safetensors"):
+            raise ValueError("Select a listed safetensors checkpoint")
+        return Path(info.filename)
+
+    def inspect(title, compact):
+        try:
+            return inspect_source(resolve(title), compact)[1]
+        except Exception as exc:
+            return f"Inspection failed: {exc}"
+
+    def convert(title, compact, progress=gr.Progress()):
+        if not CONVERT_LOCK.acquire(blocking=False):
+            return "A conversion is already running."
+        try:
+            from backend import memory_management
+            path = resolve(title)
+            output = path.with_name(path.stem + ("-h64-int4-compact" if compact else "-h64-int4") + ".safetensors")
+            # Release Forge models before allocating conversion workspace.
+            memory_management.unload_all_models()
+            memory_management.soft_empty_cache()
+            device = "cuda" if torch.cuda.is_available() and torch.version.hip is None else "cpu"
+            message = convert_finetune(path, output, device=device, compact=compact, progress=progress)
+            sd_models.list_models()
+            return message + "\nRefresh the Forge checkpoint dropdown, select the new model, and generate."
+        except Exception as exc:
+            return f"Conversion failed: {exc}"
+        finally:
+            CONVERT_LOCK.release()
+
+    def tab():
+        with gr.Blocks() as block:
+            gr.Markdown("### Fizgig INT4 converter (experimental)\nStandalone Krea 2 DiT. Source checkpoint stays unchanged.")
+            source = gr.Dropdown(choices=checkpoints(), label="Source checkpoint")
+            refresh = gr.Button("Refresh checkpoints")
+            compact = gr.Checkbox(value=True, label="Compact (compress eligible remaining large matrices)")
+            status = gr.Textbox(label="Precision / estimated size / status", interactive=False, lines=4)
+            inspect_button = gr.Button("Inspect model")
+            convert_button = gr.Button("Convert to INT4", variant="primary")
+            refresh.click(lambda: gr.update(choices=checkpoints()), outputs=source)
+            source.change(inspect, inputs=[source, compact], outputs=status)
+            compact.change(inspect, inputs=[source, compact], outputs=status)
+            inspect_button.click(inspect, inputs=[source, compact], outputs=status)
+            convert_button.click(convert, inputs=[source, compact], outputs=status)
+        return [(block, "Fizgig INT4", "fizgig_int4")]
+
+    script_callbacks.on_ui_tabs(tab)
 
 
 def self_test():
@@ -497,16 +717,18 @@ if __name__ == "__main__":
     parser.add_argument("--convert", metavar="CHECKPOINT")
     parser.add_argument("--rows", type=int, default=128)
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
+    parser.add_argument("--projections-only", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
     elif args.inspect:
-        inspect_source(args.inspect)
+        inspect_source(args.inspect, not args.projections_only)
     elif args.convert and args.output:
-        convert_finetune(args.convert, args.output, args.rows, args.device)
+        convert_finetune(args.convert, args.output, args.rows, args.device, not args.projections_only)
     elif all((args.raw, args.archive, args.output)):
         export_standalone(args.raw, args.archive, args.output)
     else:
         parser.error("Use --inspect CHECKPOINT, --convert CHECKPOINT --output FILE, --raw RAW --archive ARCHIVE --output FILE, or --self-test")
 else:
     install()
+    register_ui()
