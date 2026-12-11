@@ -1641,7 +1641,7 @@ function buildTrainingBento(host,strip,links) {
       if(S.family==="krea2"){
         body.append(el("div",{id:"latentForgeMethodActions",hidden:true},
           el("button",{type:"button",class:"btn btn-primary",text:"Add research test queue",onclick:queueLatentForgeResearch}),
-          el("div",{class:"muted",text:"Current test: supervised-A cumulative learning (4 cycles; endpoint previews only)."})));
+          el("div",{class:"muted",text:"Current test: native directional edit and all-block profiling (8 cases; no previews)."})));
       }
       body.prepend(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn training-model-open",hidden:true,
@@ -4262,9 +4262,9 @@ function latentForgeMethodSelected() {
 async function queueLatentForgeResearch(){
   if(!latentForgeMethodSelected())return;
   try {
-    const r=await api("/api/latent_forge/real_queue",{...runBody(),accumulation:true});
+    const r=await api("/api/latent_forge/real_queue",{...runBody(),directional:true});
     if(!r.ok){showProblems(r.problems || [r.error || "Could not add research test queue."]);return;}
-    showProblems([], "Added cumulative supervised-head test. Press Start queue.");
+    showProblems([], "Added native directional qualification. Press Start queue.");
     await pollRun();
   }catch(e){showProblems([e.message]);}
 }
