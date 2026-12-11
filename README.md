@@ -187,7 +187,7 @@ The [unofficial Korean UI translation](https://github.com/ssain3d-lgtm/Fizgig-Ko
 
 <img src="docs/assets/fizgig-advanced-hero.webp" alt="Cosmic Pigeon, the Fizgig Advanced mascot, with a purple galaxy mane" width="120" height="120">
 
-[Chris (Murf_) Murphy](https://github.com/Murf-Code) maintains Fizgig Advanced. Peter Neill created the original Fizgig. Thank you to **TagGUI** for helping inspire Caption Workbench and to [ZenTrainer](https://github.com/Nynxz/ZenTrainer) for ideas used in the original Fizgig. Thanks to [@spaghettified26](https://github.com/spaghettified26) for the Pillow and PNG-reading improvements adapted from upstream [#398](https://github.com/shootthesound/Fizgig/pull/398) and [#399](https://github.com/shootthesound/Fizgig/pull/399), and to Peter for [benchmarking the Advanced Auto VRAM planner](https://github.com/Murf-Code/Fizgig-Advanced/issues/2).
+[Chris (Murf_) Murphy](https://github.com/Murf-Code) maintains Fizgig Advanced. Peter Neill created the original Fizgig. Thank you to **TagGUI** for helping inspire Caption Workbench and to [ZenTrainer](https://github.com/Nynxz/ZenTrainer) for ideas used in the original Fizgig.
 
 [Contributors](docs/CONTRIBUTORS.md) · [Support Fizgig Advanced](https://buymeacoffee.com/murf_) · [Support Peter’s original Fizgig](https://buymeacoffee.com/lorasandlenses) · [Sponsor Peter on GitHub](https://github.com/sponsors/shootthesound)
 
