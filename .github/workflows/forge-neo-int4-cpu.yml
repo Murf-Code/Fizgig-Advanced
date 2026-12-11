@@ -4,6 +4,7 @@ on:
     branches: [fizgig-wip]
     paths:
       - 'integrations/forge-neo-refined-int4/**'
+      - 'src/fizgig/krea2/packed_bf16.py'
       - '.github/workflows/forge-neo-int4-cpu.yml'
   workflow_dispatch:
 permissions:
@@ -29,3 +30,4 @@ jobs:
       - run: python integrations/forge-neo-refined-int4/scripts/fizgig_refined_int4.py --self-test
       - run: python integrations/forge-neo-refined-int4/tests/forge_cpu_integration.py forge-upstream
       - run: python integrations/forge-neo-refined-int4/benchmarks/compare_int4_cuda.py --self-test
+      - run: python integrations/forge-neo-refined-int4/benchmarks/qualify_packed_bf16.py --backend src/fizgig/krea2/packed_bf16.py --self-test
