@@ -9,6 +9,7 @@ import json
 import os
 import re
 import tempfile
+import traceback
 from pathlib import Path
 
 import torch
@@ -506,13 +507,22 @@ def convert_finetune(path, output, rows=128, device="cpu", compact=True, progres
                     done += 1
                     message = f"INT4 {done}/{len(specs)} {key}"
                     print(message, flush=True)
-                    if progress:
-                        progress(done/len(specs)*.95, desc=message)
+                    if progress is not None:
+                        try:
+                            progress(done/len(specs)*.95, desc=message)
+                        except Exception:
+                            # Forge can invoke extension callbacks without a live
+                            # Gradio progress tracker. UI telemetry must never
+                            # abort an otherwise valid checkpoint conversion.
+                            print("[Fizgig INT4] Browser progress unavailable; continuing with console progress.", flush=True)
+                            traceback.print_exc()
+                            progress = None
                 else:
                     # Quantized non-packed matrices are reconstructed in BF16.
                     tensors[key] = t.bfloat16() if source.get_slice(mapping[key]).get_dtype() in ("F8_E4M3", "F8_E5M2", "I8") else t
                     if not torch.isfinite(tensors[key]).all():
                         raise ValueError(f"Non-finite remaining tensor: {key}")
+            print("[Fizgig INT4] Writing standalone checkpoint...", flush=True)
             created = True
             save_file(tensors, str(temporary), metadata={
                 "fizgig_format": CONVERTED, "protocol": PROTOCOL,
@@ -520,6 +530,7 @@ def convert_finetune(path, output, rows=128, device="cpu", compact=True, progres
                 "conversion_method": COMPACT_METHOD if compact else CONVERSION_METHOD,
                 FORMAT: json.dumps(specs, separators=(",", ":")),
             })
+        print("[Fizgig INT4] Verifying source identity before publication...", flush=True)
         if sha256(path) != identity:
             raise ValueError("Source changed during conversion")
         os.link(temporary, output)
@@ -812,7 +823,8 @@ def register_ui():
         try:
             return inspect_source(resolve(title), compact, forge_preflight=True)[1]
         except Exception as exc:
-            return f"Inspection failed: {exc}"
+            traceback.print_exc()
+            return f"Inspection failed: {type(exc).__name__}: {exc}"
 
     def convert(title, compact, progress=gr.Progress()):
         if not CONVERT_LOCK.acquire(blocking=False):
@@ -831,7 +843,9 @@ def register_ui():
                 sd_models.list_models()
             return message + "\nRefresh the Forge checkpoint dropdown, select the new model, and generate."
         except Exception as exc:
-            return f"Conversion failed: {exc}"
+            print("[Fizgig INT4] Conversion callback failed:", flush=True)
+            traceback.print_exc()
+            return f"Conversion failed: {type(exc).__name__}: {exc}. See Forge console for the full traceback."
         finally:
             CONVERT_LOCK.release()
 
@@ -920,7 +934,14 @@ def self_test():
                 assert torch.equal(read_source_tensor(f, mapping, configs, fp8key), src[fp8key].float()*.5)
             assert torch.equal(read_source_tensor(f, mapping, configs, int8key), src[int8key].float()/16)
         original_hash = sha256(source_path)
-        convert_finetune(source_path, output_path, rows=16, device="cpu", compact=True)
+        # Simulate a detached/broken Gradio tracker after the first projection.
+        progress_calls = []
+        def broken_progress(*args, **kwargs):
+            progress_calls.append(args)
+            raise IndexError("list index out of range")
+        convert_finetune(source_path, output_path, rows=16, device="cpu", compact=True,
+                         progress=broken_progress)
+        assert len(progress_calls) == 1, "Broken progress should be disabled after the first failure"
         assert sha256(source_path) == original_hash
         with safe_open(str(output_path), framework="pt", device="cpu") as f:
             assert f.metadata()["conversion_method"] == COMPACT_METHOD
