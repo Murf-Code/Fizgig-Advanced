@@ -1,6 +1,8 @@
 # Fizgig Advanced
 
-![The Fizgig Advanced pigeon beside a coffee mug in violet studio light](docs/assets/fizgig-advanced-hero.webp)
+<p align="center">
+  <img src="docs/assets/fizgig-advanced-hero.webp" alt="Cosmic Pigeon, the Fizgig Advanced mascot, with a purple galaxy mane" width="240" height="240">
+</p>
 
 **Prepare datasets, train adapters, and compare checkpoints in one app.**
 
