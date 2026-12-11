@@ -347,3 +347,49 @@ def test_sampling_watchdog_only_arms_for_diagnostic(monkeypatch):
     assert not calls
     smoke_progress({"smoke":True},"diagnostic")
     assert calls==[((300,),{"repeat":False,"exit":True})]
+
+
+def test_capacity_queue_is_one_grouped_no_preview_job(tmp_path, monkeypatch):
+    import json
+    from fizgig.training.latent_forge.real_probe import probe_values, adapt_plan, MARKER
+    from fizgig.families import launch
+    from fizgig.families.launch import LaunchPlan, Stage
+    vals=probe_values({},tmp_path,"capacity-test",capacity=True)
+    assert len(vals)==1 and vals[0][MARKER]=="capacity"
+    assert not vals[0]["SAMPLE_ENABLED"] and not vals[0]["SAMPLE_AT_FIRST"]
+    out=tmp_path/"capacity-test"/"capacity"
+    assert Path(vals[0]["LORA_OUTPUT_DIR"])==out
+    with pytest.raises(ValueError,match="either"):
+        probe_values({},tmp_path,"bad",capacity=True,smoke=True)
+    models={k:tmp_path/k for k in ("raw","archive","vae","text_encoder")}
+    for p in models.values(): p.touch()
+    # Ordinary launch omits VAE/TE training flags when sampling is off.
+    monkeypatch.setattr(launch,"_model",lambda inputs,desc,role:str(models[role]))
+    held=[str(tmp_path/f"{i}.png") for i in range(4)]
+    plan=LaunchPlan(files=[("data_holdout.json",json.dumps({"paths":held,"names":held}))],
+         stages=[Stage("Cache Preparation",["cache"]),Stage("Training",["python","train",
+          "--dit",str(models["raw"]),"--refined_int4_archive",str(models["archive"]),
+          "--dataset_config",str(out/"data.toml"),"--output_dir",str(out),"--output_name","capacity"])])
+    plan=adapt_plan({"repo_dir":".","python":"python"},plan,vals[0])
+    assert not plan.problems
+    assert plan.stages[0].name=="Cache Preparation"
+    assert plan.stages[-1].name=="Latent Forge head capacity diagnostic"
+    assert Path(plan.stages[-1].cmd[-2]).name=="run_latent_forge_capacity.py"
+    assert Path(plan.files[-1][0]).parent==out
+    config=json.loads(plan.files[-1][1])
+    assert config["holdout_paths"]==held and config["rank"]==32
+    assert config["vae"]==str(models["vae"]) and config["te"]==str(models["text_encoder"])
+    assert "prompts" not in config
+
+
+def test_capacity_development_banks_are_source_disjoint_and_balanced():
+    from run_latent_forge_capacity import split_sources, inputs
+    rows=[(str(i),(None,None)) for i in range(28)]
+    splits=split_sources(rows,42)
+    assert [len(splits[k]) for k in ("discovery","selection","confirmation")]==[16,6,6]
+    assert sorted(k for bank in splits.values() for k,_ in bank)==sorted(k for k,_ in rows)
+    assert splits==split_sources(rows,42)
+    draws=list(inputs(splits["selection"],42))
+    assert len(draws)==12 and len({s for _,_,_,s,_ in draws})==12
+    assert {round(t,3) for _,_,_,_,t in draws}=={.125,.375,.625,.875}
+    assert all(sum(key==x[0] for x in draws)==2 for key,_ in splits["selection"])
