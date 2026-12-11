@@ -104,13 +104,23 @@ def self_test(ext):
 
 
 def errors(out, ref):
-    if not torch.isfinite(out).all():
+    if not torch.isfinite(out).all() or not torch.isfinite(ref).all():
         return {"finite": False}
-    diff = out.float() - ref.float()
-    rms = ref.float().square().mean().sqrt().item()
+    a,b = out.float(),ref.float()
+    diff = a - b
+    rms = b.square().mean().sqrt().item()
+    an,bn = a.norm().item(),b.norm().item()
+    cos = (a.flatten().dot(b.flatten()).item()/(an*bn)) if an and bn else (1. if an==bn else 0.)
+    # Report localized errors without letting near-zero channels dominate ratios.
+    d2=diff.reshape(-1,diff.shape[-1]).square()
+    b2=b.reshape(-1,b.shape[-1]).square()
+    row_rel=(d2.mean(1).sqrt()/b2.mean(1).sqrt().clamp_min(max(rms*1e-3,1e-30)))
+    col_rel=(d2.mean(0).sqrt()/b2.mean(0).sqrt().clamp_min(max(rms*1e-3,1e-30)))
     return {"finite": True, "bitwise": bool(torch.equal(out, ref)),
             "different_fraction": (out != ref).float().mean().item(),
             "relative_l2": diff.square().mean().sqrt().item() / max(rms, 1e-30),
+            "cosine": max(-1.,min(1.,cos)), "max_row_relative_l2":row_rel.max().item(),
+            "max_channel_relative_l2":col_rel.max().item(),
             "max_abs": diff.abs().max().item()}
 
 
@@ -118,6 +128,7 @@ def measure(fn, warmup, repeats):
     # Per-route steady-state timing, cold invocation separate. No profiler in timing.
     torch.cuda.synchronize()
     before = torch.cuda.memory_allocated()
+    reserved_before = torch.cuda.memory_reserved()
     torch.cuda.reset_peak_memory_stats()
     cold = time.perf_counter()
     y = fn()
@@ -143,6 +154,9 @@ def measure(fn, warmup, repeats):
     return {"first_timed_wall_ms": first_timed_ms, "median_ms": statistics.median(ms),
             "p95_ms": sorted(ms)[math.ceil(.95*len(ms))-1], "wall_mean_ms": wall_ms,
             "peak_extra_allocated_mib": max(0,torch.cuda.max_memory_allocated()-before)/2**20,
+            "baseline_allocated_mib": before/2**20,
+            "baseline_reserved_mib": reserved_before/2**20,
+            "peak_extra_reserved_mib": max(0,torch.cuda.max_memory_reserved()-reserved_before)/2**20,
             "peak_reserved_mib": torch.cuda.max_memory_reserved()/2**20,
             "samples_ms": ms}
 
