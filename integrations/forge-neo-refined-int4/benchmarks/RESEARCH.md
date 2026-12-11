@@ -33,3 +33,27 @@ Existing extension is imported with FIZGIG_INT4_TEST_IMPORT=1, so no Forge loade
 5. 1.60 s/it and 10–15% training step reductions are stretch goals, not forecasts. Keep fallback and checkpoint identical; no automatic promotion based on microbenchmarks.
 
 Local environment is CPU-only; counterexample verified, CPU CI requested; actual Forge GPU results outstanding.
+
+
+## 2026-12-11 — format-native prototype (third review)
+
+User's reviewed direction: keep q4-nibble-execution-v2 unchanged, independent forward and input-gradient tuning, compare cuBLAS slabs, qualify two-slot H2D lifetime before enabling. The original full-model INT8 baseline must be remeasured with matched attention, CFG batching, resolution, steps, seed, adapter and residency. Preliminary 2.14 -> 1.87 s/it needs 12.62% latency reduction; training promotion requires >=5% full-step improvement at matched configuration or measured capacity improvement with stable time and passing gradient/replay/swap tests.
+
+New canonical research module [packed_bf16.py](../../../src/fizgig/krea2/packed_bf16.py). A single physical packed allocation feeds both directions. BF16 dequantization happens in tiles before FP32 dot accumulation; no global decoded weight allocation. Independently enumerate four tile shapes per direction; no autopromotion. Bounded BF16 slab reference partitions output features, not reduction, avoiding repeated BF16 partial-sum rounding. Slab budget bounds only BF16 decoded weight size, not unpack temporaries, outputs or allocator peak. Explicit frozen autograd adapter retains existing BF16 forward/FP32 inverse H64 semantics; base is frozen and LoRA factors remain in original coordinates. **Do not use this adapter with mutable offloader slots yet**: it assumes the saved payload is immutable through backward. Existing training ring/replay and Forge production dispatch remain unchanged.
+
+Complement mapping for external kernels: v=15-u, s'=-s gives (v-8)s'=(u-7)s. CPU synthetic regression checks both endpoints and scale equality after BF16 rounding; no assumption that external kernels accept negative scales or our packing. No extra packed copy in native fused path.
+
+[qualify_packed_bf16.py](qualify_packed_bf16.py) compares native full decode, existing Triton decoder, 32/128 MiB slabs and four fused tiles per direction using actual checkpoint projections. Synthetic CPU and optional CUDA tests cover partial output/reduction tiles, complement and frozen base/LoRA input and factor gradients. Report includes per-route relative L2, exact-match fraction, latency and allocator peaks; <=1% relative L2 is a provisional screening rule, not release tolerance. No GPU compilation or speed claims until run. The first existing Comfy-Kitchen screen remains the prerequisite. Use a cloned Forge environment to qualify Triton separately; do not update the working environment or install automatically.
+
+From Forge root (first run existing compare_int4_cuda.py as documented above), download the research files:
+```powershell
+$base = "https://raw.githubusercontent.com/Murf-Code/Fizgig-Advanced/fizgig-wip"
+Invoke-WebRequest -UseBasicParsing "$base/src/fizgig/krea2/packed_bf16.py" -OutFile ".\packed_bf16.py"
+Invoke-WebRequest -UseBasicParsing "$base/integrations/forge-neo-refined-int4/benchmarks/qualify_packed_bf16.py" -OutFile ".\qualify_packed_bf16.py"
+.\venv\Scripts\python.exe .\qualify_packed_bf16.py --self-test
+# In a qualified Triton clone:
+.\venv\Scripts\python.exe .\qualify_packed_bf16.py --cuda-self-test
+.\venv\Scripts\python.exe .\qualify_packed_bf16.py --checkpoint ".\models\Stable-diffusion\furryE621NSFWKroma031_v20Int8Convrot-h64-int4-compact.safetensors"
+```
+
+The last command also works without Triton, reporting only dense/slabs. No full model speed, quality, ring safety or dedicated VRAM qualification follows from this isolated benchmark. Next: GPU results, qualify actual two-slot streaming with events and replay, direction-specific tuning, then measured dispatcher. W4A8/W4A4 remain separate experiments.
