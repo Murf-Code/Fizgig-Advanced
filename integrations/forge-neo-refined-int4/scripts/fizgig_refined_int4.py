@@ -353,8 +353,12 @@ def plan_source(source, compact=True):
         scale = scale_for(source, mapping, name, shape) if key.endswith(".weight") else None
         if dtype == "I8" and (scale is None or fmt not in (None, "int8_tensorwise")):
             raise ValueError(f"INT8 requires explicit scalar or per-row scale: {key}")
-        if dtype in ("F8_E4M3", "F8_E5M2") and (fmt and scale is None):
-            raise ValueError(f"Missing FP8 weight scale: {key}")
+        if dtype in ("F8_E4M3", "F8_E5M2"):
+            actual_format = "float8_e4m3fn" if dtype == "F8_E4M3" else "float8_e5m2"
+            if fmt not in (None, actual_format):
+                raise ValueError(f"FP8 dtype/metadata mismatch: {key}")
+            if scale is None and (fmt or name+".input_scale" in mapping or name+".scale_input" in mapping):
+                raise ValueError(f"Missing FP8 weight scale: {key}")
         if dtype in ("F16", "BF16", "F32") and (scale is not None or fmt):
             raise ValueError(f"Unexpected scale on floating-point weight: {key}")
         if dtype in ("F8_E4M3", "F8_E5M2", "I8") and (not key.endswith(".weight") or len(shape) != 2):
@@ -494,6 +498,8 @@ class PackedLinear(torch.nn.Module):
         weight = self.weight.to(device=x.device)
         bias = None if self.bias is None else self.bias.to(device=x.device, dtype=x.dtype)
         for fn in self.bias_function:
+            if bias is None:
+                raise ValueError("Cannot patch a missing bias")
             bias = fn(bias.clone())
         if not self.weight_function:
             return packed_linear(x, weight, self.logical_shape, bias)
@@ -635,14 +641,16 @@ def register_ui():
             return "A conversion is already running."
         try:
             from backend import memory_management
+            from modules.call_queue import queue_lock
             path = resolve(title)
             output = path.with_name(path.stem + ("-h64-int4-compact" if compact else "-h64-int4") + ".safetensors")
             # Release Forge models before allocating conversion workspace.
-            memory_management.unload_all_models()
-            memory_management.soft_empty_cache()
-            device = "cuda" if torch.cuda.is_available() and torch.version.hip is None else "cpu"
-            message = convert_finetune(path, output, device=device, compact=compact, progress=progress)
-            sd_models.list_models()
+            with queue_lock:
+                memory_management.unload_all_models()
+                memory_management.soft_empty_cache()
+                device = "cuda" if torch.cuda.is_available() and torch.version.hip is None else "cpu"
+                message = convert_finetune(path, output, device=device, compact=compact, progress=progress)
+                sd_models.list_models()
             return message + "\nRefresh the Forge checkpoint dropdown, select the new model, and generate."
         except Exception as exc:
             return f"Conversion failed: {exc}"
@@ -704,7 +712,65 @@ def self_test():
         z = quantize_projection(torch.zeros(2, 64, dtype=dtype))
         assert torch.count_nonzero(decode(z, (2, 64))) == 0
     assert len(infer_projection_keys(projection_keys(12))) == 96
-    print("Synthetic codec, converter and packed linear tests passed")
+    # A real safetensors round trip, independent of the full-size source model.
+    import tempfile
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import sys
+    with tempfile.TemporaryDirectory() as tmp:
+        source_path = Path(tmp)/"source.safetensors"
+        output_path = Path(tmp)/"output.safetensors"
+        torch.manual_seed(19)
+        src = {k: torch.randn(64, 64).bfloat16() for k in projection_keys(1)}
+        src.update({"first.weight": torch.randn(64, 64).half(),
+                    "last.linear.weight": torch.randn(64, 64).half(),
+                    "txtfusion.projector.weight": torch.randn(1, 12).half(),
+                    "txtfusion.layerwise_blocks.0.prenorm.scale": torch.ones(64).bfloat16(),
+                    "tproj.1.weight": torch.randn(64, 64).bfloat16()})
+        fp8key = "blocks.0.attn.wq.weight"
+        int8key = "blocks.0.attn.wk.weight"
+        if FP8_DTYPES:
+            src[fp8key] = src[fp8key].to(FP8_DTYPES[0])
+            src["blocks.0.attn.wq.weight_scale"] = torch.tensor(.5)
+        src[int8key] = torch.round(src[int8key].float()*16).to(torch.int8)
+        src["blocks.0.attn.wk.weight_scale"] = torch.full((64,), 1/16)
+        save_file(src, str(source_path))
+        expected_bytes, _ = inspect_source(source_path, True)
+        with safe_open(str(source_path), framework="pt", device="cpu") as f:
+            mapping, specs, configs, _, _ = plan_source(f, True)
+            if FP8_DTYPES:
+                assert torch.equal(read_source_tensor(f, mapping, configs, fp8key), src[fp8key].float()*.5)
+            assert torch.equal(read_source_tensor(f, mapping, configs, int8key), src[int8key].float()/16)
+        original_hash = sha256(source_path)
+        convert_finetune(source_path, output_path, rows=16, device="cpu", compact=True)
+        assert sha256(source_path) == original_hash
+        with safe_open(str(output_path), framework="pt", device="cpu") as f:
+            assert f.metadata()["conversion_method"] == COMPACT_METHOD
+            assert sum(f.get_tensor(k).numel()*f.get_tensor(k).element_size() for k in f.keys()) == expected_bytes
+            assert not any(k.endswith(SCALE_SUFFIXES) for k in f.keys())
+            assert torch.equal(f.get_tensor("txtfusion.projector.weight"), src["txtfusion.projector.weight"])
+            assert set(json.loads(f.metadata()[FORMAT])) == set(specs)
+        fake_guess = SimpleNamespace(guess=lambda sd: SimpleNamespace(huggingface_repo="krea/Krea-2-Raw"))
+        fake_loader = SimpleNamespace(preprocess_state_dict=lambda sd: sd)
+        with patch.dict(sys.modules, {"huggingface_guess": fake_guess}):
+            sd, _, _ = load_standalone(output_path, fake_loader)
+        assert fp8key+SHAPE_SUFFIX in sd and sd[fp8key].dtype == torch.uint8
+        try:
+            convert_finetune(source_path, output_path)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Existing output overwritten")
+    # Online patching uses original coordinates and does not mutate packed bytes.
+    before = module.weight.clone()
+    delta = torch.full((2, 64), .125)
+    module.weight_function = [lambda dense: dense + delta]
+    expected_dense = (decode(payload, (2, 64)).float() @ h) + delta
+    assert torch.equal(module(x), F.linear(x, expected_dense.bfloat16()))
+    assert torch.equal(module.weight, before)
+    module.weight_function = []
+    assert torch.equal(module(x), out)
+    print("Synthetic codec, converter, file round trip and online patch tests passed")
 
 
 if __name__ == "__main__":
