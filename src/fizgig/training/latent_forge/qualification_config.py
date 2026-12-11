@@ -16,7 +16,7 @@ def validate_config(c):
         raise ValueError("select INT8 or Refined INT4")
     if p=="refined_int4" and not c.get("archive"):
         raise ValueError("Refined INT4 archive required")
-    for key,default,lo,hi in (("swap",26,1,26),("rank",4,2,32),("block",24,0,27),
+    for key,default,lo,hi in (("swap",26,1,26),("rank",4,2,64),("block",24,0,27),
                               ("cycles",1,1,8),("seed",42,0,2**31-1000)):
         v=c.get(key,default)
         if type(v)!=int or not lo<=v<=hi:
@@ -76,3 +76,71 @@ def from_form(values, files, default_output):
     if c["resume"] and not Path(c["resume"]).is_file():
         raise ValueError("Resume checkpoint does not exist.")
     return c
+
+
+# Explicit synthetic jobs are not dataset-training jobs. The web queue uses
+# this marker only for its dedicated research suite.
+QUALIFICATION = "synthetic-v1"
+
+
+def is_qualification(family, values):
+    return (family == "krea2" and values.get("LF_QUALIFICATION") == QUALIFICATION
+            and str(values.get("KREA2_TRAINING_METHOD", "")).lower() in ("latent forge", "latent_forge"))
+
+
+def suite_values(values, output, prefix):
+    """Deterministic workloads; never overwrite the user's draft or dataset."""
+    tests = (
+        ("01-int8-025mp", "int8", .25, 4, 1, 4, 1),
+        ("02-int4-025mp", "refined_int4", .25, 4, 1, 4, 1),
+        ("03-int8-050mp", "int8", .5, 4, 1, 4, 1),
+        ("04-int4-050mp", "refined_int4", .5, 4, 1, 4, 1),
+        ("05-int4-075mp", "refined_int4", .75, 4, 1, 4, 1),
+        ("06-int4-100mp", "refined_int4", 1., 4, 1, 4, 1),
+        ("07-int4-rank32", "refined_int4", .25, 32, 1, 2, 1),
+        ("08-int4-rank64", "refined_int4", .25, 64, 1, 2, 1),
+        ("09-random-control", "refined_int4", .25, 4, 3, 4, 0),
+        ("10-adaptive-control", "refined_int4", .25, 4, 3, 4, 1),
+        ("11-resume", "refined_int4", .25, 4, 1, 4, 1),
+    )
+    from fizgig.families.launch import PRECISION_LABELS
+    result = []
+    for label, precision, mp, rank, cycles, directions, reuse in tests:
+        # Explicit conservative swap, not Auto or a claimed memory fit.
+        result.append({**values, "KREA2_TRAINING_METHOD": "Latent Forge",
+                       "LF_QUALIFICATION": QUALIFICATION, "LF_RESUME_TEST": label == "11-resume",
+                       "LORA_OUTPUT_DIR": str(output), "LORA_NAME": prefix + "-" + label,
+                       "FAMILY_PRECISION": PRECISION_LABELS[precision], "BLOCKS_SWAP": "26",
+                       "DATASET_MEGAPIXELS": str(mp), "NETWORK_DIM": str(rank),
+                       "NETWORK_ALPHA": str(rank), "SEED": "42", "LF_BLOCK": "24",
+                       "LF_CYCLES": str(cycles), "LF_DIRECTIONS": str(directions),
+                       "LF_REUSE": str(reuse), "LF_RESUME": "", "RESUME_TRAINING": "",
+                       "MAX_TRAIN_EPOCHS": "1"})
+    return result
+
+
+def qualification_plan(desc, values, files, python, repo_dir, output):
+    """Build actual native queue subprocess stages without a dataset or config export."""
+    import json
+    from fizgig.families.launch import LaunchPlan, Stage
+    p = LaunchPlan()
+    try:
+        c = from_form(values, files, output)
+        dest = Path(c["output"])
+        if dest.exists():
+            raise ValueError("Qualification output already exists; use a new suite name.")
+        script = Path(repo_dir) / "checks" / "run_latent_forge_full_gpu.py"
+        p.dirs = [str(dest)]
+        config_path = dest / "qualification-config.json"
+        p.files = [(str(config_path), json.dumps(c, indent=2))]
+        p.stages = [Stage("Latent Forge GPU qualification", [python, "-u", str(script), str(config_path)])]
+        if values.get("LF_RESUME_TEST") is True:
+            resume_path = dest / "qualification-resume-config.json"
+            c2 = {**c, "resume": str(dest / "latent-forge-resume.safetensors")}
+            p.files.append((str(resume_path), json.dumps(c2, indent=2)))
+            p.stages.append(Stage("Latent Forge checkpoint resume qualification", [python, "-u", str(script), str(resume_path)]))
+        p.console = ["Synthetic GPU qualification only; no dataset, image samples or conventional optimizer.",
+                     "Qualification report: " + str(dest / "qualification.json")]
+    except (ValueError, OSError, TypeError) as exc:
+        p.problems = [str(exc)]
+    return p
