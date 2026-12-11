@@ -106,7 +106,7 @@ if triton is not None:
             # Match reference: integer times scale, rounded ONCE to BF16
             # before entering BF16 Tensor Core GEMM.
             w = (code.to(tl.float32)*scale).to(tl.bfloat16)
-            acc += tl.dot(a, w)
+            acc = tl.dot(a, w, acc)
         tl.store(O + rm[:, None]*C + cn[None, :], acc.to(tl.bfloat16),
                  (rm[:, None] < M) & (cn[None, :] < C))
 
