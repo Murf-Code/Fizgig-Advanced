@@ -4265,7 +4265,7 @@ async function queueLatentForgeReal(smoke=false){
   try {
     const r=await api("/api/latent_forge/real_queue",{...runBody(),smoke});
     if(!r.ok){showProblems(r.problems || [r.error || "Could not add real-data comparison."]);return;}
-    showProblems([], smoke?"Added sampling-only qualification. Press Start queue.":"Added 2 Ferwildir comparison runs. Press Start queue when ready.");
+    showProblems([], smoke?"Added 2 matched sampling qualifications. Press Start queue.":"Added 2 Ferwildir comparison runs. Press Start queue when ready.");
     await pollRun();
   }catch(e){showProblems([e.message]);}
 }

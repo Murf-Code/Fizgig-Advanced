@@ -12,6 +12,8 @@ PROMPTS = (
 MARKER="LF_REAL_PROBE"
 HOLDOUT="LF_REAL_HOLDOUT"
 EPOCHS=6
+SAMPLE_SIZE=768
+SAMPLE_STEPS=32
 
 
 def probe_values(draft, output, prefix, *, smoke=False):
@@ -31,14 +33,14 @@ def probe_values(draft, output, prefix, *, smoke=False):
             "VALIDATION_TIMESTEPS":"4","VALIDATION_SEED":"42",
             "VALIDATION_PICKED":draft.get("VALIDATION_PICKED") or [],
             "SAMPLE_ENABLED":True,"SAMPLE_PROMPT":"\n".join(PROMPTS),"SAMPLE_SEED":"1234",
-            "SAMPLE_WIDTH":"512","SAMPLE_HEIGHT":"512","SAMPLE_STEPS":"16","SAMPLE_CFG_SCALE":"1",
+            "SAMPLE_WIDTH":str(SAMPLE_SIZE),"SAMPLE_HEIGHT":str(SAMPLE_SIZE),"SAMPLE_STEPS":str(SAMPLE_STEPS),"SAMPLE_CFG_SCALE":"1",
             "SAMPLE_AT_FIRST":True,"SAMPLE_EVERY_N_EPOCHS":"1","SAMPLE_CHECKPOINT":False,
             "FAMILY_TURBO_ON":False,"FAMILY_TURBO_STRENGTH":"0","SAMPLE_STRENGTHS":False,"FAMILY_PREVIEW_LOOK":False,
             "SAVE_EVERY_N_EPOCHS":"1","OPTIMIZER_TYPE":"muon_me","LEARNING_RATE":"0.00045",
             "OPTIMIZER_ARGS":"","FAMILY_EMA":"Off","ADAPTIVE_LR":False,
             "COMPILE_BLOCKS":"off","GRADIENT_CHECKPOINTING":"on","RESUME_TRAINING":""}
     result=[]
-    for kind in (("smoke",) if smoke else ("readout","muon")):
+    for kind in (("smoke","native-smoke") if smoke else ("readout","muon")):
         name=f"{prefix}-{kind}"
         result.append({**common,MARKER:kind,"LORA_NAME":name,
                        **({"SAMPLE_PROMPT":"\n".join(PROMPTS[:2])} if smoke else {}),
@@ -79,31 +81,32 @@ def adapt_plan(inputs, plan, values):
                      "--preview_checkpoint_cache","--preview_lora","--preview_lora_strength"):
             remove_flag(flag)
         remove_flag("--preview_int8",False)
-        for flag,val in (("--sample_width","512"),("--sample_height","512"),
-                         ("--sample_steps","16"),("--sample_cfg_scale","1"),
+        for flag,val in (("--sample_width",str(SAMPLE_SIZE)),("--sample_height",str(SAMPLE_SIZE)),
+                         ("--sample_steps",str(SAMPLE_STEPS)),("--sample_cfg_scale","1"),
                          ("--sample_seed","1234"),("--sample_every_n_epochs","1")):
             remove_flag(flag)
             train.cmd.extend([flag,val])
-        plan.console.append("Comparison previews: native base, no Turbo/look adapter, 512x512, 16 steps, CFG 1.")
-        if values[MARKER] in ("readout","smoke"):
-            smoke=values[MARKER]=="smoke"
+        plan.console.append(f"Comparison previews: native base, no Turbo/look adapter, {SAMPLE_SIZE}x{SAMPLE_SIZE}, {SAMPLE_STEPS} steps, CFG 1.")
+        if values[MARKER] in ("readout","smoke","native-smoke"):
+            smoke=values[MARKER] in ("smoke","native-smoke")
             cfg=dict(raw=arg("--dit"),archive=arg("--refined_int4_archive"),
                      dataset_config=arg("--dataset_config"),output=arg("--output_dir"),
                      name=arg("--output_name"),vae=arg("--vae"),te=arg("--text_encoder"),
                      epochs=0 if smoke else EPOCHS,seed=42,rank=32,alpha=32,swap=26,
-                     smoke=smoke,prompts=list(PROMPTS[:2] if smoke else PROMPTS),sample_seed=1234,width=512,height=512,steps=16,
+                     smoke=smoke,native_control=values[MARKER]=="native-smoke",
+                     prompts=list(PROMPTS[:2] if smoke else PROMPTS),sample_seed=1234,width=SAMPLE_SIZE,height=SAMPLE_SIZE,steps=SAMPLE_STEPS,
                      holdout_paths=held["paths"])
             if not all(cfg[k] and Path(cfg[k]).is_file() for k in ("raw","archive","vae","te")):
                 raise ValueError("Set the Krea 2 RAW, Refined INT4, VAE and text encoder files in Preferences.")
             config_path=Path(cfg["output"])/"latent-forge-real-config.json"
             plan.files.append((str(config_path),json.dumps(cfg,indent=2)))
             script=Path(inputs["repo_dir"])/"checks"/"run_latent_forge_real_data.py"
-            plan.stages[-1]=Stage("Latent Forge sampling qualification" if smoke else "Latent Forge real dataset", [inputs["python"],"-u",str(script),str(config_path)])
-            plan.console.append("Research: fixed-A rank-32 output-head correction only; actual cached images/captions; not full-model Latent Forge.")
+            plan.stages[-1]=Stage("Native sampling control" if cfg["native_control"] else "Latent Forge sampling qualification" if smoke else "Latent Forge real dataset", [inputs["python"],"-u",str(script),str(config_path)])
+            plan.console.append("Native control: ordinary training-model loader and shared preview renderer, no learned adapters." if cfg["native_control"] else "Research: fixed-A rank-32 output-head correction only; actual cached images/captions; not full-model Latent Forge.")
         elif values[MARKER]!="muon":
             raise ValueError("Invalid real-data comparison method")
-        if values[MARKER]=="smoke":
-            plan.console.append("Sampling qualification only: two consecutive native 16-step samples, no training. Five-minute no-progress watchdog prints thread stacks and exits only this diagnostic subprocess.")
+        if values[MARKER] in ("smoke","native-smoke"):
+            plan.console.append(f"Sampling qualification only: two consecutive {SAMPLE_STEPS}-step samples, no training. Five-minute no-progress watchdog prints thread stacks and exits only this diagnostic subprocess.")
         else:
             plan.console.append("Paired Ferwildir test: 6 epochs, 4 shared holdout images, 5 fixed prompts, baseline and epoch samples.")
     except (ValueError, KeyError, IndexError, TypeError) as exc:

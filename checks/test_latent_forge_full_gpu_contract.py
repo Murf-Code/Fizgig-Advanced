@@ -214,7 +214,7 @@ def test_real_probe_adapts_native_cache_plan_and_keeps_control(tmp_path):
     assert not p.problems and p.stages[0].name=="Cache Preparation"
     assert p.stages[-1].name=="Latent Forge real dataset"
     c=json.loads(p.files[-1][1])
-    assert c["holdout_paths"]==paths and c["rank"]==32 and c["steps"]==16
+    assert c["holdout_paths"]==paths and c["rank"]==32 and c["steps"]==32
     p=adapt_plan(inputs,plan(),{MARKER:"muon",HOLDOUT:paths})
     assert not p.problems and p.stages[-1].name=="Training"
     assert "--speed_lora" not in p.stages[-1].cmd
@@ -250,9 +250,9 @@ def test_real_probe_normalizes_active_preview_flags(tmp_path):
     p=adapt_plan({"repo_dir":".","python":"python"},plan,{MARKER:"muon",HOLDOUT:paths})
     assert not p.problems
     assert not any(x.startswith(("--speed_lora","--preview_checkpoint","--preview_int8","--preview_lora")) for x in cmd)
-    assert cmd[cmd.index("--sample_steps")+1]=="16"
+    assert cmd[cmd.index("--sample_steps")+1]=="32"
     assert cmd[cmd.index("--sample_cfg_scale")+1]=="1"
-    assert cmd[cmd.index("--sample_width")+1]=="512"
+    assert cmd[cmd.index("--sample_width")+1]=="768"
 
 
 
@@ -301,12 +301,15 @@ def test_real_preview_unrelated_decode_error_is_not_swallowed(monkeypatch):
 
 
 
-def test_sampling_smoke_is_one_job_with_no_learning_epochs(tmp_path):
+def test_sampling_smoke_has_two_matched_jobs_with_no_learning_epochs(tmp_path):
     import json
     from fizgig.training.latent_forge.real_probe import probe_values,adapt_plan,MARKER,PROMPTS
     from fizgig.families.launch import LaunchPlan,Stage
     vals=probe_values({},tmp_path,"smoke",smoke=True)
-    assert len(vals)==1 and vals[0][MARKER]=="smoke"
+    assert [v[MARKER] for v in vals]==["smoke","native-smoke"]
+    assert vals[0]["SAMPLE_PROMPT"]==vals[1]["SAMPLE_PROMPT"]
+    assert vals[0]["SAMPLE_WIDTH"]==vals[1]["SAMPLE_WIDTH"]=="768"
+    assert vals[0]["SAMPLE_STEPS"]==vals[1]["SAMPLE_STEPS"]=="32"
     assert vals[0]["SAMPLE_PROMPT"].splitlines()==list(PROMPTS[:2])
     models=[tmp_path/k for k in ("raw","archive","vae","te")]
     for x in models: x.touch()
@@ -320,7 +323,15 @@ def test_sampling_smoke_is_one_job_with_no_learning_epochs(tmp_path):
     assert not plan.problems
     assert plan.stages[-1].name=="Latent Forge sampling qualification"
     c=json.loads(plan.files[-1][1])
-    assert c["epochs"]==0 and c["smoke"] and c["steps"]==16 and len(c["prompts"])==2
+    assert c["epochs"]==0 and c["smoke"] and not c["native_control"] and c["steps"]==32 and c["width"]==768 and len(c["prompts"])==2
+    # Reuse the same ordinary cache plan, but select the native control.
+    plan=LaunchPlan(files=[("data_holdout.json",json.dumps({"paths":held,"names":held}))],
+                    stages=[Stage("Training",cmd)])
+    plan=adapt_plan({"repo_dir":".","python":"python"},plan,vals[1])
+    assert not plan.problems and plan.stages[-1].name=="Native sampling control"
+    native=json.loads(plan.files[-1][1])
+    assert native["native_control"] and native["epochs"]==0
+    assert all(native[k]==c[k] for k in ("prompts","sample_seed","width","height","steps","swap","raw","archive","vae","te"))
 
 
 def test_sampling_watchdog_only_arms_for_diagnostic(monkeypatch):

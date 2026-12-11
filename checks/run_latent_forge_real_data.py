@@ -95,7 +95,7 @@ def decode_preview(driver, vae, lat, width, height, device, *, emit=print):
     weight_bytes=sum(x.numel()*x.element_size()
                      for x in (*vae.parameters(), *vae.buffers()))
     # Conservative starting estimate, not an allocator limit or spill guarantee.
-    workspace=int(3*2**30*max(1.,width*height/(512*512)))
+    workspace=int(3*2**30*max(1.,width*height/(768*768)))
     torch.cuda.empty_cache()
     free,_=torch.cuda.mem_get_info(device)
     emit(f"VAE decode admission: {free/2**30:.2f} GiB free, "
@@ -172,6 +172,44 @@ def render(driver, model, layer, factor, vae, encoded, config, epoch):
     return [str(p) for p in paths]
 
 
+@torch.no_grad()
+def native_control(driver, model, vae, encoded, config, device):
+    """Use the actual shared preview orchestrator, on the ordinary training loader.
+    
+    There is no adapter to disable. The proxy only adds diagnostics and uses
+    the same opportunistic VAE placement as the research run for comparability.
+    """
+    from fizgig.families.train import _render_previews
+    class PreviewDriver:
+        def __getattr__(self,key):
+            return getattr(driver,key)
+        def generate(self,*args,**kwargs):
+            def progress(step,total):
+                smoke_progress(config,f"[native sample] denoising step {step+1}/{total}")
+            smoke_progress(config,"[native sample] generating")
+            return driver.generate(*args,**kwargs,on_step=progress)
+        def decode(self,model_vae,lat,width,height):
+            def emit(message):
+                smoke_progress(config,"[native sample] "+message)
+            emit("waiting for H2D ring fence")
+            model.offloader.fence_epoch_ring()
+            return decode_preview(driver,model_vae,lat,width,height,device,emit=emit)
+    out=Path(config["output"])/"sample"
+    out.mkdir(parents=True,exist_ok=True)
+    _record_round(str(out),config["name"],0,config["prompts"])
+    # The shared renderer toggles a frozen training adapter; this bare base
+    # deliberately has none, so the only adapter operation is a no-op.
+    net=SimpleNamespace(set_enabled=lambda name,enabled:None)
+    paths=_render_previews(PreviewDriver(),model,net,vae,encoded,str(out),0,
+                 output_name=config["name"],steps=config["steps"],cfg=1.,
+                 neg=None,width=config["width"],height=config["height"],
+                 seed=config["sample_seed"],swapped=True,lowmem=True)
+    _record_prompts(str(out),config["name"],0,config["prompts"])
+    if len(paths)!=len(encoded):
+        raise RuntimeError("Native control did not save every sample")
+    return [str(p) for p in paths]
+
+
 def export(backend, group, factor, path):
     from fizgig.families.lorafile import family_keys
     name=group.names[0]
@@ -223,9 +261,22 @@ def run(c):
     smoke_progress(c,"[sample] loading CPU-parked VAE")
     vae=driver.load_vae(c["vae"],torch.device("cpu"))
     smoke_progress(c,"[sample] loading native Refined INT4 base and H2D ring")
+    native=bool(c.get("native_control"))
     model,swap=load_refined_base(driver,c["raw"],c["archive"],device,c["swap"],
-                         supports_backward=False,send_only=True,research_forward_only=True)
+                         supports_backward=native,send_only=True,research_forward_only=not native)
     off=model.offloader
+    if native:
+        report["scope"]="ordinary training loader and native preview renderer; untrained base"
+        try:
+            report["baseline_samples"]=native_control(driver,model,vae,encoded,c,device)
+            atomic_json(report_path,report)
+        finally:
+            smoke_progress(c,"[cleanup] retiring native H2D ring")
+            off.retire()
+        report["status"]="completed"
+        atomic_json(report_path,report)
+        print("[qualification] PASS: native control samples saved and H2D ring retired",flush=True)
+        return
     try:
         layer=LoRALinear(model.last.linear)
         layer.home=device
