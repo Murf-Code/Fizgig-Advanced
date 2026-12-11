@@ -176,11 +176,22 @@ def cuda_here():
         return False
 
 
+def _variant_info(models_dir, variant, v):
+    left = missing(models_dir, variant)
+    download_gb = round(sum(g for _, g in left), 2)
+    label = v["label"]
+    # Show the full required download until shared dependencies are installed.
+    # Keep the model's own size and identity unchanged for other consumers.
+    if any(name.startswith("Fibo 2.0 ") for name, _ in left):
+        label = label.replace(f'{v["gb"]:.1f} GB', f"{download_gb:.2f} GB total download", 1)
+    return {"label": label, "gb": v["gb"], "download_gb": download_gb,
+            "path": find_model(models_dir, variant), "gated": bool(v.get("gated")),
+            "missing": [[w, g] for w, g in left]}
+
+
 def info(models_dir):
     """The masks card's RMBG-3.0 line."""
-    return {"variants": {k: {"label": v["label"], "gb": v["gb"], "path": find_model(models_dir, k),
-                             "gated": bool(v.get("gated")),
-                             "missing": [[w, g] for w, g in missing(models_dir, k)]} for k, v in VARIANTS.items()},
+    return {"variants": {k: _variant_info(models_dir, k, v) for k, v in VARIANTS.items()},
             "default": VARIANT_DEFAULT, "kinds": KINDS, "fetch": fetch_state(models_dir), "gpu": cuda_here(),
             "unsupported": UNSUPPORTED}
 

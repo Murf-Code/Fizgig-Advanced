@@ -11683,10 +11683,17 @@ function maskRmbgShow(r) {
     "full, the rest not at all. Lower keeps more of the fur's see-through tips." :
     "The matte as RMBG-3.0 paints it: the see-through fur and hair at its edge are learned partly (Masked " +
     "training reads grey as part weight).";
-  const st = $("maskRmbgState"), v = (rm.variants || {})[$("maskRmbgVariant").value] || {};
-  const left = v.missing || [], gb = left.reduce((a, m) => a + m[1], 0);
+  const sel = $("maskRmbgVariant");
+  // Refresh labels after shared files arrive, without replacing options,
+  // resetting the current selection or adding listeners during polling.
+  for (const option of sel.options) {
+    const label = rm.variants?.[option.value]?.label;
+    if (label && option.textContent !== label) option.textContent = label;
+  }
+  const st = $("maskRmbgState"), v = (rm.variants || {})[sel.value] || {};
+  const left = v.missing || [], gb = v.download_gb ?? left.reduce((a, m) => a + m[1], 0);
   if (f.state === "running") {
-    st.replaceChildren(`Downloading RMBG-3.0's files: ${f.gb} of ${f.of} GB …`);
+    st.replaceChildren(`Downloading RMBG-3.0 and required supporting models: ${f.gb} of ${f.of} GB …`);
     clearTimeout(S.prep.rmbgTimer);
     S.prep.rmbgTimer = setTimeout(maskInfo, 2000);
   } else if (!left.length) {
@@ -11695,7 +11702,7 @@ function maskRmbgShow(r) {
       "the CPU.");
   } else {
     st.replaceChildren(el("button", {class: "btn btn-primary",
-      text: f.state === "failed" ? "Try the download again" : `Download RMBG-3.0 (${gb.toFixed(1)} GB)`,
+      text: f.state === "failed" ? "Try the download again" : `Download RMBG-3.0 (${gb.toFixed(2)} GB)`,
       onclick: async () => {
         await api("/api/masks/rmbg_fetch", {variant: $("maskRmbgVariant").value}).catch((e) => { st.textContent = e.message; });
         maskInfo(); }}), el("span", {class: "field-hint", text: f.state === "failed" ? downloadFailedText(f.error) :

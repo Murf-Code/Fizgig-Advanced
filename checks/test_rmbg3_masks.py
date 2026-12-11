@@ -199,6 +199,36 @@ def test_files_are_found_in_the_models_folder(tmp_path):
     json.dumps(info)                                            # the masks card reads it as JSON
 
 
+def test_variant_labels_include_missing_support_downloads(tmp_path):
+    d = str(tmp_path)
+    variants = R.info(d)["variants"]
+    for k, total in (("fp8", 16.79), ("bf16", 24.36), ("diffusers", 25.62)):
+        assert variants[k]["download_gb"] == pytest.approx(total)
+        assert f"{total:.2f} GB total download" in variants[k]["label"]
+        assert variants[k]["gb"] == R.VARIANTS[k]["gb"]
+
+    # Shared VAE already installed: count only missing dependencies.
+    (tmp_path / R.VAE["local"]).write_bytes(b"x")
+    fp8 = R.info(d)["variants"]["fp8"]
+    assert fp8["download_gb"] == pytest.approx(16.45)
+    assert "16.45 GB total download" in fp8["label"]
+
+    # Existing FP8 model but missing text encoder.
+    os.makedirs(R.model_dir(d))
+    (tmp_path / R.FOLDER / R.VARIANTS["fp8"]["file"]).write_bytes(b"x")
+    fp8 = R.info(d)["variants"]["fp8"]
+    assert fp8["download_gb"] == pytest.approx(8.88)
+    assert "8.88 GB total download" in fp8["label"]
+
+    # All shared files installed: restore the ordinary model sizes.
+    (tmp_path / R.TEXT_ENCODER["local"]).write_bytes(b"x")
+    variants = R.info(d)["variants"]
+    assert variants["fp8"]["download_gb"] == 0
+    assert variants["bf16"]["download_gb"] == pytest.approx(15.14)
+    for k, variant in variants.items():
+        assert variant["label"] == R.VARIANTS[k]["label"]
+
+
 # ---- the precision plan -------------------------------------------------------------------------------------------
 def test_plan_fits_the_card():
     assert R.plan(40.0) == ("bf16", 0)
@@ -343,6 +373,8 @@ def test_masks_card_offers_rmbg():
     server = open(os.path.join(ROOT, "src", "fizgig", "web", "server.py"), encoding="utf-8").read()
     assert 'data-sam="2"' in html and 'id="maskRmbgVariant"' in html and 'id="maskRmbgRefinish"' in html
     assert "/api/masks/rmbg_fetch" in js and "/api/masks/rmbg_preview" in js and "maskRmbgRunOpts()" in js
+    assert "Downloading RMBG-3.0 and required supporting models" in js
+    assert "option.textContent = label" in js
     for route in ("/api/masks/rmbg_fetch", "/api/masks/rmbg_preview", '"rmbg": _rmbg_info()'):
         assert route in server
 
