@@ -15,6 +15,7 @@ from contextlib import nullcontext
 
 import torch
 import torch.nn.functional as F
+from safetensors import safe_open
 from safetensors.torch import save_file
 
 root = Path(sys.argv[1])
@@ -125,6 +126,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not any(p.is_meta for p in model.parameters())
     assert model.txtfusion.projector.weight.dtype==torch.bfloat16
     assert all(m.weight.dtype==torch.uint8 for m in packed)
+    # Reject malformed precision metadata, missing matrices, and corrupted scales.
+    bad_source=Path(tmp)/"bad-source.safetensors"
+    source_sd=dict(raw.state_dict())
+    source_sd.pop("blocks.0.attn.wq.weight")
+    save_file(source_sd,str(bad_source))
+    fail(lambda:ext.inspect_source(bad_source,forge_preflight=True))
+    source_sd=dict(raw.state_dict())
+    source_sd["blocks.0.attn.wq.weight_scale"]=torch.tensor(1.)
+    save_file(source_sd,str(bad_source))
+    fail(lambda:ext.inspect_source(bad_source,forge_preflight=True))
+    source_sd=dict(raw.state_dict())
+    source_sd["first.weight"]=torch.randn(128,128).bfloat16()
+    save_file(source_sd,str(bad_source))
+    fail(lambda:ext.inspect_source(bad_source,forge_preflight=True))
+    bad_packed=Path(tmp)/"bad-packed.safetensors"
+    with safe_open(str(dst),framework="pt",device="cpu") as f:
+        bad_sd={k:f.get_tensor(k) for k in f.keys()}
+        bad_meta=f.metadata()
+    corrupted=bad_sd["blocks.0.attn.wq.weight"].clone()
+    _,scale=ext.parts(corrupted,(128,128))
+    scale[0,0]=float("nan")
+    bad_sd["blocks.0.attn.wq.weight"]=corrupted
+    save_file(bad_sd,str(bad_packed),metadata=bad_meta)
+    fail(lambda:ext.load_standalone(bad_packed,loader))
     # Shape and inventory errors fail strictly rather than yielding partial weights.
     broken=dict(state)
     broken.pop("txtfusion.projector.weight")
