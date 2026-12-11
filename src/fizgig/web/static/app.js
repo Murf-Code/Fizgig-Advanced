@@ -21696,6 +21696,10 @@ function renderCaptionStudio(host,items,ext){
     return tags.slice(1).reduce((query,t)=>CaptionStudioTags.addFilter(query,t),JSON.stringify(tags[0]));
   };
   const mapReturn=()=>{
+    if(mountedExploreView==="constellation"){
+      openView("list");
+      return;
+    }
     const state=S.cap.studioConstellationReturn;
     if(state){
       S.cap.studioQuery=waterfallQuery(state,null);
@@ -22097,7 +22101,6 @@ function renderCaptionStudio(host,items,ext){
           if(resume&&network.resumeMap){
             if(explicitResume){
               S.cap.studioConstellationReturn=null;
-              returnToCollection.hidden=true;
             }
             const sameGeometry=resume.revision===revision&&
               (!resume.items||resume.items===datasetItems);
@@ -22139,7 +22142,8 @@ function renderCaptionStudio(host,items,ext){
         }
       }
     }
-    returnToCollection.hidden=view!=="list"||!S.cap.studioConstellationReturn;
+    returnToCollection.textContent=view==="constellation"?"← Back to Tags":"← Back to map";
+    returnToCollection.hidden=view!=="constellation"&&(view!=="list"||!S.cap.studioConstellationReturn);
     const showWaterfallScale=view==="waterfall"||
       (view==="constellation"&&!!fullStage.querySelector(".studio-tb-collection"));
     waterfallScaleControl.hidden=!showWaterfallScale;

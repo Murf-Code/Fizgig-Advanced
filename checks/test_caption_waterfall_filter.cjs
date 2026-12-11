@@ -43,3 +43,34 @@ assert.ok(!css.includes('.studio-tb-explore.is-filtered-waterfall'));
 assert.ok(css.includes('height:36px;min-height:36px;margin:0;'));
 assert.ok(css.includes('order:4;flex:1 1 100%;padding:0;border:0;'));
 console.log("Shared Waterfall collection header, cumulative tag filtering, and real view navigation checks passed");
+
+ // The toolbar back action follows the mounted view and retains its existing
+ // map-return behavior from Tags after editing a Constellation image.
+ {
+   const start=app.indexOf("  const mapReturn=");
+   const end=app.indexOf("  const returnToCollection=btn",start);
+   assert(start>=0&&end>start);
+   const nav=new Function("S","mountedExploreView","openView","waterfallQuery",
+     app.slice(start,end)+"return mapReturn;");
+   const cap={studioConstellationReturn:state,studioQuery:"keep this"};
+   const calls=[];
+   nav({cap},"constellation",v=>calls.push(v),query)();
+   assert.deepEqual(calls,["list"]);
+   assert.equal(cap.studioQuery,"keep this");
+   nav({cap},"list",v=>calls.push(v),query)();
+   assert.deepEqual(calls,["list","constellation"]);
+   assert.equal(cap.studioQuery,query(state,null));
+   const labelStart=app.indexOf("    returnToCollection.textContent=");
+   const labelEnd=app.indexOf("    const showWaterfallScale=",labelStart);
+   assert(labelStart>=0&&labelEnd>labelStart);
+   const update=new Function("view","S","returnToCollection",app.slice(labelStart,labelEnd));
+   const button={};
+   update("constellation",{cap:{}},button);
+   assert.deepEqual(button,{textContent:"← Back to Tags",hidden:false});
+   update("list",{cap},button);
+   assert.deepEqual(button,{textContent:"← Back to map",hidden:false});
+   update("list",{cap:{}},button);assert.equal(button.hidden,true);
+   update("waterfall",{cap},button);assert.equal(button.hidden,true);
+   assert.ok(!app.includes("S.cap.studioConstellationReturn=null;\n              returnToCollection.hidden=true;"),
+     "asynchronous map resume must not hide the Back to Tags button");
+ }
