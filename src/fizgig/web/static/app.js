@@ -1546,7 +1546,7 @@ function trainingMoreCardVisible(card) {
 }
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
-  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","LF_PRECISION","LF_PIXELS","LF_RANK","LF_BLOCK","LF_SWAP","LF_CYCLES","LF_DIRECTIONS","LF_REUSE","LF_SEED","LF_VRAM","LF_RESUME","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","LF_BLOCK","LF_CYCLES","LF_DIRECTIONS","LF_REUSE","LF_RESUME","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
   {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
   {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
@@ -1639,8 +1639,9 @@ function buildTrainingBento(host,strip,links) {
     }
     if(def.id==="learning"){
       if(S.family==="krea2"){
-        body.append(el("div",{id:"latentForgeMethodActions",hidden:true},
-          el("p",{class:"field-hint",text:"Experimental full-size synthetic qualification. No optimizer or dataset training yet."}),
+        body.append(el("details",{id:"latentForgeMethodActions",hidden:true},
+          el("summary",{text:"Experimental GPU qualification"}),
+          el("p",{class:"field-hint",text:"Uses the shared Setup resolution, rank, alpha, precision, seed and block swap. Dataset training, sampling and queue execution are not wired yet. Other settings are retained for the future integration."}),
           el("div",{class:"field-row"},
             el("button",{type:"button",class:"btn btn-primary",text:"Save qualification configuration",onclick:saveLatentForgeConfig}),
             el("span",{id:"latentForgeConfigStatus",class:"field-hint",role:"status"})),
@@ -4028,12 +4029,6 @@ function renderKreaBatchMemoryNote(plan) {
   note.textContent = message;
 }
 function renderOptimizerVram(plan, kind) {
-  if (latentForgeMethodSelected()) {
-    const panel=$("trainingMemoryVisualizer");
-    if(panel)panel.hidden=true;
-    S._lastMemoryEstimate=null;
-    return;
-  }
   renderKreaBatchMemoryNote(plan);
   const identity = memoryEstimateIdentity(kind);
   if (S._lastMemoryEstimate?.identity !== identity) S._lastMemoryEstimate = null;
@@ -4290,14 +4285,8 @@ function syncLatentForgeMethodUI(){
   if(actions)actions.hidden=!on;
   const card=$("sec-core-learning"),title=card?.querySelector(":scope > .card-title");
   if(title)title.textContent=on?"Training method — Latent Forge":"Optimizer & learning rate";
-  const preset=$("presets")?.closest(".section-card");
-  if(preset)preset.hidden=on;
-  for(const id of ["btnStart","btnQueue","queueEditSave"]){
-    const btn=$(id);if(btn)btn.hidden=on;
-  }
-  for(const id of ["trainingModelOpen","trainingDataOpen"]){
-    const node=$(id);if(on&&node)node.hidden=true;
-  }
+  // Preserve the normal Setup cards and settings dialogs. Start/Queue remain
+  // visible; the server's research-only launch guard prevents a false training run.
 }
 function applyFormDisplay() {
   const hidden = new Set(S.state.hidden), disabled = new Set(S.state.disabled);
