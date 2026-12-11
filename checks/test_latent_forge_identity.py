@@ -73,11 +73,40 @@ def test_historical_returned_holdout_and_inference_only_plan(historical):
     plan=ic.make_plan({"LORA_OUTPUT_DIR":str(out)},"python",".",ds,images)
     assert plan.problems and not plan.stages
 
-def test_missing_or_changed_inventory_blocks_comparison(historical):
+def test_changed_live_inventory_and_selection_do_not_block_inference(historical):
     root,ds,images,m,f=historical
     (images/"source-0.png").unlink()
-    with pytest.raises(ValueError,match="inventory"):
+    elsewhere=images.parent/"other"; elsewhere.mkdir()
+    p=ic.provenance(root,ds,elsewhere)
+    assert len(p["references"])==4 and len(p["train_sources"])==28
+    assert any("selection differs" in w for w in p["provenance_warnings"])
+
+def test_moved_historical_folder_and_returned_names(historical):
+    import toml
+    root,ds,images,m,f=historical
+    mt=ds/(ic.PAIR+"-muon_web.toml")
+    data=toml.loads(mt.read_text())
+    data["datasets"][0]["image_directory"]=str(images.parent/"previous")
+    mt.write_text(toml.dumps(data))
+    p=ic.provenance(root,ds,images)
+    assert len(p["references"])==4
+    assert any("folder paths differ" in w for w in p["provenance_warnings"])
+
+def test_historical_holdout_conflict_still_blocks(historical):
+    import toml
+    root,ds,images,m,f=historical
+    mt=ds/(ic.PAIR+"-muon_web.toml")
+    hf=Path(toml.loads(mt.read_text())["general"]["holdout_file"])
+    write_json(hf,dict(paths=[],returned=["image (144).png","image (164).png","image (174).png","wrong.png"]))
+    with pytest.raises(ValueError,match="holdout"):
         ic.provenance(root,ds,images)
+
+def test_missing_reference_is_reported_without_blocking_inference(historical):
+    root,ds,images,m,f=historical
+    (images/"image (144).png").unlink()
+    p=ic.provenance(root,ds,images)
+    assert len(p["references"])==3
+    assert any("incomplete" in w for w in p["provenance_warnings"])
 
 def test_blind_review_contains_no_arm_names_or_paths(historical):
     root,ds,images,m,f=historical
