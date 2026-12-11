@@ -45,7 +45,7 @@ class HeadStats:
         inv[keep] = 1. / eig[keep]
         oracle = (vec @ (inv[:, None] * z)).T
         damping = max(float(eig.clamp_min(0).mean()) * relative_damping, 1e-30)
-        direction = (vec @ (z / (eig.clamp_min(0) + damping)[:, None])).T
+        direction = oracle if relative_damping == 0 else (vec @ (z / (eig.clamp_min(0) + damping)[:, None])).T
         return direction, {"oracle_relative_gain": self.gain(oracle),
                            "effective_rank": int(keep.sum()),
                            "eigenvalues": eig.tolist(), "damping": damping}
