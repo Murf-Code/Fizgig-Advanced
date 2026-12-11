@@ -55,7 +55,15 @@ def dataset_record(path):
     if len(ds)!=1 or g.get("num_repeats")!=1 or g.get("batch_size")!=1 or list(g.get("resolution",[]))!=[704,704]:
         raise ValueError("Historical dataset layout differs from the locked pilot")
     hold=read_json(g["holdout_file"])
-    paths=hold["paths"]
+    paths=hold.get("paths") or []
+    if not paths:
+        # Successful training returns held images and empties paths. Recover
+        # ONLY from the recorded returned names and original dataset folder.
+        returned=hold.get("returned") or []
+        if len(returned)!=4 or {Path(x).stem for x in returned}!=HOLDOUT_NAMES:
+            raise ValueError("Historical returned holdout names differ")
+        folder=Path(ds[0]["image_directory"])
+        paths=[str(one([p for p in folder.iterdir() if p.is_file() and p.stem==Path(name).stem and p.suffix.lower() in (".png",".jpg",".jpeg",".webp",".bmp")],"returned holdout image")) for name in returned]
     if len(paths)!=4 or {Path(x).stem for x in paths}!=HOLDOUT_NAMES:
         raise ValueError("Historical holdout split differs from the locked pilot")
     return Path(ds[0]["image_directory"]).resolve(),{Path(x).resolve() for x in paths}
@@ -127,7 +135,7 @@ def blind_manifest():
             rows.append(dict(row,pair=pair,arm=arm,id=f"P{pair:02d}-{chr(65+i)}"))
     return rows
 
-def make_plan(desc,values,models,python,repo_dir,dataset_dir,image_folder):
+def make_plan(values,python,repo_dir,dataset_dir,image_folder):
     from fizgig.families.launch import LaunchPlan,Stage
     plan=LaunchPlan()
     try:
@@ -141,7 +149,7 @@ def make_plan(desc,values,models,python,repo_dir,dataset_dir,image_folder):
         plan.files.append((str(cp),json.dumps(cfg,indent=2)))
         plan.stages.append(Stage("Latent Forge locked identity comparison",[python,"-u",str(Path(repo_dir)/"checks"/"run_latent_forge_identity.py"),str(cp)]))
         plan.console.append("Inference only: 96 target + 24 trigger-off images; three exported arms, matched seeds, no training or cache changes.")
-    except (OSError,ValueError,KeyError,TypeError) as exc:
+    except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
         plan.problems.append(str(exc))
     return plan
 
