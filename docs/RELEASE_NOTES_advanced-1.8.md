@@ -89,9 +89,9 @@ This is the update for anyone who’s watched a training step crawl and wondered
 
 ## Caption Workbench upgrades and Image Prep
 
-![Per-image loss opens Caption Workbench for the selected run. Here, Worth a look narrows a synthetic review to five images, and All Tags counts only those images.](assets/screenshots/more-room-to-train/06-caption-workbench.webp)
+![Caption Workbench in Tags view, with Per-image Loss turned on, the image’s tags on the right, and the searchable All Tags index below. Contributor screenshot with the local path removed.](assets/screenshots/more-room-to-train/06-caption-workbench.webp)
 
-*Per-image loss opens Caption Workbench for the selected run. Here, Worth a look narrows a synthetic review to five images, and All Tags counts only those images.*
+*Caption Workbench in Tags view, with Per-image Loss turned on, the image’s tags on the right, and the searchable All Tags index below. Contributor screenshot with the local path removed.*
 
 **Caption Workbench shipped in 1.7.** This update adds a quicker route from training loss to the images you want to review, better filtering, and a richer Constellation view.
 
