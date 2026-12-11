@@ -2497,6 +2497,8 @@ def _run_stages(stages, out_dir):
         _run["started_at"] = time.time()
         _run["training_at"] = None             # the Training stage's start (the run summary's Training time)
         _stats["vram_peak"] = 0                # this run's peak, not the server's
+        if any(stage.name.startswith("Latent Forge ") for stage in stages):
+            _stats["ram_peak"] = _stats["ram"][0] if _stats["ram"][1] else 0
         _stats["shared_gpu_peak_bytes"] = None
     if stopped_before_start:
         _consume_resumed_pause(out_dir)
@@ -2607,6 +2609,14 @@ def _run_stages(stages, out_dir):
                         if upd.get("kind") == "training":
                             history.feed_loss(_run.get("history_id"), upd.get("epoch"), upd.get("average_loss_text"))
         ret = proc.wait()
+        if stage.name.startswith("Latent Forge "):
+            with _lock:
+                metrics = {"stage": stage.name, "exit_code": ret,
+                           "sampled_device_vram_peak_bytes": _stats["vram_peak"] if _stats["vram"][1] else None,
+                           "sampled_system_ram_peak_bytes": _stats["ram_peak"] if _stats["ram"][1] else None,
+                           "sampled_shared_gpu_peak_bytes": _stats.get("shared_gpu_peak_bytes"),
+                           "run_elapsed_seconds": time.time() - _run["started_at"]}
+            append_log("[qualification monitor] " + json.dumps(metrics, sort_keys=True) + "\n")
         with _lock:
             activity.reset()
             _run["activity"] = ""
