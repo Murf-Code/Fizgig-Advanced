@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 import torch
@@ -145,16 +146,21 @@ def packed_linear(x, payload, shape, bias=None):
     return y.to(dtype)
 
 
+def reserve_temporary(output):
+    # Separate CLI processes never write the same temporary file.
+    fd, name = tempfile.mkstemp(prefix=output.name+".", suffix=".partial", dir=output.parent)
+    os.close(fd)
+    return Path(name)
+
+
 def export_standalone(raw_path, archive_path, output):
     raw_path, archive_path, output = map(Path, (raw_path, archive_path, output))
     if output.suffix != ".safetensors" or output.exists():
         raise ValueError("Output must be a new .safetensors file")
     if sha256(raw_path) != RAW_SHA or sha256(archive_path) != ARCHIVE_SHA:
         raise ValueError("Expected locked Krea 2 RAW and Refined INT4 source files")
-    temporary = output.with_name(output.name + ".partial")
-    if temporary.exists():
-        raise ValueError("Partial output already exists")
-    created = False
+    temporary = reserve_temporary(output)
+    created = True
     try:
         with safe_open(str(raw_path), framework="pt", device="cpu") as raw, \
              safe_open(str(archive_path), framework="pt", device="cpu") as archive:
@@ -429,15 +435,13 @@ def convert_finetune(path, output, rows=128, device="cpu", compact=True, progres
         raise ValueError("Output must be a new .safetensors file")
     if path.resolve() == output.resolve():
         raise ValueError("Cannot overwrite source checkpoint")
-    temporary = output.with_name(output.name + ".partial")
-    if temporary.exists():
-        raise ValueError("Partial output already exists")
     estimate, summary = inspect_source(path, compact, forge_preflight=forge_preflight)
     import shutil
     if shutil.disk_usage(output.parent).free < estimate + 1024*1024:
         raise ValueError("Not enough disk space for the standalone checkpoint")
     identity = sha256(path)
-    created = False
+    temporary = reserve_temporary(output)
+    created = True
     try:
         with safe_open(str(path), framework="pt", device="cpu") as source:
             mapping, specs, configs, _, _ = plan_source(source, compact)
@@ -709,7 +713,7 @@ def install():
         generic_online = any(additive_lora_terms(fns, module.logical_shape) is None
                              for key, fns in self.weight_wrapper_patches.items()
                              if (module := packed_module(self.model, key)) is not None)
-        factor = 16 if generic_online else 2 if triton is not None else 8
+        factor = 16 if generic_online else 8
         return original + largest*factor
 
     def unpatch_model(self, device_to=None, unpatch_weights=True):
