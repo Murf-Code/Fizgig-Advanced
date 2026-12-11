@@ -97,7 +97,7 @@ def native_audit(c, driver, rows, device):
             def predict():
                 return driver.predict(model,{k:v.to(device) for k,v in state.items()},cond).cpu()
             pred = predict()
-            repeat = rms(predict()-pred) if j==0 else 0.
+            repeat = rms(predict().double()-pred.double()) if j==0 else 0.
             g = torch.Generator(device="cpu").manual_seed(seed)
             loss,_ = driver.training_loss(model,latent.to(device),cond,g,min_t=t,max_t=t)
             records.append(dict(key=key,state=state,target=target,pred=pred,repeat=repeat,
@@ -177,11 +177,13 @@ def teacher_audit(backend,layer,a,b,bank,device,scale):
     return {"scores":scores,"passed":all(x["baseline"]>1e-7 and x["relative_gain"]>.8 for x in scores)}
 
 
-def evaluate_arm(backend,a,b,records,direction,device):
+def evaluate_arm(backend,a,b,records):
     split_result={}
     for split,items in records.items():
         scores=[]
-        for key,case,stats,baseline in items:
+        for i,(key,case,stats,baseline) in enumerate(items):
+            if i%4==0:
+                print(f"[capacity] native evaluation {split} {i+1}/{len(items)}",flush=True)
             actual=backend.predict_many(case,{AKEY:a,NAME:b}) if torch.count_nonzero(b) else baseline
             scores.append(dict(source=key,seed=case.seed,t=case.state["t"].tolist(),
                 predicted_relative_gain=stats.gain(b),
@@ -247,13 +249,13 @@ def run(c):
         parity=[]
         for (key,case),ref in zip(audit,native):
             pred=backend.predict(case)
-            repeat=rms(backend.predict(case)-pred)
+            repeat=rms(backend.predict(case).double()-pred.double())
             input_match=(key==ref["key"] and case.seed==ref["seed"]
                 and fingerprint(case.state)==fingerprint(ref["state"])
                 and torch.equal(case.target,ref["target"])
                 and fingerprint(case.conditioning)==ref["conditioning_sha256"]
                 and case.objective==ref["objective"] and case.loss_weight==ref["weight"])
-            error=rms(pred-ref["pred"])
+            error=rms(pred.double()-ref["pred"].double())
             loss=mse(pred,case.target)
             loss_error=abs(loss-ref["native_loss"])/max(loss,1e-30)
             # Deliberately tight diagnostic stop; don't mistake loader noise for gain.
@@ -276,7 +278,8 @@ def run(c):
         print("[capacity] collecting discovery residual covariance",flush=True)
         banks={k:make_bank(backend,v,c["seed"]+100+i,draws=2)
                for i,(k,v) in enumerate(splits.items())}
-        report["manifest"]=[dict(split=k,**case_record(key,case))
+        latent_hashes={key:fingerprint(latent) for key,(latent,_) in rows}
+        report["manifest"]=[dict(split=k,latent_sha256=latent_hashes[key],**case_record(key,case))
                             for k,bank in banks.items() for key,case in bank]
         save()
         cross=torch.zeros(a.shape[1],b.shape[0],dtype=torch.float64)
@@ -304,6 +307,13 @@ def run(c):
             discovery=aggregate([(k,c,s) for k,c,s,_ in items["discovery"]])
             selection=aggregate([(k,c,s) for k,c,s,_ in items["selection"]])
             direction,diagnostics=discovery.solve()
+            oracle,_=discovery.solve(relative_damping=0.)
+            oracle=oracle.to(b.dtype)
+            # Discovery-only oracle: never used for selection or confirmation.
+            # Avoid casting an ill-conditioned nonfinite oracle into native execution.
+            if not torch.isfinite(oracle).all():
+                raise ValueError("nonfinite discovery oracle")
+            oracle_native=evaluate_arm(backend,basis,oracle,{"discovery_oracle":items["discovery"]})
             # Bound the whole permitted line by response RMS, including 2x.
             direction,clip=discovery.bounded(direction,residual_fraction=.125)
             fraction,grid=selection.choose_fraction(direction,max_fraction=2.)
@@ -312,7 +322,8 @@ def run(c):
                 chosen_fraction=fraction,candidate_grid=grid,basis_sha256=fingerprint(basis),
                 candidate_sha256=fingerprint(candidate),factor_norm=float(candidate.norm()),
                 effective_update_norm=float((candidate.double()@basis.double()).norm()*scale),
-                scores=evaluate_arm(backend,basis,candidate,items,direction,device))
+                discovery_oracle_native=oracle_native["discovery_oracle"],
+                scores=evaluate_arm(backend,basis,candidate,items))
             save()
         if not torch.equal(backend.read_factor(AKEY),a) or not torch.equal(backend.read_factor(NAME),b):
             raise RuntimeError("Diagnostic mutated original adapter")
