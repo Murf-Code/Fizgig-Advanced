@@ -124,6 +124,10 @@ Make crops from text prompts, carry tags into the cropped images, and create mas
 
 The tools can work on your own runs and compatible LoRAs from elsewhere. Experimental same-family base-checkpoint blending is available for selected models. [Studio guide](docs/STUDIO.md) · [Experimental model mixing](docs/EXPERIMENTAL_MODEL_MIXING.md)
 
+![Fizgig Advanced Studio with baseline and tweaked sunset previews above the master and per-block controls](docs/assets/screenshots/readme/studio.webp)
+
+*Studio layout with example baseline and tweaked renders.*
+
 ## Supported models
 
 LoKR, slider and edit training, full fine-tuning, and preview tools vary by model. Use the individual guides to check the supported checkpoint variants, training modes and memory requirements for your workload.
@@ -166,8 +170,6 @@ Use **Setup** to choose the model, training method, optimizer, and precision. Sw
 
 *Example memory breakdown for a separate configuration.*
 
-![Studio block controls with the optional compact LoRA mix export](docs/assets/screenshots/readme/studio.webp)
-
 ## Documentation and help
 
 | Where to start | Guides |
@@ -189,12 +191,6 @@ Peter Neill created Fizgig. [Murf-Code](https://github.com/Murf-Code) maintains 
 
 [Contributors](docs/CONTRIBUTORS.md) · [Support Fizgig Advanced](https://buymeacoffee.com/murf_) · [Support Peter’s original Fizgig](https://buymeacoffee.com/lorasandlenses) · [Sponsor Peter on GitHub](https://github.com/sponsors/shootthesound)
 
-## License
-
-Fizgig Advanced is available under the [Apache License 2.0](LICENSE). See the [original copyright and notices](NOTICE) and [third-party credits and licenses](docs/THIRD_PARTY_NOTICES.md). Model weights are licensed separately by their publishers.
-
-Copyright © 2026 Peter Neill.
-
 ## Working with me
 
 *Peter Neill, creator of the original Fizgig*
@@ -202,3 +198,13 @@ Copyright © 2026 Peter Neill.
 I'm available for consulting on local AI training pipelines, custom workflow tooling, and
 private model work — the same engineering that's in Fizgig, applied to your studio's
 hardware and IP. Get in touch: **peter@shootthesound.com**.
+
+## License and legal notices
+
+**Fizgig Advanced source code.** The project is distributed under the [Apache License 2.0](LICENSE). Fizgig was created by Peter Neill. The original Fizgig copyright is © 2026 Peter Neill. See [NOTICE](NOTICE) for upstream attribution.
+
+**Third-party components.** Components listed in the [third-party notices](docs/THIRD_PARTY_NOTICES.md) retain their respective licenses. The notices identify the GPL-3.0 components, whose license text is included [here](LICENSES/GPL-3.0.txt).
+
+**Model weights and training data.** Model weights and third-party adapters have their own publisher terms. Check the applicable terms and your rights to the source material before using or sharing datasets, trained LoRAs, merged checkpoints, or generated outputs.
+
+**Redistribution.** When redistributing the software, include the license text, retain applicable notices and attributions, and mark modified files as required by the [Apache License 2.0](LICENSE). Follow the applicable third-party licenses for any components you distribute.
