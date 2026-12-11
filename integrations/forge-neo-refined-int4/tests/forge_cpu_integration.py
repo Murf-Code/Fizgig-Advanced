@@ -95,6 +95,19 @@ def fail(fn):
         return
     raise AssertionError("Invalid input was accepted")
 
+# Exact size from upstream default model shapes, no real full model allocation.
+with torch.device("meta"):
+    full=krea.SingleStreamDiT()
+inventory=full.state_dict()
+main=ext.projection_keys(28)
+assert main <= set(inventory)
+packed_keys={k for k,t in inventory.items() if k in main or
+             (ext.EXTRA_LINEAR.fullmatch(k) and t.ndim==2 and t.shape[1]%64==0)}
+size=sum(t.numel()*17//32 if k in packed_keys else t.numel()*2
+         for k,t in inventory.items())
+assert 6_000_000_000 <= size <= 7_000_000_000, size
+print(f"Default upstream architecture compact BF16 remainder: {size:,} bytes; {len(packed_keys)} packed matrices")
+del inventory,full
 torch.manual_seed(42)
 raw=krea.SingleStreamDiT(**cfg).bfloat16()
 with torch.no_grad():
@@ -104,7 +117,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src=Path(tmp)/"source.safetensors"
     dst=Path(tmp)/"packed.safetensors"
     save_file(raw.state_dict(),str(src))
-    ext.convert_finetune(src,dst,rows=32,compact=True)
+    ext.convert_finetune(src,dst,rows=32,compact=True,forge_preflight=True)
     state,_,_=ext.load_standalone(dst,loader)
     model=ext.build_transformer(guess,state,_test_cpu=True)
     packed=[m for m in model.modules() if isinstance(m,ext.PackedLinear)]
@@ -123,7 +136,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Real upstream model forward; substitute CUDA-only kernels with CPU stand-ins.
     # Enable grad mode to take the native RMSNorm branch (all parameters frozen).
     x=torch.randn(1,16,1,4,4).bfloat16()
-    context=torch.randn(1,2,3,128).bfloat16()
+    context=torch.randn(1,3,2,128).bfloat16()
     t=torch.tensor([.5])
     y=model(x,t,context)
     assert y.shape==x.shape and torch.isfinite(y).all()
