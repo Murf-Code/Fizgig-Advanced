@@ -63,6 +63,12 @@ def _run():
         base,hk,ad=[suffix(z,torch.bfloat16) for z in (z0,zh,za)]
         fbase,fh,fa=[suffix(z,torch.float32) for z in (residual.float()+gate*y.float(),residual.float()+gate*(y.float()+hook.float()),residual.float()+gate*(y.float()+delta.float()))]
         report['cases'].append(dict(strength=strength,ideal_delta_rms=rms(ideal),preadd=metrics(hook,delta),rounded=metrics(yh.double()-y.double(),ya.double()-y.double()),rounded_equal_fraction=float((yh==ya).float().mean()),residual=metrics(zh.double()-z0.double(),za.double()-z0.double()),suffix=[metrics(h.double()-b.double(),a.double()-b.double()) for b,h,a in zip(base,hk,ad)],fp32_suffix=metrics(fh[-1]-fbase[-1],fa[-1]-fbase[-1])))
+    def native_response(strength):
+        delta=F.linear(qnative,(strength*u).bfloat16())
+        return suffix(residual+(gate*(y+delta)).bfloat16(),torch.bfloat16)[-1].double()-suffix(residual+(gate*y).bfloat16(),torch.bfloat16)[-1].double()
+    minus,plus,mid=[native_response(v) for v in (-.5,.5,.25)]
+    report['native_secant']={'central_at_quarter':metrics(mid,.25*(plus-minus)),
+                             'one_sided_at_quarter':metrics(mid,.5*plus)}
     base=torch.ones(2, dtype=torch.bfloat16); half=2**-8; eps=2**-18
     d1=torch.tensor([half+eps,half-eps]);d2=d1.flip(0)
     h1=(base.float()+d1).bfloat16()-base;h2=(base.float()+d2).bfloat16()-base
