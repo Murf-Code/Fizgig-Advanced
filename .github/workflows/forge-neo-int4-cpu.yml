@@ -18,6 +18,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: python -m pip install safetensors numpy
+      - run: python -m pip install safetensors numpy einops
+      - uses: actions/checkout@v4
+        with:
+          repository: Haoming02/sd-webui-forge-classic
+          ref: 61369b56a1212225ea2108cc7a98c65e8a25dd72
+          path: forge-upstream
+          persist-credentials: false
       - run: python -m py_compile integrations/forge-neo-refined-int4/scripts/fizgig_refined_int4.py
       - run: python integrations/forge-neo-refined-int4/scripts/fizgig_refined_int4.py --self-test
+      - run: python integrations/forge-neo-refined-int4/tests/forge_cpu_integration.py forge-upstream
