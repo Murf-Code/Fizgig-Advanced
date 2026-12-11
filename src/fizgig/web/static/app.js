@@ -17809,18 +17809,6 @@ function studioTagFrequencies(items){
   }
   return [...counts].sort((a,b)=>b[1]-a[1]);
 }
-function studioAllTagsForImages(items,datasetIndex){
-  const dataset=S.cap.items, rev=S.cap.studioRevision||0, delimiter=S.cap.studioDelimiter||",";
-  // The renderer receives only filtered/sorted views of this dataset.
-  if(items.length===dataset.length){S.cap.studioScopedTagIndex=null;return datasetIndex;}
-  const scope=S.cap.studioScopedTagIndex;
-  if(scope?.dataset===dataset&&scope.rev===rev&&scope.delimiter===delimiter&&
-     scope.members.size===items.length&&items.every(it=>scope.members.has(it)))
-    return scope.sorted;
-  const sorted=studioTagFrequencies(items);
-  S.cap.studioScopedTagIndex={dataset,rev,delimiter,members:new Set(items),sorted};
-  return sorted;
-}
 function studioLiveSummary(status){
   if(!status||!status.attention)return "Live dataset updates: edits refresh at epoch boundaries; newly added images join compatible fixed-size buckets.";
   const parts=[];
@@ -20533,8 +20521,8 @@ function renderCaptionStudio(host,items,ext){
     tagIndex={items:S.cap.items,rev,sorted:studioTagFrequencies(S.cap.items)};
     S.cap.studioTagCache=tagIndex;
   }
-  // Add Tag suggestions and dataset-frequency caption ordering keep the
-  // full index. Only the All Tags display follows the image filters.
+  // All Tags, Add Tag suggestions and caption ordering use the full dataset
+  // index. The image rail and visualization stages keep their own filters.
   if(!tagIndex.searchRows)tagIndex.searchRows=
     tagIndex.sorted.map(([tag,count])=>[tag,count,tag.toLocaleLowerCase()]);
   const getTokenCounts=async()=>{
@@ -20677,7 +20665,7 @@ function renderCaptionStudio(host,items,ext){
     S.cap.studioTokenCounts.items===S.cap.items&&S.cap.studioTokenCounts.rev===rev?
     S.cap.studioTokenCounts.counts:new Map();
   const tokenNumber=tag=>tokenMap.get(tag.toLowerCase())??Number.POSITIVE_INFINITY;
-  const sorted=[...studioAllTagsForImages(items,tagIndex.sorted)].sort((a,b)=>sorting==="alpha"?a[0].localeCompare(b[0]):
+  const sorted=[...tagIndex.sorted].sort((a,b)=>sorting==="alpha"?a[0].localeCompare(b[0]):
     sorting==="alpha-desc"?b[0].localeCompare(a[0]):
     sorting==="frequency-asc"?a[1]-b[1]||a[0].localeCompare(b[0]):
     sorting==="token-asc"?tokenNumber(a[0])-tokenNumber(b[0])||a[0].localeCompare(b[0]):

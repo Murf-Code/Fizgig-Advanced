@@ -147,28 +147,38 @@ indexed.add([["First sentence. Second sentence.","auto"],["ignored; tags","prose
 assert.deepEqual(indexed.finish(),{sorted:[["lion",2],["blue",2],["fox",1],["watercolor",1]],vocabulary:["lion","blue","fox","watercolor"]});
 console.log("Background dataset index uses exact existing tag parsing and per-image deduplication");
 
-// All Tags uses exactly the same filtered population as the image rail.
-// Keep dataset-wide counts intact for suggestions and caption ordering.
+// All Tags must retain dataset-wide frequencies while the image rail is
+// filtered or reordered. Exercise the actual renderer's sort expression.
 {
   const source=require("node:fs").readFileSync("src/fizgig/web/static/app.js","utf8");
   const start=source.indexOf("function studioTokens("),end=source.indexOf("function studioLiveSummary(",start);
-  assert(start>=0&&end>start);
+  const sortStart=source.indexOf("  const sorted=[...",source.indexOf("const tokenNumber=tag=>"));
+  const sortEnd=source.indexOf("  const searchableSorted=",sortStart);
+  assert(start>=0&&end>start&&sortStart>=0&&sortEnd>sortStart);
   const S={cap:{items:Array.from({length:285},(_,i)=>({path:`${i}.jpg`,
     caption:i<22?"subject, Subject, worth checking":"subject, outside filter"}))}};
-  const {studioTagFrequencies,studioAllTagsForImages}=new Function("S","CaptionStudioTags",
-    source.slice(start,end)+"\nreturn {studioTagFrequencies,studioAllTagsForImages};")(S,T);
-  const all=S.cap.items, limited=all.slice(0,22), full=studioTagFrequencies(all);
-  const filtered=studioAllTagsForImages(limited,full);
-  assert.deepEqual(filtered,[["subject",22],["worth checking",22]]);
-  assert.equal(studioAllTagsForImages([...limited].reverse(),full),filtered,"sort reuses the same index");
-  const changed=[...limited.slice(0,21),all[22]];
-  assert.deepEqual(studioAllTagsForImages(changed,full),
-    [["subject",22],["worth checking",21],["outside filter",1]],"same count can be a different set");
+  const {studioTagFrequencies,allTags}=new Function("S","CaptionStudioTags",
+    source.slice(start,end)+"\nreturn {studioTagFrequencies,allTags:(items,tagIndex,sorting,tokenNumber)=>{"+
+    source.slice(sortStart,sortEnd)+"\nreturn sorted;}};")(S,T);
+  const all=S.cap.items, full=studioTagFrequencies(all), tagIndex={sorted:full};
+  const expected=[["subject",285],["outside filter",263],["worth checking",22]];
+  const limited=all.filter(it=>T.compileSearch('"worth checking"')(T.tags(it.caption)));
+  assert.equal(limited.length,22);
+  const other=all.filter(it=>T.compileSearch('"outside filter"')(T.tags(it.caption)));
+  assert.equal(other.length,263);
+  // A filtered collection remains filtered when returning from either gallery.
+  for(const items of [all,limited,[...limited].reverse(),other,all]){
+    assert.deepEqual(allTags(items,tagIndex,"frequency"),expected);
+    assert.deepEqual(allTags(items,tagIndex,"frequency-asc"),[...expected].reverse());
+    assert.deepEqual(allTags(items,tagIndex,"alpha"),[expected[1],expected[0],expected[2]]);
+  }
+  const rows=allTags(limited,tagIndex,"frequency").map(([tag,count])=>[tag,count,tag.toLocaleLowerCase()]);
+  assert.deepEqual(T.findTagMatches(rows,"outside"),[["outside filter",263,"outside filter"]]);
+  assert.equal(T.findTagMatches(rows,"").length,3);
+  // Actual caption edits still change the dataset index, unlike image filters.
   limited[0].caption="subject, just edited";
   S.cap.studioRevision=1;
-  assert.notEqual(studioAllTagsForImages(changed,full),filtered);
-  assert.deepEqual(studioAllTagsForImages(limited,full),
-    [["subject",22],["worth checking",21],["just edited",1]]);
-  assert.equal(studioAllTagsForImages(all,full),full,"clearing filters restores the full index");
-  assert.deepEqual(full,[["subject",285],["outside filter",263],["worth checking",22]]);
+  assert.deepEqual(allTags(limited,{sorted:studioTagFrequencies(all)},"frequency"),
+    [["subject",285],["outside filter",263],["worth checking",21],["just edited",1]]);
+  assert.deepEqual(full,expected,"sorting must not mutate the cached dataset index");
 }
