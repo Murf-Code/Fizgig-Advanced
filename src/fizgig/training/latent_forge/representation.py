@@ -114,3 +114,48 @@ def sign_permutation_null(pairs, *, draws=256, seed=42):
         signs=2*torch.randint(0,2,(pairs.shape[0],1),generator=g)-1
         exceed+=int(float((pairs*signs).mean(0).norm())>=observed)
     return dict(effect_norm=observed,tail_probability=(exceed+1)/(draws+1),draws=draws)
+
+
+def shortlist_interactions(discovery, development, discovery_ids, development_ids,
+                           write_rms, *, max_sites=2, min_positive_fraction=2/3,
+                           min_normalized_effect=1e-4):
+    """Screen stable source-group contrasts before any causal interventions.
+
+    Inputs are already matched on image/condition/timestep and source-averaged
+    difference-of-differences matrices. Development nominates sites, so is
+    not a final confirmation panel. The ranking is descriptive, not a
+    multiplicity-corrected hypothesis test or proof of editability.
+    """
+    import math
+    d_ids,v_ids=tuple(discovery_ids),tuple(development_ids)
+    if (not d_ids or not v_ids or len(set(d_ids))!=len(d_ids)
+            or len(set(v_ids))!=len(v_ids) or set(d_ids)&set(v_ids)):
+        raise ValueError("distinct source groups across screening folds required")
+    if not discovery or set(discovery)!=set(development) or set(discovery)!=set(write_rms):
+        raise ValueError("aligned site inventories required")
+    if (type(max_sites) is not int or not 1<=max_sites<=2
+            or not math.isfinite(min_positive_fraction) or not 0<min_positive_fraction<=1
+            or not math.isfinite(min_normalized_effect) or min_normalized_effect<=0):
+        raise ValueError("invalid screening policy")
+    rows=[]
+    for name in sorted(discovery):
+        d,v=_cpu64(discovery[name]),_cpu64(development[name])
+        scale=float(write_rms[name])
+        if (d.ndim!=2 or v.ndim!=2 or not d.shape[1]
+                or d.shape!=(len(d_ids),v.shape[1]) or v.shape[0]!=len(v_ids)
+                or not math.isfinite(scale) or scale<=0):
+            raise ValueError("invalid matched site summaries")
+        mean=d.mean(0)
+        norm=float(mean.norm())
+        direction=mean/norm if norm>0 else torch.zeros_like(mean)
+        scores=v@direction
+        held=float(scores.mean())/(scale*math.sqrt(d.shape[1]))
+        positive=float((scores>0).double().mean())
+        other=v.mean(0)
+        angle=float(direction@other)/max(float(other.norm()),1e-30)
+        rows.append(dict(site=name,direction=direction,development_score=held,
+                         discovery_effect=norm/(scale*math.sqrt(d.shape[1])),
+                         positive_fraction=positive,cosine=angle,
+                         passed=held>=min_normalized_effect and positive>=min_positive_fraction))
+    rows.sort(key=lambda r:(-r["development_score"],r["site"]))
+    return [r for r in rows if r["passed"]][:max_sites],rows
