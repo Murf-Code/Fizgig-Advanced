@@ -1518,8 +1518,9 @@ def latent_forge_state(desc, values, **context):
     hidden.difference_update(method_keys)
     gradient_only = {"OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE",
                      "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX",
-                     "POLORA_MAGNITUDE", "PURESOAP_BOUND", "FAMILY_EMA",
-                     "GRADIENT_ACCUMULATION", "MAX_GRAD_NORM",
+                     "POLORA_MAGNITUDE", "POLORA_CURVATURE", "POLORA_COMPILE",
+                     "PURESOAP_BOUND", "FAMILY_EMA", "LR_SCHEDULER", "LR_WARMUP_STEPS",
+                     "ADAPTIVE_LR_ON_VAL", "GRADIENT_ACCUMULATION", "MAX_GRAD_NORM",
                      "INT8_ROTATED_BACKWARD", "KREA2_PER_IMAGE_LR",
                      "KREA2_SELECTIVE_BLOCK_CHECK", "KREA2_SELECTIVE_COMPENSATION"}
     hidden.update(gradient_only)
@@ -1529,6 +1530,7 @@ def latent_forge_state(desc, values, **context):
     hidden.difference_update(shared)
     disabled = set(ordinary["disabled"]) - shared - method_keys
     notes = {k: v for k, v in ordinary["notes"].items() if k not in gradient_only and k not in shared}
+    notes["KREA2_TRAINING_METHOD"] = "Experimental: GPU qualification only. Dataset training, previews and queue execution are not connected yet."
     notes["FAMILY_PRECISION"] = "GPU qualification supports explicit INT8 or Refined INT4; Auto is not qualified yet."
     notes["BLOCKS_SWAP"] = "GPU qualification supports explicit H2D swap counts 1–26; Auto is not qualified yet."
     notes["DATASET_MEGAPIXELS"] = "Qualification uses a synthetic square at this target area. Dataset training is not connected yet."
