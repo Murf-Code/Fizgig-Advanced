@@ -5326,8 +5326,6 @@ class Handler(BaseHTTPRequestHandler):
                 desc = get_family(b.get("family", ""))
                 if desc is None:
                     return self.json({"error": "unknown family"}, 400)
-                if form.latent_forge_selected(desc, b.get("values") or {}):
-                    return self.json(form.latent_forge_state(desc, b.get("values") or {}))
                 prefs = load_prefs()
                 cap = captioner_for(prefs)
                 sp = desc.preview_speed()
@@ -5356,6 +5354,9 @@ class Handler(BaseHTTPRequestHandler):
                                 base_file=model_inputs.get(dit, "") if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
                                 look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                if st.get("latent_forge"):
+                    # Never run the conventional optimizer planner for this method.
+                    return self.json(st)
                 if migrated_precision:
                     st["force"]["FAMILY_PRECISION"] = vals["FAMILY_PRECISION"]
                     st["force"]["__legacy_nf4_migrated"] = True
