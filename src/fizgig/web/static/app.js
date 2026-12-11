@@ -1641,7 +1641,7 @@ function buildTrainingBento(host,strip,links) {
       if(S.family==="krea2"){
         body.append(el("div",{id:"latentForgeMethodActions",hidden:true},
           el("button",{type:"button",class:"btn btn-primary",text:"Add research test queue",onclick:queueLatentForgeResearch}),
-          el("div",{class:"muted",text:"Current test: native directional edit and all-block profiling (8 cases; no previews)."})));
+          el("div",{class:"muted",text:"Current test: final blind identity comparison (120 images; no training)."})));
       }
       body.prepend(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn training-model-open",hidden:true,
@@ -4262,9 +4262,9 @@ function latentForgeMethodSelected() {
 async function queueLatentForgeResearch(){
   if(!latentForgeMethodSelected())return;
   try {
-    const r=await api("/api/latent_forge/real_queue",{...runBody(),directional:true});
+    const r=await api("/api/latent_forge/real_queue",{...runBody(),identity:true});
     if(!r.ok){showProblems(r.problems || [r.error || "Could not add research test queue."]);return;}
-    showProblems([], "Added native directional qualification. Press Start queue.");
+    showProblems([], "Added final identity comparison. Press Start queue. Open blind/index.html in the result folder when complete.");
     await pollRun();
   }catch(e){showProblems([e.message]);}
 }
