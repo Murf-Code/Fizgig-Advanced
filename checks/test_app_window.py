@@ -139,6 +139,12 @@ def test_native_launch_modes_never_create_external_splash(tmp_path, monkeypatch)
     from pathlib import Path
     from types import SimpleNamespace
     import sys
+
+    import pytest
+
+    class ProcessReplaced(Exception):
+        """A successful POSIX exec replaces the launcher and never returns."""
+
     spec = importlib.util.spec_from_file_location(
         "launch_native_test", Path(__file__).resolve().parents[1] / "launch_native.py")
     launcher = importlib.util.module_from_spec(spec)
@@ -155,13 +161,21 @@ def test_native_launch_modes_never_create_external_splash(tmp_path, monkeypatch)
         assert "FIZGIG_PARALLEL_WEBVIEW" not in kwargs["env"]
         launched.append(cmd)
         return SimpleNamespace(poll=lambda: None)
+
+    def execvpe(exe, cmd, env):
+        spawn(cmd, env=env)
+        raise ProcessReplaced
+
     monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
     monkeypatch.setattr(launcher.subprocess, "call", lambda cmd, **kw: spawn(cmd, **kw).poll() or 0)
-    monkeypatch.setattr(launcher.os, "execvpe", lambda exe, cmd, env: spawn(cmd, env=env).poll() or 0)
-    monkeypatch.setattr(launcher.subprocess, "CREATE_NEW_CONSOLE", 16, raising=False)
+    monkeypatch.setattr(launcher.os, "execvpe", execvpe, raising=False)
     for flags in ([], ["--desktop"], ["--browser"], ["--browser", "--no-splash"], ["--headless"]):
         monkeypatch.setattr(sys, "argv", ["launch_native.py", *flags])
-        assert launcher.main() == 0
+        if flags == ["--headless"] and launcher.os.name != "nt":
+            with pytest.raises(ProcessReplaced):
+                launcher.main()
+        else:
+            assert launcher.main() == 0
     assert len(launched) == 5
     assert "--open" not in launched[0]
     assert "--open" in launched[2] and "--open" in launched[3]
