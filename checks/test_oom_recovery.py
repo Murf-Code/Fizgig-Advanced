@@ -99,3 +99,59 @@ def test_a_failed_run_moves_the_queue_on(monkeypatch):
     webqueue.on_run_ended("failed", "pixie_a", lambda item: (True, ""))
     assert calls == [10] and "pixie_a failed" in webqueue.status()["failed"]
     assert not webqueue.status()["held"]
+
+
+
+def test_policy_and_unknown_memory_errors_are_not_hardware_oom():
+    for line in (
+        "MemoryError: factor group exceeds configured element budget",
+        "MemoryError: adaptive basis exceeds element budget",
+        "fizgig.training.memory_budget.ScratchBudgetError: memory preflight: a single matrix/pair exceeds the safe estimated scratch allowance; no update started",
+        "RuntimeError: Memory preflight: estimated 12.35 GiB VRAM including margin",
+        "MemoryError: an application-specific limit",
+        "RuntimeError: CUDA error: out of memory in cudaHostAlloc",
+        "WARNING: training may run out of memory",
+    ):
+        assert oom.classify(1, _watch(line)) is None, line
+        assert oom.decide(oom.classify(1, _watch(line)), [], False, 0, 1, False,
+                          lambda: (_ for _ in ()).throw(AssertionError("must not retry")))["do"] == "stop"
+
+
+def test_actual_allocation_signatures_remain_supported():
+    for line in (
+        "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2 GiB",
+        "RuntimeError: CUDA error: out of memory",
+        "RuntimeError: HIP error: out of memory",
+        "RuntimeError: CUBLAS_STATUS_ALLOC_FAILED",
+        "RuntimeError: CUDNN_STATUS_ALLOC_FAILED",
+    ):
+        assert oom.classify(1, _watch(line)) == "gpu", line
+    for line in (
+        "MemoryError",
+        "MemoryError: Unable to allocate 4 GiB",
+        "numpy.core._exceptions._ArrayMemoryError: Unable to allocate 4 GiB",
+        "RuntimeError: DefaultCPUAllocator: not enough memory: you tried to allocate",
+        "OSError: [WinError 1455] The paging file is too small",
+        "OSError: [Errno 12] Cannot allocate memory",
+    ):
+        assert oom.classify(1, _watch(line)) == "ram", line
+
+
+def test_recoverable_preview_and_later_fatal_errors():
+    preview = (
+        "WARNING:fizgig.families.train:[previews] the epoch 1 preview failed (OutOfMemoryError: CUDA out of memory) - previews are off for the rest of this run; training continues",
+        "Traceback (most recent call last):",
+        '  File "train.py", line 1, in previews',
+        "    raise torch.OutOfMemoryError('CUDA out of memory')",
+        "torch.OutOfMemoryError: CUDA out of memory",
+    )
+    assert oom.classify(1, _watch(*preview)) is None
+    assert oom.classify(1, _watch(*preview, "Traceback (most recent call last):",
+                                  "ValueError: unrelated failure")) is None
+    assert oom.classify(1, _watch(*preview, "Traceback (most recent call last):",
+                                  "torch.OutOfMemoryError: CUDA out of memory")) == "gpu"
+    assert oom.classify(1, _watch(*preview, "Traceback (most recent call last):",
+                                  "MemoryError")) == "ram"
+    assert oom.classify(1, _watch("CUDA out of memory", "KeyError: 'x'")) is None
+    assert oom.classify(1, _watch("Traceback (most recent call last):",
+                                  '    raise MemoryError("x")', "ValueError: unrelated")) is None

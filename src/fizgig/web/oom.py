@@ -17,37 +17,98 @@ import sys
 
 MAX_TRIES = 3
 
-GPU_MARKS = ("cuda out of memory", "torch.outofmemoryerror", "outofmemoryerror", "hip out of memory",
-             "cublas_status_alloc_failed", "cudnn_status_alloc_failed")
-RAM_MARKS = ("defaultcpuallocator: can't allocate memory", "defaultcpuallocator: not enough memory", "memoryerror",
-             "paging file is too small", "os error 1455", "cannot allocate memory", "std::bad_alloc")
+GPU_MARKS = ("cuda out of memory", "cuda error: out of memory", "torch.outofmemoryerror",
+             "hip out of memory", "hip error: out of memory", "cublas_status_alloc_failed",
+             "cudnn_status_alloc_failed")
+RAM_MARKS = ("defaultcpuallocator: can't allocate memory", "defaultcpuallocator: not enough memory",
+             "paging file is too small", "winerror 1455", "os error 1455", "cannot allocate memory",
+             "std::bad_alloc", "[errno 12]")
 PLAN_LINE = re.compile(r"\[precision\] Auto plan: (\w+), block swap (-?\d+)")
-KILLED = (-9, 137)                       # SIGKILL as Popen reports it, and as a shell (or a container) reports it
+KILLED = (-9, 137)                       # SIGKILL is a possible OOM, not proof
+EXCEPTION_LINE = re.compile(r"^(?:[\w]+\.)*(?P<type>[\w]*(?:Error|Exception)|MemoryError)(?::\s*(?P<message>.*))?$")
+POLICY_MARKS = ("memory preflight:", "exceeds configured element budget", "exceeds element budget",
+                "exceeds the configured solver element budget", "exceeds the safe estimated scratch allowance")
+TRACEBACK = "Traceback (most recent call last):"
+
+
+def _memory_kind(low, exc):
+    """Conservative classification of evidence, not a measurement of free memory."""
+    name = exc.group("type").lower() if exc else ""
+    message = (exc.group("message") or "").strip().lower() if exc else low
+    if name == "scratchbudgeterror" or any(m in low for m in POLICY_MARKS):
+        return None
+    # cudaHostAlloc can fail due to page-lock restrictions, not device VRAM.
+    if "cudahostalloc" in low or "cudamallochost" in low:
+        return None
+    if name == "_arraymemoryerror" or ("defaultcpuallocator" in low and "allocate" in low):
+        return "ram"
+    if any(m in low for m in GPU_MARKS) or name == "outofmemoryerror":
+        return "gpu"
+    if any(m in low for m in RAM_MARKS):
+        return "ram"
+    # Bare Python MemoryError is normal for a failed allocation. A custom
+    # message alone is not sufficient evidence of a physical RAM failure.
+    if name == "memoryerror" and (not message or "unable to allocate" in message):
+        return "ram"
+    if exc and "out of memory" in message and "cpu" in message:
+        return "ram"
+    return None
 
 
 class Watch:
-    """The lines of a stage as they stream: which kind of memory message it printed (GPU or system RAM)."""
+    """Track current failure evidence, not every historical memory warning."""
 
     def __init__(self):
         self.gpu = self.ram = False
-        self.plan = None                 # (precision, block swap) the trainer's Auto plan chose, when it said
+        self.plan = None
+        self._preview_pending = self._preview_trace = False
 
     def feed(self, line):
-        m = PLAN_LINE.search(str(line))
+        raw = str(line).rstrip()
+        s = raw.strip()
+        m = PLAN_LINE.search(s)
         if m:
             self.plan = (m.group(1), int(m.group(2)))
-        low = str(line).lower()
-        # the GPU's first: torch.OutOfMemoryError ends in "memoryerror" too
-        if any(m in low for m in GPU_MARKS) or ("out of memory" in low and "cpu" not in low):
-            self.gpu = True
-        elif any(m in low for m in RAM_MARKS):
-            self.ram = True
+        low = s.lower()
+        if "[previews]" in low and "training continues" in low:
+            # Shared trainer emits this nonfatal warning with exc_info=True.
+            self.gpu = self.ram = False
+            self._preview_pending = True
+            self._preview_trace = False
+            return
+        if not s:
+            return
+        if s == TRACEBACK:
+            self.gpu = self.ram = False
+            self._preview_trace = self._preview_pending
+            self._preview_pending = False
+            return
+        self._preview_pending = False
+        exc = EXCEPTION_LINE.fullmatch(s) if raw == s else None
+        if self._preview_trace:
+            if exc:
+                self._preview_trace = False
+            return
+        # Indented source-code lines inside tracebacks are not evidence.
+        if raw != s:
+            return
+        if exc:
+            kind = _memory_kind(low, exc)
+            self.gpu, self.ram = kind == "gpu", kind == "ram"
+            return
+        # Informational prose can mention an OOM hypothetically.
+        if re.search(r"(^|\b)(warning|info|debug)(:|\s+-\s+)", low):
+            return
+        if any(m in low for m in POLICY_MARKS):
+            self.gpu = self.ram = False
+            return
+        kind = _memory_kind(low, None)
+        if kind:
+            self.gpu, self.ram = kind == "gpu", kind == "ram"
 
 
 def classify(ret, watch, stopped=False, platform=None):
-    """"gpu", "ram" or None for a stage that ended with exit code `ret` (its Watch fed every line). A run you
-    stopped is never a memory failure. The last word wins: a RAM message beats an earlier GPU one (a preview's OOM,
-    which the trainer survives, is printed long before the run dies of something else)."""
+    """Return GPU/RAM for recognized evidence (or legacy POSIX kill heuristic)."""
     if stopped or ret == 0:
         return None
     if watch.ram:
@@ -55,7 +116,7 @@ def classify(ret, watch, stopped=False, platform=None):
     if watch.gpu:
         return "gpu"
     if (platform or sys.platform) != "win32" and ret in KILLED:
-        return "ram"                     # Linux's OOM killer: no message, just SIGKILL
+        return "ram"                     # possible Linux OOM killer; not definitive
     return None
 
 
