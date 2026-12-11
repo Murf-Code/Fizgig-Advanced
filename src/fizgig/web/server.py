@@ -5558,11 +5558,12 @@ class Handler(BaseHTTPRequestHandler):
                 smoke=b.get("smoke") is True
                 capacity=b.get("capacity") is True
                 accumulation=b.get("accumulation") is True
-                prefix=("ferwildir-accumulation-" if accumulation else "ferwildir-capacity-" if capacity else "ferwildir-sampling-" if smoke else "ferwildir-compare-")+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
+                directional=b.get("directional") is True
+                prefix=("ferwildir-directional-" if directional else "ferwildir-accumulation-" if accumulation else "ferwildir-capacity-" if capacity else "ferwildir-sampling-" if smoke else "ferwildir-compare-")+datetime.datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+secrets.token_hex(3)
                 entries=[]
                 held=None
                 try:
-                    for v in probe_values(vals,output,prefix,smoke=smoke,capacity=capacity,accumulation=accumulation):
+                    for v in probe_values(vals,output,prefix,smoke=smoke,capacity=capacity,accumulation=accumulation,directional=directional):
                         if held is not None:
                             v["VALIDATION_PICKED"]=held["names"]
                             v[HOLDOUT]=held["paths"]
