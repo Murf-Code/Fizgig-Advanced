@@ -66,6 +66,22 @@ def add(family, values, image_folder, lora, output_dir):
     return item
 
 
+def add_qualification_batch(entries):
+    """Atomically append a prevalidated suite; require an empty queue and explicit Start."""
+    with _lock:
+        if _q["items"]:
+            raise ValueError("Finish or remove the existing queue before adding a qualification suite.")
+        now = time.strftime("%Y-%m-%d %H:%M")
+        items = [{"id": uuid.uuid4().hex[:10], "family": family, "values": dict(values),
+                  "image_folder": "", "lora": lora, "output_dir": output_dir, "queued_at": now}
+                 for family, values, lora, output_dir in entries]
+        _cancel_timer()
+        _q.update(items=items, held=True, reason="Latent Forge qualification suite ready. Press Start queue.",
+                  waiting="", for_pause=False, batch=True, failed=[])
+        _save()
+        return items
+
+
 def clashes(output_dir, lora, skip=""):
     """A queued run that would save into the same files (same output folder and LoRA name), or None. skip: the item
     being edited, which may of course keep its own name."""
@@ -194,7 +210,8 @@ def start_next(starter):
             _q["waiting"] = ""
             return
         item = _q["items"][0]
-    if not os.path.isdir(item.get("image_folder") or ""):
+    from fizgig.training.latent_forge.qualification_config import is_qualification
+    if not is_qualification(item.get("family"), item.get("values") or {}) and not os.path.isdir(item.get("image_folder") or ""):
         hold(f"The next run's training folder isn't there any more: {item.get('image_folder')}. Restore it or "
              "remove the run, then press Start queue.")
         return
