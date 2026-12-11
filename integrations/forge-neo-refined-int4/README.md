@@ -36,11 +36,35 @@ Start Forge Neo normally. Look for the console message:
 ```
 Select the new standalone checkpoint and your usual Krea 2 VAE/text encoder. Use automatic/default model dtype, disable model compilation and all LoRAs, and begin with a small image. Do not select the original projection-only archive as a checkpoint. If the loader fails, disable/remove the extension and restart Forge; the original source files are unchanged.
 
+## Convert another Krea 2 fine-tune (experimental)
+
+The extension now also accepts independently converted native Krea 2 DiT-only checkpoints. The original locked RAW exporter is unchanged. No RAW or existing INT4 archive is needed for a fine-tune conversion.
+
+Update the extension script using the download command above. From Forge's root, first inspect your actual model:
+
+```powershell
+.\venv\Scripts\python.exe "$ext\scripts\fizgig_refined_int4.py" --inspect ".\models\Stable-diffusion\my-finetune.safetensors"
+```
+
+The inspector reports the number of compatible blocks and projections and an estimated standalone size. File size alone does not establish dtype: a 12 GB model might be a smaller FP16/BF16 model or a full-size FP8/mixed-quantized model. This version accepts only native FP16/BF16 projection tensors (remaining tensors may also be FP32). GGUF, FP8 and mixed-quantized input are not supported. Native bare or fully model.diffusion_model.-prefixed DiT-only safetensors are supported; bundled VAE/encoder files and Diffusers layouts are rejected.
+
+If the inventory check passes:
+
+```powershell
+.\venv\Scripts\python.exe "$ext\scripts\fizgig_refined_int4.py" --convert ".\models\Stable-diffusion\my-finetune.safetensors" --output ".\models\Stable-diffusion\my-finetune-h64-int4.safetensors" --device cuda --rows 128
+```
+
+Use --device cpu if CUDA conversion is unavailable. The conversion processes projection rows in chunks on the compute device, but retains the packed output in system RAM and serialization can require additional RAM. The source remains untouched. Select the resulting model in Forge with the original compatible VAE/encoder and no LoRA. Strict loading verifies the entire native architecture, so passing inspection alone does not guarantee Forge can load a particular smaller variant.
+
+The conversion uses H64 rotation, group-64 nibble packing, and a deterministic local BF16 reconstruction-MSE scale search. It is codec-compatible with the locked Refined INT4 archive, but is **not** a port of the activation-calibrated refinement used for that archive. Its distinct format metadata records the source SHA-256 and conversion method; it cannot masquerade as the original locked model. Quality and end-to-end GPU inference remain unqualified. CPU checks on a mirrored copy of the new quantizer passed for FP16/BF16, chunk-size invariance and zeros (roughly 9.4% relative L2 reconstruction error on one synthetic random matrix, not a real-model quality result). Run the committed script's --self-test locally as well.
+
 ## Qualification checklist
 
 - [x] Implement codec, exporter, checkpoint detection and transformer integration hooks.
 - [x] CPU synthetic mirrored-code check: nibble endpoints, BF16 scale, H64 orthogonality, projection output, meta assignment, malformed payload and patch rejection.
+- [x] Add separate fine-tune conversion format, source inspection, chunked conversion and variable block inventory.
 - [ ] Run the committed script's self-test in the actual Forge environment.
+- [ ] Qualify a real 12 GB fine-tune input; verify architecture, dtype, output size and image quality.
 - [ ] Export actual pinned 6.46 GB archive and verify all output payload bytes, remaining tensors, size and RAM peak.
 - [ ] Load full DiT in Forge Neo and generate first image with no LoRA.
 - [ ] Compare layer outputs and denoiser predictions against Fizgig, controlling remaining RAW/INT8 weights and runtime dtypes.
