@@ -122,7 +122,7 @@ def measure(fn, warmup, repeats):
     cold = time.perf_counter()
     y = fn()
     torch.cuda.synchronize()
-    cold_ms = (time.perf_counter() - cold)*1000
+    first_timed_ms = (time.perf_counter() - cold)*1000
     del y
     for _ in range(warmup):
         y = fn()
@@ -140,7 +140,7 @@ def measure(fn, warmup, repeats):
     torch.cuda.synchronize()
     wall_ms = (time.perf_counter()-start_wall)*1000/repeats
     ms = [a.elapsed_time(b) for a, b in pairs]
-    return {"cold_wall_ms": cold_ms, "median_ms": statistics.median(ms),
+    return {"first_timed_wall_ms": first_timed_ms, "median_ms": statistics.median(ms),
             "p95_ms": sorted(ms)[math.ceil(.95*len(ms))-1], "wall_mean_ms": wall_ms,
             "peak_extra_allocated_mib": max(0,torch.cuda.max_memory_allocated()-before)/2**20,
             "peak_reserved_mib": torch.cuda.max_memory_reserved()/2**20,
@@ -263,8 +263,11 @@ def run(args, ext):
                         row = {"route":label}
                         case["routes"][name] = row
                         try:
+                            torch.cuda.synchronize()
+                            first = time.perf_counter()
                             out = fn(xr)
                             torch.cuda.synchronize()
+                            row["first_route_call_wall_ms"] = (time.perf_counter()-first)*1000
                             row["parity"] = errors(out,ref)
                             del out
                             row["gemm_with_decode"] = measure(lambda:fn(xr),args.warmup,args.repeats)
