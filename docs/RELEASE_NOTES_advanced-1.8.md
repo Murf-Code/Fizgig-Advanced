@@ -127,7 +127,7 @@ This is the update for anyone who’s watched a training step crawl and wondered
 
 ## Launch, recovery and everyday reliability
 
-![The waiting pigeon and its steaming number-one mug in the Training graph placeholder.](assets/screenshots/more-room-to-train/08-startup.webp)
+![Animated loop of the ASCII pigeon and its steaming #1 mug while the Training graph waits for data.](assets/screenshots/more-room-to-train/08-pigeon-coffee.gif)
 
 *The waiting pigeon and its steaming number-one mug in the Training graph placeholder.*
 
