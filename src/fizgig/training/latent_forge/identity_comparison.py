@@ -62,11 +62,12 @@ def dataset_record(path):
         returned=hold.get("returned") or []
         if len(returned)!=4 or {Path(x).stem for x in returned}!=HOLDOUT_NAMES:
             raise ValueError("Historical returned holdout names differ")
-        folder=Path(ds[0]["image_directory"])
-        paths=[str(one([p for p in folder.iterdir() if p.is_file() and p.stem==Path(name).stem and p.suffix.lower() in (".png",".jpg",".jpeg",".webp",".bmp")],"returned holdout image")) for name in returned]
+        # Returned names document the historical split even if the images
+        # or dataset folder subsequently moved. Resolve references separately.
+        paths=returned
     if len(paths)!=4 or {Path(x).stem for x in paths}!=HOLDOUT_NAMES:
         raise ValueError("Historical holdout split differs from the locked pilot")
-    return Path(ds[0]["image_directory"]).resolve(),{Path(x).resolve() for x in paths}
+    return Path(ds[0]["image_directory"]).resolve(),{Path(x).stem for x in paths}
 
 def provenance(root,dataset_dir,selected_folder):
     root=Path(root); dataset_dir=Path(dataset_dir)
@@ -102,23 +103,46 @@ def provenance(root,dataset_dir,selected_folder):
         if not same(c[key],rc[key]) or not Path(c[key]).is_file():
             raise ValueError(f"Original paired and cumulative {key} differ or are missing")
     df,hf=dataset_record(c["dataset_config"]); dm,hm=dataset_record(mt)
-    if df!=dm or df!=Path(selected_folder).resolve() or hf!=hm or hf!={Path(x).resolve() for x in c["holdout_paths"]}:
-        raise ValueError("Dataset/holdout mismatch; select original Ferwildir folder")
-    if {Path(x).resolve() for x in rc["holdout_paths"]}!=hf:
-        raise ValueError("Original paired holdout differs from cumulative holdout")
+    # Training is finished. Compare recorded source IDs, not live folder
+    # selections or absolute paths (e.g. original vs resized copies).
+    if hf!=hm or hf!={Path(x).stem for x in c["holdout_paths"]}:
+        raise ValueError("Historical Muon-ME and Forge holdout IDs differ")
+    if {Path(x).stem for x in rc["holdout_paths"]}!=hf:
+        raise ValueError("Original paired holdout IDs differ from cumulative holdout")
     fs={x for group in f["splits"].values() for x in group}
     if len(fs)!=28 or fs!=set(r["train_sources"]):
         raise ValueError("Recorded paired/cumulative source inventories differ")
-    current={p.stem for p in df.iterdir() if p.is_file() and p.suffix.lower() in (".png",".jpg",".jpeg",".webp",".bmp")}
-    if current!=fs|HOLDOUT_NAMES:
-        raise ValueError("Current source inventory differs from historical 28+4 split")
+    # Current dataset contents are irrelevant to inference. Prefer original
+    # reference paths; only look for the four known names in recorded folders
+    # and the selected folder if a reference was moved. Do not retrain.
+    warnings=[]
+    if df!=dm:
+        warnings.append("Historical dataset folder paths differ; matched holdout/source IDs, not file bytes.")
+    selected=Path(selected_folder).resolve() if selected_folder else None
+    if selected!=df:
+        warnings.append("Current dataset selection differs from the original; ignored for inference.")
+    refs=[]
+    for original in sorted(c["holdout_paths"]):
+        p=Path(original)
+        if not p.is_file():
+            folders=list(dict.fromkeys(x for x in (df,dm,selected) if x is not None and x.is_dir()))
+            matches=[q for folder in folders for q in folder.iterdir() if q.is_file() and q.stem==p.stem and q.suffix.lower() in (".png",".jpg",".jpeg",".webp",".bmp")]
+            try:
+                p=one(matches,f"reference {p.stem}")
+            except ValueError as exc:
+                warnings.append(str(exc)+"; supply the original reference separately before scoring.")
+                continue
+            warnings.append(f"Reference {p.stem} recovered from a different location; historical bytes unverified.")
+        refs.append(str(p.resolve()))
+    if len(refs)!=4:
+        warnings.append("Reference gallery incomplete; do not score until the original reference images are available.")
     # Historical paired configuration establishes the planned base. It is not
     # a per-checkpoint historical byte hash; retain that limitation explicitly.
     return dict(raw=c["raw"],archive=c["archive"],vae=c["vae"],te=c["te"],
         muon=str(muon),forge=str(forge),muon_metadata=md,forge_metadata=fm,
         records=[str(fr),str(rt),str(mt),c["dataset_config"]],
-        references=sorted(map(str,hf)),train_sources=sorted(fs),
-        provenance_limit="Matched original batch records, checkpoint metadata and current inventory; no historical per-source or Muon base byte hashes. Old holdouts are reference examples, not fresh independent validation.")
+        references=refs,train_sources=sorted(fs),provenance_warnings=warnings,
+        provenance_limit="Matched historical batch records, checkpoint metadata and recorded source IDs; no historical per-source or Muon base byte hashes. Old holdouts are reference examples, not fresh independent validation.")
 
 def panel():
     rows=[]
@@ -151,6 +175,7 @@ def make_plan(values,python,repo_dir,dataset_dir,image_folder):
         plan.files.append((str(cp),json.dumps(cfg,indent=2)))
         plan.stages.append(Stage("Latent Forge locked identity comparison",[python,"-u",str(Path(repo_dir)/"checks"/"run_latent_forge_identity.py"),str(cp)]))
         plan.console.append("Locked existing Muon-ME epoch 4 and Forge final adapter. Historical records agree; historical source bytes cannot be independently recovered.")
+        plan.console.extend("[identity provenance] "+w for w in p["provenance_warnings"])
         plan.console.append("Inference only: 96 target + 24 trigger-off images; three exported arms, matched seeds, no training or cache changes.")
     except (OSError,ValueError,KeyError,TypeError,RuntimeError) as exc:
         plan.problems.append(str(exc))
