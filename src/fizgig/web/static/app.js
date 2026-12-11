@@ -1642,7 +1642,8 @@ function buildTrainingBento(host,strip,links) {
         body.append(el("div",{id:"latentForgeMethodActions",hidden:true},
           el("button",{type:"button",class:"btn btn-primary",text:"Add overnight learning tests",onclick:queueLatentForgeQualification}),
           el("button",{type:"button",class:"btn btn-primary",text:"Test sampling only",onclick:()=>queueLatentForgeReal(true)}),
-          el("button",{type:"button",class:"btn btn-primary",text:"Add Ferwildir dataset comparison",onclick:()=>queueLatentForgeReal(false)})));
+          el("button",{type:"button",class:"btn btn-primary",text:"Add Ferwildir dataset comparison",onclick:()=>queueLatentForgeReal(false)}),
+          el("button",{type:"button",class:"btn btn-primary",text:"Add head capacity diagnostic",onclick:()=>queueLatentForgeReal(false,true)})));
       }
       body.prepend(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn training-model-open",hidden:true,
@@ -4260,12 +4261,12 @@ async function reconcileForm(deferPreview) {
 function latentForgeMethodSelected() {
   return S.family==="krea2" && ["latent forge","latent_forge"].includes(String(S.values?.KREA2_TRAINING_METHOD||"").trim().toLowerCase());
 }
-async function queueLatentForgeReal(smoke=false){
+async function queueLatentForgeReal(smoke=false,capacity=false){
   if(!latentForgeMethodSelected())return;
   try {
-    const r=await api("/api/latent_forge/real_queue",{...runBody(),smoke});
+    const r=await api("/api/latent_forge/real_queue",{...runBody(),smoke,capacity});
     if(!r.ok){showProblems(r.problems || [r.error || "Could not add real-data comparison."]);return;}
-    showProblems([], smoke?"Added 2 matched sampling qualifications. Press Start queue.":"Added 2 Ferwildir comparison runs. Press Start queue when ready.");
+    showProblems([], capacity?"Added head capacity diagnostic (no previews). Press Start queue.":smoke?"Added 2 matched sampling qualifications. Press Start queue.":"Added 2 Ferwildir comparison runs. Press Start queue when ready.");
     await pollRun();
   }catch(e){showProblems([e.message]);}
 }
