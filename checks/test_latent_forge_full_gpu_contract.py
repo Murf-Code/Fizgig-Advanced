@@ -58,3 +58,30 @@ def test_qualification_suite_native_queue_plan(tmp_path):
             assert resume["resume"].endswith("latent-forge-resume.safetensors")
     (tmp_path/vals[0]["LORA_NAME"]).mkdir()
     assert qualification_plan(KREA2,vals[0],files,"python","repo",tmp_path).problems
+
+
+def test_synthetic_suite_uses_native_queue_and_no_dataset(tmp_path, monkeypatch):
+    from fizgig.web import queue
+    from fizgig.training.latent_forge.qualification_config import suite_values
+    monkeypatch.setattr(queue, "_q", {"items": [], "held": False, "reason": "",
+                        "waiting": "", "timer": None, "for_pause": False, "failed": [], "batch": False})
+    monkeypatch.setattr(queue, "_save", lambda: None)
+    vals = suite_values({}, tmp_path, "native")
+    entries = [("krea2", v, v["LORA_NAME"], str(tmp_path/v["LORA_NAME"])) for v in vals]
+    items = queue.add_qualification_batch(entries)
+    assert len(items) == 11 and queue.status()["held"]
+    with pytest.raises(ValueError, match="existing queue"):
+        queue.add_qualification_batch(entries)
+    launched = []
+    starter = lambda item: (launched.append(item) or True, "")
+    queue.start_next(starter)
+    assert not launched
+    queue.release(starter)
+    assert len(launched) == 1 and launched[0]["image_folder"] == ""
+    assert len(queue.status()["items"]) == 10
+    queue.start_next(starter)
+    assert len(launched) == 2 and len(queue.status()["items"]) == 9
+    # Normal jobs still require a real dataset.
+    queue._q["items"] = [{"id": "ordinary", "family": "krea2", "values": {}, "image_folder": ""}]
+    queue.start_next(starter)
+    assert len(launched) == 2 and queue.status()["held"]
