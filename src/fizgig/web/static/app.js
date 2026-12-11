@@ -1639,12 +1639,8 @@ function buildTrainingBento(host,strip,links) {
     }
     if(def.id==="learning"){
       if(S.family==="krea2"){
-        body.append(el("details",{id:"latentForgeMethodActions",hidden:true},
-          el("summary",{text:"Experimental GPU qualification"}),
-          el("button",{type:"button",class:"btn btn-primary",text:"Add automated GPU test queue",onclick:queueLatentForgeQualification}),
-          el("p",{class:"field-hint",text:"Adds 11 synthetic tests to the existing queue. Use Start queue once to run them. Requires INT8 RAW and Refined INT4 files in Preferences."}),
-          el("p",{class:"field-hint",text:"Uses the shared Setup resolution, rank, alpha, precision, seed and block swap. Dataset training, sampling and queue execution are not wired yet. Other settings are retained for the future integration."}),
-          el("p",{class:"field-hint",text:"Results and report paths are recorded in the ordinary run logs. A failed test does not automatically change its configuration."})));
+        body.append(el("div",{id:"latentForgeMethodActions",hidden:true},
+          el("button",{type:"button",class:"btn btn-primary",text:"Add overnight learning tests",onclick:queueLatentForgeQualification})));
       }
       body.prepend(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn training-model-open",hidden:true,
@@ -4267,7 +4263,7 @@ async function queueLatentForgeQualification(){
   try {
     const r=await api("/api/latent_forge/queue",runBody());
     if(!r.ok){showProblems(r.problems || [r.error || "Could not add qualification queue."]);return;}
-    showProblems([], "Added "+r.count+" Latent Forge GPU tests. Press Start queue when ready.");
+    showProblems([], "Added "+r.count+" Latent Forge learning tests. Press Start queue when ready.");
     await pollRun();
   }catch(e){showProblems([e.message]);}
 }

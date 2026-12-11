@@ -93,21 +93,28 @@ class ForgeSession:
             offset+=size
         return mask
 
-    def advance(self,discovery,selection,confirmation):
+    def advance(self,discovery,selection,confirmation,*,solver=None):
         self._check()
         banks=tuple(tuple(x) for x in (discovery,selection,confirmation))
         ids=[c.source_id for bank in banks for c in bank]
         if any(not bank for bank in banks) or len(ids)!=len(set(ids)) or self.used.intersection(ids):
             raise ValueError("fresh disjoint sources required for every session cycle")
         cfg=self.config
-        ds=adaptive_directions(self.factor,self.history,count=cfg.directions,
-             reuse=cfg.reuse,seed=cfg.seed+self.cycle,max_basis_elements=cfg.max_basis_elements,
-             active_mask=self._mask())
-        with self.group.prefix_predictor(self.backend,max_cache_bytes=cfg.max_cache_bytes) as predict:
-            result=solve_cycle(self.factor,ds,*banks,predict,step=cfg.step,damping=cfg.damping,
-                 radius=cfg.radius,gate=LossGate(cfg.min_gain,cfg.max_regression),
-                 max_directions=cfg.directions,max_response_elements=cfg.max_response_elements,
-                 scheme="one_sided")
+        if solver is not None:
+            result=solver(self,*banks)
+            if result.factor.shape!=self.factor.shape or result.factor.dtype!=self.factor.dtype or not torch.isfinite(result.factor).all():
+                raise ValueError("invalid research solver result")
+            if not result.accepted and not torch.equal(result.factor,self.factor):
+                raise ValueError("rejected solver result changed factors")
+        else:
+            ds=adaptive_directions(self.factor,self.history,count=cfg.directions,
+                 reuse=cfg.reuse,seed=cfg.seed+self.cycle,max_basis_elements=cfg.max_basis_elements,
+                 active_mask=self._mask())
+            with self.group.prefix_predictor(self.backend,max_cache_bytes=cfg.max_cache_bytes) as predict:
+                result=solve_cycle(self.factor,ds,*banks,predict,step=cfg.step,damping=cfg.damping,
+                     radius=cfg.radius,gate=LossGate(cfg.min_gain,cfg.max_regression),
+                     max_directions=cfg.directions,max_response_elements=cfg.max_response_elements,
+                     scheme="one_sided")
         if result.accepted:
             delta=result.factor.double()-self.factor.double()
             self.history=([delta]+self.history)[:cfg.history_limit]

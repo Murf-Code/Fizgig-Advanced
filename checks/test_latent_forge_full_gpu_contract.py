@@ -111,3 +111,60 @@ def test_rank64_qualification_group_uses_direction_budget():
     watch = oom.Watch()
     watch.feed("ValueError: " + str(error.value))
     assert oom.classify(1, watch) is None
+
+
+
+def test_overnight_learning_plan_and_target_controls(tmp_path):
+    import json
+    from fizgig.training.latent_forge.qualification_config import learning_suite_values, qualification_plan
+    from fizgig.families.krea2 import KREA2
+    raw=tmp_path/"raw"; raw.touch()
+    packed=tmp_path/"packed"; packed.touch()
+    files={"dit":str(raw),"refined_int4_archive":str(packed)}
+    vals=learning_suite_values({},tmp_path,"night")
+    assert len(vals)==24 and len({v["LORA_NAME"] for v in vals})==24
+    assert vals[0]["NETWORK_DIM"]=="64"
+    configs=[]
+    for v in vals:
+        plan=qualification_plan(KREA2,v,files,"python","repo",tmp_path)
+        assert not plan.problems, plan.problems
+        c=json.loads(plan.files[0][1])
+        configs.append(c)
+        assert c["vram_gib"] is None and c["swap"]==26
+        assert len(plan.stages)==(2 if v["LF_RESUME_TEST"] else 1)
+        if v["LF_RESUME_TEST"]:
+            resumed=json.loads(plan.files[1][1])
+            assert {k:x for k,x in resumed.items() if k!="resume"}=={k:x for k,x in c.items() if k!="resume"}
+    assert sum(c["cycles"] for c in configs)>=150
+    assert {c["experiment"] for c in configs}=={"execution","readout","oracle","random","adaptive","activation"}
+    assert {c["target"] for c in configs}=={"flow","teacher"}
+    with pytest.raises(ValueError,match="target"):
+        validate_config({"raw":"model","output":"results","experiment":"oracle"})
+
+
+def test_teacher_generation_is_independent_and_oracle_is_explicit():
+    import torch
+    from dataclasses import dataclass
+    from fizgig.training.latent_forge.learning_qualification import known_teacher,teacher_cases,loss_mean,probe_signal,learning_solver
+    @dataclass
+    class Case:
+        target: torch.Tensor
+        objective: str="flow"
+        loss_weight: float=1.
+    original=torch.zeros(8)
+    teacher=known_teacher(original,42,4.)
+    assert torch.isclose(teacher.norm(),torch.tensor(4.))
+    assert torch.equal(teacher,known_teacher(original,42,4.))
+    assert not torch.equal(teacher,known_teacher(original,43,4.))
+    cases=[Case(torch.ones(8))]
+    predict=lambda b,c:b.clone()
+    labeled=teacher_cases(predict,cases,teacher)
+    assert torch.equal(cases[0].target,torch.ones(8))
+    assert loss_mean(predict,teacher,labeled)==0
+    assert loss_mean(predict,original,labeled)>0
+    probe=probe_signal(predict,original,teacher.double()/teacher.norm(),labeled[0])
+    assert probe["repeat_rms"]==0 and all(r["rms"]>0 for r in probe["probes"])
+    with pytest.raises(ValueError,match="oracle"):
+        learning_solver({"experiment":"random"},"x",oracle_direction=teacher)
+    with pytest.raises(ValueError,match="oracle"):
+        learning_solver({"experiment":"oracle"},"x")

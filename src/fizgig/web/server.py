@@ -5524,7 +5524,7 @@ class Handler(BaseHTTPRequestHandler):
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
             if path == "/api/latent_forge/queue":
-                from fizgig.training.latent_forge.qualification_config import suite_values
+                from fizgig.training.latent_forge.qualification_config import learning_suite_values
                 from fizgig.krea2.refined_int4_archive import pin_launch
                 if b.get("family") != "krea2" or not form.latent_forge_selected(get_family("krea2"), b.get("values") or {}):
                     return self.json({"problems": ["Select Krea 2 Latent Forge first."]})
@@ -5537,7 +5537,7 @@ class Handler(BaseHTTPRequestHandler):
                 output = str(vals.get("LORA_OUTPUT_DIR") or default_output_dir())
                 prefix = "latent-forge-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
                 entries = []
-                for v in suite_values(vals, output, prefix):
+                for v in learning_suite_values(vals, output, prefix):
                     desc, inputs, plan = _plan("krea2", v, "")
                     if plan.problems:
                         return self.json({"problems": plan.problems})
