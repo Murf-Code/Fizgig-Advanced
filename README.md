@@ -2,15 +2,41 @@
 
 ![Animated ASCII pigeon with a steaming coffee mug](docs/assets/fizgig-advanced-banner.gif)
 
-**Train LoRAs and fine-tune models, refine your captions, and compare or repair your results in one app.**
+**Train LoRAs and fine-tune models.** Watch validation and sample previews during a run, refine your dataset in Caption Workbench, and compare or adjust checkpoints in Studio.
 
-Set up training and follow loss, validation, and previews as the run progresses. Review images and captions in **Caption Workbench**, then compare checkpoints in **LoRA Royale** or adjust and blend LoRAs in **Studio**.
+[![Install Fizgig Advanced](https://img.shields.io/badge/Install%20Fizgig%20Advanced-5340A0?style=flat)](#install)
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-342951?style=flat&logo=buymeacoffee&logoColor=FFDD00)](https://buymeacoffee.com/murf_)
 
-**[Install Fizgig Advanced](#install)** · [Training](#training) · [Caption Workbench](#caption-workbench) · [Studio and tools](#compare-repair-and-export) · [Supported models](#supported-models) · [Release notes](#advanced-release-notes)
+[Supported models](#supported-models) · [Run on a cloud GPU](#rent-a-gpu) · [Video tutorial](#your-first-run) · [Release notes](#advanced-release-notes)
 
-Maintained by [Chris (Murf_) Murphy](https://github.com/Murf-Code). Built on [Fizgig](https://github.com/shootthesound/Fizgig) by [Peter Neill](https://github.com/shootthesound) and contributors.
+**[Train](#training) · [Caption](#caption-workbench) · [Studio](#compare-repair-and-export)**
 
 ## Training
+
+![Advanced 1.8 live Training workspace with progress, validation charts, and the Per-image loss button](docs/assets/screenshots/readme/training.webp)
+
+*The live Training workspace brings loss, validation, and checkpoints into one view.*
+
+Expand the charts to inspect loss and learning rate. The epoch graph marks the retained best checkpoint. **Per-image loss** opens the run in Caption Workbench, where **All Tags** follows the active image filter. Add `--seed 77` to sample prompts to compare them at the same seed.
+
+### Training Setup and live monitoring
+
+In **Setup**, choose the model, training method, optimizer, and precision. Use **Smart Bucketing** to group compatible shapes or **Balance Buckets** to fill partial batches with controlled repeats.
+
+![Full Advanced 1.8 Setup page showing Krea 2 model and preset selection, LoRA parameters, optimizer, timestep distribution, and memory and precision controls](docs/assets/screenshots/readme/training-setup.png)
+
+*Training Setup with custom Krea 2 settings.*
+
+### Memory planning
+
+Check estimated VRAM, optimizer memory, and system RAM as you adjust the recipe. Supported paths include Refined INT4 for Krea 2 RAW and optimizer options such as Muon-ME, Polaris-ME, Vesper-ME, PureSOAP, and CAME.
+
+<img src="docs/assets/screenshots/readme/memory-planner.webp" alt="Training Setup memory planner with Total VRAM, Optimizer, and System RAM views" width="503">
+
+*Example memory breakdown for a separate configuration.*
+
+<details>
+<summary>Training options</summary>
 
 | Workflow | Controls |
 | --- | --- |
@@ -23,25 +49,7 @@ Maintained by [Chris (Murf_) Murphy](https://github.com/Murf-Code). Built on [Fi
 
 Krea 2 supports **Text-fusion calibration**. See the [training guide](docs/TRAINING.md), [Krea 2 guide](docs/KREA2.md), [training maps](docs/TRAINING_MAPS.md) and [LoRA Isolation](docs/LORA_ISOLATION.md).
 
-### Training Setup and live monitoring
-
-Use **Setup** to choose the model, training method, optimizer, and precision. Switch to **Training** to follow the run and inspect its results.
-
-![Full Advanced 1.8 Setup page showing Krea 2 model and preset selection, LoRA parameters, optimizer, timestep distribution, and memory and precision controls](docs/assets/screenshots/readme/training-setup.png)
-
-*Training Setup with custom Krea 2 settings and an example VRAM estimate.*
-
-![Advanced 1.8 live Training workspace with progress, validation charts, and the Per-image loss button](docs/assets/screenshots/readme/training.webp)
-
-- **Training and validation together.** Switch between Setup and the live monitor. Expand charts, inspect loss and learning rate, and see the retained best checkpoint marked on the epoch graph.
-- **From loss to the dataset.** Open the run in Caption Workbench from **Per-image loss**. **All Tags** follows the image filter so you can see which tags are present in the images you’re reviewing.
-- **See where memory goes.** Inspect estimated VRAM, optimizer memory and system RAM as you adjust the training recipe. Supported paths add Refined INT4 for Krea 2 RAW and optimizer choices such as Muon-ME, Polaris-ME, Vesper-ME, PureSOAP and CAME.
-- **Fill batches more deliberately.** Smart Bucketing groups compatible shapes. Balance Buckets uses controlled repeats to fill partial batches.
-- **Repeat sample settings.** Add `--seed 77` to sample prompts to give them the same seed.
-
-<img src="docs/assets/screenshots/readme/memory-planner.webp" alt="Training Setup memory planner with Total VRAM, Optimizer, and System RAM views" width="503">
-
-*Example memory breakdown for a separate configuration.*
+</details>
 
 ### Supported models
 
