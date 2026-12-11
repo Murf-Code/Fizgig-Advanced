@@ -19151,7 +19151,7 @@ function renderCaptionStudio(host,items,ext){
   const createLearningSort=()=>el("button",{type:"button",class:"btn btn-sm studio-learning-sort",
     hidden:!S.cap.studioLearningColors,"aria-label":"Worst first",
     "aria-pressed":String(!!S.cap.studioWorstFirst),
-    text:S.cap.studioWorstFirst?"Sort: Worst first":"Sort: Current order",
+    text:S.cap.studioWorstFirst?"Sort: Worst first":"Sort: Name",
     title:"Toggle between the current image order and the loss watch’s worst verdicts first.",
     onclick:()=>{
       S.cap.studioWorstFirst=!S.cap.studioWorstFirst;
