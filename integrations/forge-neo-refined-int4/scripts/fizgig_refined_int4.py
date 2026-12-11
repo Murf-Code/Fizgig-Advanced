@@ -478,6 +478,35 @@ def load_standalone(path, loader):
     return loader.preprocess_state_dict(sd), metadata, guess
 
 
+def additive_lora_terms(functions, shape):
+    """Return standard unmodified 2D LoRA factors, or None for generic patches."""
+    result = []
+    for fn in functions:
+        patches = getattr(fn, "patch", None)
+        if not isinstance(patches, (list, tuple)) or len(patches) != 1:
+            return None
+        p = patches[0]
+        if len(p) != 5:
+            return None
+        strength, adapter, strength_model, offset, transform = p
+        if (type(adapter).__name__ != "LoRAAdapter" or
+                not type(adapter).__module__.endswith(".weight_adapter.lora") or
+                strength_model != 1.0 or offset is not None or transform is not None):
+            return None
+        weights = getattr(adapter, "weights", ())
+        if len(weights) != 6 or any(v is not None for v in weights[3:]):
+            return None
+        up, down, alpha = weights[:3]
+        if (up.ndim != 2 or down.ndim != 2 or down.shape[0] < 1 or
+                up.shape != (shape[0], down.shape[0]) or down.shape[1] != shape[1]):
+            raise ValueError("Standard LoRA factor shape does not match packed matrix")
+        coefficient = float(strength)*(float(alpha)/down.shape[0] if alpha is not None else 1.)
+        if not __import__("math").isfinite(coefficient):
+            raise ValueError("Non-finite LoRA strength")
+        result.append((up, down, coefficient))
+    return result
+
+
 class PackedLinear(torch.nn.Module):
     parameters_manual_cast = True
 
@@ -503,6 +532,14 @@ class PackedLinear(torch.nn.Module):
             bias = fn(bias.clone())
         if not self.weight_function:
             return packed_linear(x, weight, self.logical_shape, bias)
+        terms = additive_lora_terms(self.weight_function, self.logical_shape)
+        if terms is not None:
+            y = packed_linear(x, weight, self.logical_shape, bias)
+            for up, down, coefficient in terms:
+                if coefficient:
+                    y = y + (F.linear(F.linear(x, down.to(device=x.device, dtype=x.dtype)),
+                                      up.to(device=x.device, dtype=x.dtype))*coefficient)
+            return y
         # Forge's online patch functions operate in original coordinates.
         # Decode only this matrix; never store a merged dense parameter.
         dense = decode_runtime(weight, self.logical_shape)
@@ -562,8 +599,9 @@ def install():
     original_component = loader.load_huggingface_component
     original_add = ModelPatcher.add_patches
     original_patch = ModelPatcher.patch_weight_to_device
+    original_memory = ModelPatcher.memory_required
     # Fail early on unsupported Forge versions, before installing any hook.
-    for fn in (original_load, original_component, original_add, original_patch):
+    for fn in (original_load, original_component, original_add, original_patch, original_memory):
         if not callable(fn):
             raise RuntimeError("Unsupported Forge Neo loader interface")
 
@@ -607,10 +645,25 @@ def install():
             return module.weight
         return original_patch(self, key, device_to, inplace_update, return_weight, force_cast)
 
+    def memory_required(self, input_shape):
+        original = original_memory(self, input_shape)
+        packed = [m for m in self.model.modules()
+                  if hasattr(m, "logical_shape") and getattr(m, "weight", None) is not None
+                  and m.weight.dtype == torch.uint8]
+        if not packed:
+            return original
+        largest = max(m.logical_shape[0]*m.logical_shape[1] for m in packed)
+        generic_online = any(additive_lora_terms(fns, module.logical_shape) is None
+                             for key, fns in self.weight_wrapper_patches.items()
+                             if (module := packed_module(self.model, key)) is not None)
+        factor = 12 if generic_online else 2 if triton is not None else 6
+        return original + largest*factor
+
     loader._load_unet = load
     loader.load_huggingface_component = component
     ModelPatcher.add_patches = add_patches
     ModelPatcher.patch_weight_to_device = patch_weight
+    ModelPatcher.memory_required = memory_required
     loader._fizgig_refined_int4_v1 = True
     print("[Fizgig Refined INT4] Experimental Forge Neo compact loader installed (online patches)")
 
@@ -767,6 +820,18 @@ def self_test():
     module.weight_function = [lambda dense: dense + delta]
     expected_dense = (decode(payload, (2, 64)).float() @ h) + delta
     assert torch.equal(module(x), F.linear(x, expected_dense.bfloat16()))
+    assert torch.equal(module.weight, before)
+    module.weight_function = []
+    assert torch.equal(module(x), out)
+    adapter_class = type("LoRAAdapter", (), {"__module__": "comfy.weight_adapter.lora"})
+    adapter = adapter_class()
+    up = torch.tensor([[.25, .5], [-.5, .125]], dtype=torch.bfloat16)
+    down = torch.arange(128).reshape(2, 64).remainder(5).bfloat16()/8
+    adapter.weights = (up, down, 2., None, None, None)
+    fn = SimpleNamespace(patch=[(.5, adapter, 1., None, None)])
+    module.weight_function = [fn]
+    expected_lora = out + .5*F.linear(F.linear(x, down), up)
+    assert torch.equal(module(x), expected_lora)
     assert torch.equal(module.weight, before)
     module.weight_function = []
     assert torch.equal(module(x), out)
