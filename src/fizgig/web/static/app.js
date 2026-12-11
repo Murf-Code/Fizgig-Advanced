@@ -1640,10 +1640,8 @@ function buildTrainingBento(host,strip,links) {
     if(def.id==="learning"){
       if(S.family==="krea2"){
         body.append(el("div",{id:"latentForgeMethodActions",hidden:true},
-          el("button",{type:"button",class:"btn btn-primary",text:"Add overnight learning tests",onclick:queueLatentForgeQualification}),
-          el("button",{type:"button",class:"btn btn-primary",text:"Test sampling only",onclick:()=>queueLatentForgeReal(true)}),
-          el("button",{type:"button",class:"btn btn-primary",text:"Add Ferwildir dataset comparison",onclick:()=>queueLatentForgeReal(false)}),
-          el("button",{type:"button",class:"btn btn-primary",text:"Add head capacity diagnostic",onclick:()=>queueLatentForgeReal(false,true)})));
+          el("button",{type:"button",class:"btn btn-primary",text:"Add research test queue",onclick:queueLatentForgeResearch}),
+          el("div",{class:"muted",text:"Current test: supervised-A cumulative learning (4 cycles; endpoint previews only)."})));
       }
       body.prepend(el("button",{type:"button",id:"trainingModelOpen",
         class:"btn training-model-open",hidden:true,
@@ -4261,21 +4259,12 @@ async function reconcileForm(deferPreview) {
 function latentForgeMethodSelected() {
   return S.family==="krea2" && ["latent forge","latent_forge"].includes(String(S.values?.KREA2_TRAINING_METHOD||"").trim().toLowerCase());
 }
-async function queueLatentForgeReal(smoke=false,capacity=false){
+async function queueLatentForgeResearch(){
   if(!latentForgeMethodSelected())return;
   try {
-    const r=await api("/api/latent_forge/real_queue",{...runBody(),smoke,capacity});
-    if(!r.ok){showProblems(r.problems || [r.error || "Could not add real-data comparison."]);return;}
-    showProblems([], capacity?"Added head capacity diagnostic (no previews). Press Start queue.":smoke?"Added 2 matched sampling qualifications. Press Start queue.":"Added 2 Ferwildir comparison runs. Press Start queue when ready.");
-    await pollRun();
-  }catch(e){showProblems([e.message]);}
-}
-async function queueLatentForgeQualification(){
-  if(!latentForgeMethodSelected())return;
-  try {
-    const r=await api("/api/latent_forge/queue",runBody());
-    if(!r.ok){showProblems(r.problems || [r.error || "Could not add qualification queue."]);return;}
-    showProblems([], "Added "+r.count+" Latent Forge learning tests. Press Start queue when ready.");
+    const r=await api("/api/latent_forge/real_queue",{...runBody(),accumulation:true});
+    if(!r.ok){showProblems(r.problems || [r.error || "Could not add research test queue."]);return;}
+    showProblems([], "Added cumulative supervised-head test. Press Start queue.");
     await pollRun();
   }catch(e){showProblems([e.message]);}
 }
