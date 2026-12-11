@@ -134,71 +134,43 @@ def test_early_startup_get_post_route_barrier():
     assert files and files[0].endswith("startup-pigeon.js")
 
 
-def test_independent_desktop_splash_is_windows_only_and_optional():
+def test_only_browser_launch_can_show_external_splash():
     import importlib.util
     from pathlib import Path
     spec = importlib.util.spec_from_file_location(
         "launch_native_test", Path(__file__).resolve().parents[1] / "launch_native.py")
     launcher = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    assert launcher.desktop_splash_enabled("desktop", False, "nt")
-    assert not launcher.desktop_splash_enabled("desktop", True, "nt")
-    assert not launcher.desktop_splash_enabled("desktop", False, "posix")
-    assert not launcher.desktop_splash_enabled("browser", False, "nt")
-    assert not launcher.desktop_splash_enabled("headless", False, "nt")
+    for disabled in (False, True):
+        assert not launcher.external_splash_enabled("desktop", disabled)
+        assert not launcher.external_splash_enabled("headless", disabled)
+    assert launcher.external_splash_enabled("browser", False)
+    assert not launcher.external_splash_enabled("browser", True)
 
 
-
-def test_desktop_pigeon_does_not_pin_or_raise_itself(tmp_path, monkeypatch):
-    """A borderless loading screen must not trap other applications beneath it."""
+def test_desktop_launch_never_creates_external_splash(tmp_path, monkeypatch):
     import importlib.util
-    import json
+    from pathlib import Path
+    from types import SimpleNamespace
     import sys
-    from pathlib import Path
-    from types import ModuleType, SimpleNamespace
-    from unittest.mock import MagicMock, call
-
     spec = importlib.util.spec_from_file_location(
         "launch_native_test", Path(__file__).resolve().parents[1] / "launch_native.py")
     launcher = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    monkeypatch.setattr(launcher, "STATIC", tmp_path)
-    monkeypatch.delenv("FIZGIG_PARALLEL_WEBVIEW", raising=False)
-    (tmp_path / "pigeon-frames.json").write_text(json.dumps({
-        "cols": 1, "rows": 1, "duration_ms": 250,
-        "frames": [{"text": ["x"], "colors": [[0]]}], "palette": ["#ffffff"],
-    }), encoding="utf-8")
-    window = MagicMock()
-    window.winfo_screenwidth.return_value = 1920
-    window.winfo_screenheight.return_value = 1080
-    tk = ModuleType("tkinter")
-    tk.Tk = MagicMock(return_value=window)
-    tk.Canvas = MagicMock()
-    tk.font = ModuleType("tkinter.font")
-    tk.font.Font = MagicMock()
-    monkeypatch.setitem(sys.modules, "tkinter", tk)
-    monkeypatch.setitem(sys.modules, "tkinter.font", tk.font)
-    ready = tmp_path / "ready"
-
-    def finish_startup():
-        # The regular animation poll must dismiss the splash as soon as ready.
-        ready.touch()
-        delay, callback = window.after.call_args.args
-        assert delay == 20
-        callback()
-
-    window.mainloop.side_effect = finish_startup
-    launcher.splash(SimpleNamespace(poll=lambda: None), ready, desktop=True, prefs={})
-    window.overrideredirect.assert_called_once_with(True)
-    window.attributes.assert_called_once_with("-topmost", False)
-    assert window.mock_calls.index(call.attributes("-topmost", False)) < window.mock_calls.index(call.deiconify())
-    window.deiconify.assert_called_once()
-    window.mainloop.assert_called_once()
-    window.destroy.assert_called_once()
-    window.lift.assert_not_called()
-    window.focus_force.assert_not_called()
-    window.grab_set.assert_not_called()
-    window.grab_set_global.assert_not_called()
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setattr(launcher, "launcher_prefs", lambda: {"launch_mode": "desktop"})
+    monkeypatch.setattr(launcher, "is_rocm", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["launch_native.py"])
+    monkeypatch.setenv("FIZGIG_SPLASH_READY", "stale-marker")
+    monkeypatch.delenv("FIZGIG_STARTUP_PROFILE", raising=False)
+    def spawn(cmd, **kwargs):
+        assert "FIZGIG_SPLASH_READY" not in kwargs["env"]
+        return SimpleNamespace(poll=lambda: None)
+    def unexpected(*args, **kwargs):
+        raise AssertionError("desktop must not create a second startup window")
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    monkeypatch.setattr(launcher, "splash", unexpected)
+    assert launcher.main() == 0
 
 
 def test_native_splash_ready_is_one_shot(tmp_path, monkeypatch):

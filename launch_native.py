@@ -62,12 +62,12 @@ def prepared():
     return subprocess.call(cmd, cwd=ROOT)
 
 
-def desktop_splash_enabled(mode, no_splash, platform=None):
-    """The Windows EXE experiment is optional; browser/headless behavior stays unchanged."""
-    return (platform or os.name) == 'nt' and mode == 'desktop' and not no_splash
+def external_splash_enabled(mode, no_splash):
+    """Only browser launches use a separate splash; desktop owns its window."""
+    return mode == 'browser' and not no_splash
 
 
-def splash(proc, ready, desktop=False, prefs=None):
+def splash(proc, ready):
     """Best effort. The child keeps running if Tk/display is unavailable or the splash is dismissed."""
     try:
         import tkinter as tk
@@ -80,47 +80,17 @@ def splash(proc, ready, desktop=False, prefs=None):
     try:
         window.withdraw()
         window.title('Starting Fizgig Advanced')
-        bg = '#0d0c10' if desktop else '#0e0d11'
+        bg = '#0e0d11'
         window.configure(bg=bg)
         window.resizable(False, False)
         sw, sh = window.winfo_screenwidth(), window.winfo_screenheight()
-        if desktop:
-            # Match the normal application's footprint rather than opening a second
-            # small window. Keep the real WebView visible underneath for its watchdog.
-            try:
-                geom = (launcher_prefs() if prefs is None else prefs).get('app_window') or {}
-                w = min(sw, max(380, int(geom.get('width') or 1440)))
-                h = min(sh, max(600, int(geom.get('height') or 920)))
-                x, y = geom.get('x'), geom.get('y')
-                x = x if isinstance(x, int) and 0 <= x < sw else max(0, (sw-w)//2)
-                y = y if isinstance(y, int) and 0 <= y < sh else max(0, (sh-h)//2)
-            except (OSError, ValueError, TypeError, AttributeError):
-                w, h = min(sw,1440), min(sh,920)
-                x, y = max(0,(sw-w)//2), max(0,(sh-h)//2)
-            window.overrideredirect(True)
-            # The splash is a normal z-order window: users can switch to
-            # other applications while Fizgig starts. Never pin it above them.
-            window.attributes('-topmost', False)
-            window.bind('<Escape>', lambda _e: window.destroy())
-            window.bind('<Button-1>', lambda _e: window.destroy())
-            window.geometry('%dx%d+%d+%d' % (w,h,x,y))
-            cw = min(309, w*.8, h*.54)/51
-            rh = cw*1.5
-            canvas = tk.Canvas(window, width=w, height=h, bg=bg, highlightthickness=0)
-            canvas.pack(fill='both', expand=True)
-            x0 = (w-cw*data['cols'])/2
-            y0 = (h-rh*data['rows']-90)/2
-            font = tkfont.Font(family='Consolas', size=-max(1,round(rh)))
-            canvas.create_text(w/2, y0+rh*data['rows']+23, text='Starting Fizgig…',
-                               fill='#c7bfcf', font=('TkDefaultFont',11))
-        else:
-            window.geometry('430x475+%d+%d' % (max(0,(sw-430)//2),max(0,(sh-475)//2)))
-            font = tkfont.Font(family='Consolas' if os.name == 'nt' else 'DejaVu Sans Mono', size=-10)
-            canvas = tk.Canvas(window, width=410, height=400, bg=bg, highlightthickness=0)
-            canvas.pack(pady=(15,0))
-            tk.Label(window, text='Starting Fizgig Advanced...', bg=bg, fg='#c7bfcf', font=('TkDefaultFont',11)).pack(pady=8)
-            cw, rh = font.measure('0'), min(font.metrics('linespace'),10)
-            x0, y0 = (410-cw*data['cols'])/2, (400-rh*data['rows'])/2
+        window.geometry('430x475+%d+%d' % (max(0,(sw-430)//2),max(0,(sh-475)//2)))
+        font = tkfont.Font(family='Consolas' if os.name == 'nt' else 'DejaVu Sans Mono', size=-10)
+        canvas = tk.Canvas(window, width=410, height=400, bg=bg, highlightthickness=0)
+        canvas.pack(pady=(15,0))
+        tk.Label(window, text='Starting Fizgig Advanced...', bg=bg, fg='#c7bfcf', font=('TkDefaultFont',11)).pack(pady=8)
+        cw, rh = font.measure('0'), min(font.metrics('linespace'),10)
+        x0, y0 = (410-cw*data['cols'])/2, (400-rh*data['rows'])/2
         frames, palette = data['frames'], data['palette']
         cells = [[canvas.create_text(x0+c*cw, y0+r*rh, anchor='nw', font=font, text='') for c in range(data['cols'])] for r in range(data['rows'])]
         start = time.monotonic()
@@ -137,12 +107,10 @@ def splash(proc, ready, desktop=False, prefs=None):
                             canvas.itemconfigure(cells[r][c], text=ch if ch != ' ' else '', fill=palette[color])
                 previous = i
         def tick():
-            if ready.exists() or proc.poll() is not None or time.monotonic()-start > (60 if desktop else 150):
+            if ready.exists() or proc.poll() is not None or time.monotonic()-start > 150:
                 window.destroy(); return
             draw(int((time.monotonic()-start)*1000/data['duration_ms']) % len(frames))
-            # Poll handoff independently of the animation, so the splash never
-            # holds the real app for another 250 ms frame.
-            window.after(20 if desktop else data['duration_ms'], tick)
+            window.after(data['duration_ms'], tick)
         # Prepare the full-size first frame before mapping the splash window.
         if ready.exists() or proc.poll() is not None:
             window.destroy(); return
@@ -150,14 +118,6 @@ def splash(proc, ready, desktop=False, prefs=None):
         if ready.exists() or proc.poll() is not None:
             window.destroy(); return
         start = time.monotonic()
-        if desktop and os.environ.get("FIZGIG_PARALLEL_WEBVIEW") == "1":
-            def mapped(event):
-                if event.widget is window:
-                    try:
-                        Path(str(ready) + ".mapped").touch()
-                    except OSError:
-                        pass  # desktop falls back to direct navigation
-            window.bind("<Map>", mapped)
         window.deiconify()
         _profile_mark("launcher.splash-mapped")
         tick(); window.mainloop()
@@ -212,8 +172,7 @@ def main():
     log = data_dir / 'native-launch.log'
     with tempfile.TemporaryDirectory(prefix='fizgig-start-') as tmp:
         ready = Path(tmp) / 'ready'
-        desktop_splash = desktop_splash_enabled(mode, args.no_splash)
-        external_splash = desktop_splash or (mode == 'browser' and not args.no_splash)
+        external_splash = external_splash_enabled(mode, args.no_splash)
         if external_splash:
             env['FIZGIG_SPLASH_READY'] = str(ready)
         flags = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
@@ -221,7 +180,7 @@ def main():
             proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=output, stderr=output, **flags)
         _profile_mark("launcher.child-launched")
         if external_splash:
-            splash(proc, ready, desktop=desktop_splash, prefs=prefs)
+            splash(proc, ready)
         if _profile is not None:
             _profile.flush()
         if proc.poll() not in (None, 0):
