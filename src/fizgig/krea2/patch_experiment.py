@@ -92,9 +92,42 @@ def make_sources(root, cfg):
           f"{len(skipped)} skipped. {len(selected)*8} updates per arm.", flush=True)
 
 
+def dataset_prompts(source, cfg, destination, seeds):
+    """Read current sidecars for this pilot's actual selected images, even for trigger-only training."""
+    folder = Path(cfg["folder"])
+    trigger = cfg["trigger"].strip().casefold()
+    candidates = []
+    for row in json.loads(read(source / "sources.json")):
+        name = row["source"]
+        if Path(name).name != name or name not in cfg["images"]:
+            raise ValueError("Unexpected FaPS source filename")
+        sidecar = (folder / name).with_suffix(cfg["ext"])
+        if not sidecar.is_file():
+            continue
+        text = read_caption(str(sidecar)).strip()
+        tags = frozenset(t.strip().casefold() for t in text.split(",")) - {"", trigger}
+        if tags:
+            candidates.append((tags, text, name))
+    if not candidates:
+        raise ValueError(f"No descriptive image tags found in {folder}. Check the selected images' "
+                         f"{cfg['ext']} caption files. Empty and trigger-only captions are skipped.")
+    # Source order is the pilot's seeded shuffle. Prefer a different tag set for the second prompt.
+    first = candidates[0][0]
+    other = min(candidates, key=lambda x: len(first & x[0]) / len(first | x[0]))
+    chosen = [candidates[0]] + ([other] if other[0] != first else [])
+    records = [dict(source=name, caption=text, seed=seed)
+               for (_, text, name), seed in zip(chosen, seeds)]
+    save(destination / "prompt-sources.json", records)
+    for i, record in enumerate(records, 1):
+        print(f"FaPS preview {i} uses tags from {record['source']}", flush=True)
+    return [[r["caption"], r["seed"]] for r in records]
+
+
 def encode_prompts(driver, encoder, cache, prompts):
     for i, caption in enumerate([""] + [p for p, _ in prompts]):
         cond, = driver.encode_text(encoder, [caption])
+        if not torch.isfinite(cond["hidden_states"]).all():
+            raise ValueError("Nonfinite preview caption embedding")
         save_file({k: t.contiguous() for k, t in cond.items()}, str(cache / f"prompt-{i}.safetensors"))
 
 

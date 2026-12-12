@@ -8,7 +8,6 @@ import uuid
 from fizgig.dataset.masks import is_mask_file
 from fizgig.dataset.picture_formats import training_extensions
 from fizgig.families.launch import LaunchPlan, Stage
-from fizgig.families.sample_prompts import prompt_entries
 
 ARMS = {"A": "Full", "B": "Small", "M": "Mixed", "C": "Static", "D": "Dynamic"}
 
@@ -25,11 +24,6 @@ def batch(folder, output, models, values, trigger):
     for key in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder"):
         if not models.get(key) or not Path(models[key]).is_file():
             raise ValueError(f"Set the local {key} file in Preferences first.")
-    prompts = prompt_entries(values.get("SAMPLE_PROMPT"), legacy_flags=True)[:2]
-    if not prompts or prompts == [("A high quality photo", None)]:
-        if not trigger:
-            raise ValueError("Set the character trigger word or enter a character prompt in Samples.")
-        prompts = [(trigger + ", portrait, natural light", None), (trigger + ", full body, walking outside", None)]
     seed = int(values.get("SAMPLE_SEED") or 1234) or 1234
     if not 0 <= seed < 2**63 - 1:
         raise ValueError("Choose a valid sample seed.")
@@ -40,7 +34,7 @@ def batch(folder, output, models, values, trigger):
     root = Path(output).resolve() / tag
     config = dict(folder=str(Path(folder).resolve()), images=images, trigger=trigger, ext=ext,
                   models={k: str(Path(p).resolve()) for k, p in models.items()},
-                  prompts=[[text, fixed if fixed is not None else seed+i] for i, (text, fixed) in enumerate(prompts)],
+                  sample_seed=seed,
                   masked=str(values.get("MASKED_TRAINING", "")).lower() in ("true", "1", "yes"))
     jobs = []
     for arm, label in ARMS.items():
@@ -51,7 +45,7 @@ def batch(folder, output, models, values, trigger):
                         OPTIMIZER_TYPE="muon_me", BATCH_SIZE=1, KREA2_TRAINING_METHOD="Global replay",
                         FAMILY_PRECISION="INT8", MASKED_TRAINING=config["masked"], FAMILY_EMA="Off",
                         SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024, SAMPLE_STEPS=28,
-                        SAMPLE_PROMPT="\n".join(p for p, _ in prompts), SAMPLE_SEED=seed)
+                        SAMPLE_SEED=seed)
         jobs.append(dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=out,
                          image_folder=config["folder"], values=settings, queued_at=time.strftime("%Y-%m-%d %H:%M"),
                          pilot=dict(arm=arm, root=str(root), config=config)))
@@ -68,7 +62,7 @@ def launch_plan(item, repo):
         plan = LaunchPlan(dirs=[str(root)])
         plan.stages.extend([Stage("FaPS matched previews", base + ["review", str(root)]),
                             Stage("FaPS blind report", base + ["review-report", str(root)])])
-        plan.console.append(f"FaPS · {root.parent.name} · three new seeds per prompt · no training · {root}")
+        plan.console.append(f"FaPS · {root.parent.name} · three seeds per dataset caption · no training · {root}")
         return None, item["values"], plan
     if pilot.get("experiment"):
         raise ValueError("This queue entry belongs to another research branch.")
@@ -118,8 +112,7 @@ def comparison(folder, output):
         name = "Review-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         root = source / name
         settings = dict(LORA_NAME=name, LORA_OUTPUT_DIR=str(root), FAMILY_PRECISION="INT8",
-                        SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024, SAMPLE_STEPS=28,
-                        SAMPLE_PROMPT="\n".join(p for p, _ in cfg["prompts"]))
+                        SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024, SAMPLE_STEPS=28)
         return [dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=str(root),
                      image_folder=folder, values=settings, queued_at=time.strftime("%Y-%m-%d %H:%M"),
                      pilot=dict(experiment="patch-review", root=str(root)))]

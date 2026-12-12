@@ -249,9 +249,9 @@ def train(args, driver):
 
 @torch.no_grad()
 def review(root, driver):
-    """Use the original prompt embeddings and final exports. Never open optimizer state."""
+    """Re-encode image tags and reuse final exports. Never open optimizer state."""
     from fizgig.families.quant import load_base
-    from fizgig.krea2.patch_experiment import read, save
+    from fizgig.krea2.patch_experiment import dataset_prompts, encode_prompts, read, save
 
     source = root.parent
     cache = source / "cache"
@@ -264,13 +264,13 @@ def review(root, driver):
     if (reference["plan"] != digest(ready) or reference["base"] != digest(models["krea2_raw_dit"])
             or not Path(models["krea2_vae"]).is_file() or reference["precision"] != "int8"):
         raise ValueError("Original FaPS base, VAE or cache is missing or changed")
-    prompts = plan["prompts"]
-    if not prompts or prompts != cfg["prompts"] or prompts != previous["prompts"]:
+    original = plan["prompts"]
+    if not original or original != previous["prompts"]:
         raise ValueError("FaPS prompts changed since training")
-    for i in range(len(prompts)+1):
-        name = f"prompt-{i}.safetensors"
-        if digest(cache / name) != plan["files"][name]:
-            raise ValueError(f"Changed prompt cache: {name}")
+    seeds = [seed for _, seed in original]
+    if len(seeds) == 1:
+        seeds.append((seeds[0] + 1) % (2**63))
+    prompts = dataset_prompts(source, cfg, root, seeds)
     exports = {}
     updates = len(plan["visits"])
     for arm in "ABCD":
@@ -292,6 +292,14 @@ def review(root, driver):
                                    updates=updates, base=reference["base"], plan=reference["plan"],
                                    exports={a: digest(p) for a, p in exports.items()},
                                    arms={a: previous["arms"][a] for a in exports}))
+    encoder = driver.load_text_encoder(models["krea2_text_encoder"], "cuda")
+    try:
+        encode_prompts(driver, encoder, root, prompts)
+    finally:
+        driver.unload_text_encoder(encoder)
+    del encoder
+    gc.collect()
+    torch.cuda.empty_cache()
     device = torch.device("cuda")
     driver.set_options({"training_method": reference["method"]})
     swap = reference["swap"]
@@ -305,14 +313,14 @@ def review(root, driver):
     model.eval()
     if swap:
         driver.block_swap_mode(model, True)
-    negative = load_file(str(cache / "prompt-0.safetensors"))
+    negative = load_file(str(root / "prompt-0.safetensors"))
     for j, group in enumerate(["base", *exports]):
         if group != "base" and net.load_trainable(str(exports[group])) != len(net.parameters()) // 2:
             raise ValueError(f"Incomplete adapter {group}")
         net.set_trainable_multiplier(0. if group == "base" else 1.)
         for n, (i, _, seed) in enumerate(pairs, 1):
             print(f"FaPS review {j*len(pairs)+n}/{5*len(pairs)} · {group} · seed {seed}", flush=True)
-            cond = load_file(str(cache / f"prompt-{i}.safetensors"))
+            cond = load_file(str(root / f"prompt-{i}.safetensors"))
             z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5, neg_cond=negative)
             if not torch.isfinite(z).all():
                 raise ValueError("Nonfinite review preview")
@@ -361,11 +369,13 @@ def main():
         from fizgig.krea2.patch_experiment import report
         return report(args.root, args.arm, args.name, KREA2.load_driver())
     if args.command == "queue-prepare":
-        from fizgig.krea2.patch_experiment import make_sources
+        from fizgig.krea2.patch_experiment import dataset_prompts, make_sources
         cfg = json.loads((args.root / "experiment.json").read_text(encoding="utf8"))
         make_sources(args.root, cfg)
+        seed = cfg.get("sample_seed", 1234)
+        prompts = dataset_prompts(args.root, cfg, args.root, [seed, seed + 1])
         return prepare(argparse.Namespace(sources=args.root / "sources.json", cache=args.root / "cache",
-                       seed=42, cycles=1, preview=False, prompts=cfg["prompts"],
+                       seed=42, cycles=1, preview=False, prompts=prompts,
                        vae=cfg["models"]["krea2_vae"], encoder=cfg["models"]["krea2_text_encoder"]),
                        KREA2.load_driver())
     if args.command == "prepare":

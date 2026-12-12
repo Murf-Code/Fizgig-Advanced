@@ -133,7 +133,11 @@ def test_all_stages_one_click(setup, monkeypatch):
 
     runner = pilot
     monkeypatch.setattr(server, "_start_one", start)
-    setup["values"]["SAMPLE_PROMPT"] = "portrait --seed 99\nwalking --seed 100"
+    folder = Path(setup["image_folder"])
+    Image.new("RGB", (768, 1366), "red").save(folder / "second.png")
+    (folder / "portrait.txt").write_text("fox, running", encoding="utf8")
+    (folder / "second.txt").write_text("fox, sleeping", encoding="utf8")
+    setup["values"].update(SAMPLE_PROMPT="unrelated --seed 77", SAMPLE_SEED=99)
     response = server._start_patch_queue(setup)
     assert response.get("ok"), response
     for _ in range(4):
@@ -142,16 +146,20 @@ def test_all_stages_one_click(setup, monkeypatch):
     assert seen == list("ABMCD")
     root = Path(response["output"])
     comparison = json.loads((root / "comparison.json").read_text())
-    assert comparison["prompts"] == [["portrait", 99], ["walking", 100]]
-    assert all(r["updates"] == 8 for r in comparison["arms"].values())
-    assert json.loads((root / "sources.json").read_text())[0]["mask"]
+    texts = [p for p, _ in comparison["prompts"]]
+    assert set(texts) == {"fox, running", "fox, sleeping"}
+    assert [seed for _, seed in comparison["prompts"]] == [99, 100]
+    assert all(r["updates"] == 16 for r in comparison["arms"].values())
+    sources = json.loads((root / "sources.json").read_text())
+    assert any(s.get("mask") for s in sources)
+    assert all(s["caption"] == "testfox" for s in sources)
     for arm in seen:
         previews = sorted((root / arm / "sample").glob("*.png"))
         assert len(previews) == 2
         preview = previews[0]
         info = server.sample_info(preview.name)
         assert info["epoch"] == 8 and info["idx"] == 0
-        assert server.epoch_prompts(str(preview.parent), info["run"]) == {"8": ["portrait", "walking"]}
+        assert server.epoch_prompts(str(preview.parent), info["run"]) == {"8": texts}
         assert (root / arm / (info["run"] + ".safetensors")).exists()
     key = json.loads((root / "unblind-key.json").read_text())
     with ZipFile(root / "images.zip") as archive:
@@ -163,9 +171,16 @@ def test_all_stages_one_click(setup, monkeypatch):
     monkeypatch.setattr(driver, "generate", lambda *a, **kw: calls.append(kw["seed"]) or torch.ones(1, 2, 1, 4, 4))
     monkeypatch.setattr(runner, "train", lambda *a: pytest.fail("review retrained"))
     setup["values"]["SAMPLE_PROMPT"] = "changed"
+    (folder / "portrait.txt").write_text("fox, jumping", encoding="utf8")
+    (root / "cache/prompt-1.safetensors").write_bytes(b"stale embedding")
+    encoded = []
+    encode = driver.encode_text
+    monkeypatch.setattr(driver, "encode_text", lambda te, captions: encoded.extend(captions) or encode(te, captions))
     response = server._start_patch_queue({**setup, "review": True})
     assert response.get("ok"), response
     review = Path(response["output"])
+    assert set(encoded) == {"", "fox, jumping", "fox, sleeping"}
+    assert {r["source"] for r in json.loads((review / "prompt-sources.json").read_text())} == {"portrait.png", "second.png"}
     assert review.parent == root and seen == list("ABMCD") + ["review"]
     assert (root / "images.zip").read_bytes() == original
     assert len(set(calls)) == 6 and calls == calls[:6] * 5 and not {99, 100}.intersection(calls)
@@ -173,11 +188,12 @@ def test_all_stages_one_click(setup, monkeypatch):
     with ZipFile(review / "images.zip") as archive:
         assert set(archive.namelist()) == set(key) | {"prompts.json", "scores.csv", "README.txt"}
         assert len(archive.read("scores.csv").splitlines()) == 31
-        for folder, pair in json.loads(archive.read("prompts.json")).items():
-            assert pair["prompt"] in ("portrait", "walking") and pair["seed"] in calls
-            assert {v for k, v in key.items() if k.startswith(folder + "/")} == {"base", *"ABCD"}
-    (root / "cache/prompt-1.safetensors").write_bytes(b"changed")
-    with pytest.raises(ValueError, match="Changed prompt cache"):
+        for pair_folder, pair in json.loads(archive.read("prompts.json")).items():
+            assert pair["prompt"] in ("fox, jumping", "fox, sleeping") and pair["seed"] in calls
+            assert {v for k, v in key.items() if k.startswith(pair_folder + "/")} == {"base", *"ABCD"}
+    (folder / "portrait.txt").unlink()
+    (folder / "second.txt").write_text("testfox,", encoding="utf8")
+    with pytest.raises(ValueError, match="No descriptive image tags"):
         runner.review(root / "new", driver)
 
 
@@ -185,3 +201,17 @@ def test_review_requires_previous_run(setup):
     with pytest.raises(ValueError, match="No completed"):
         server._start_patch_queue({**setup, "review": True})
     assert not queue.status()["items"]
+
+
+def test_caption_selection(tmp_path):
+    from fizgig.krea2.patch_experiment import dataset_prompts
+    texts = ["fox, forest", "Forest, fox", "fox, forest, tree", "fox, ocean"]
+    names = [f"{i}.png" for i in range(len(texts))]
+    cfg = dict(folder=str(tmp_path), ext=".caption", images=names, trigger="fox")
+    (tmp_path / "sources.json").write_text(json.dumps([{"source": n} for n in names]))
+    for i, text in enumerate(texts):
+        (tmp_path / f"{i}.caption").write_text(text, encoding="utf-8-sig")
+    assert dataset_prompts(tmp_path, cfg, tmp_path, [1, 2]) == [[texts[0], 1], [texts[3], 2]]
+    (tmp_path / "2.caption").unlink()
+    (tmp_path / "3.caption").unlink()
+    assert dataset_prompts(tmp_path, cfg, tmp_path, [1, 2]) == [[texts[0], 1]]
