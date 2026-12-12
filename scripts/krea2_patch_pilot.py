@@ -43,7 +43,9 @@ def prepare(args, driver):
     rows = json.loads(args.sources.read_text(encoding="utf-8-sig"))
     root = args.sources.parent
     ids = [r["image"] for r in rows]
-    visits = list(schedule(ids, args.seed, args.cycles))
+    queued = bool(getattr(args, "prompts", None))
+    tokens = {r["image"]: r["size"][0]*r["size"][1]//256 for r in rows} if queued else 4096
+    visits = list(schedule(ids, args.seed, args.cycles, tokens))
     args.cache.mkdir(parents=True, exist_ok=False)
     sources = {}
     seen = set()
@@ -60,11 +62,16 @@ def prepare(args, driver):
         folder.mkdir()
         rng = random.Random(seed_for(args.seed, src, "crop"))
         origin = row.get("origin", [rng.randrange(33) * 16 for _ in range(2)])
-        for view, pixels, _ in pixel_views(image, origin, mask):
+        for view, pixels, _ in pixel_views(image, origin, mask, bucket=queued):
             Image.fromarray(pixels).save(folder / (view + ".png"))
         sources[src] = dict(index=i, origin=origin, pixels=key, caption=row["caption"],
                             mask=digest(root / row["mask"]) if mask else None)
     plan = dict(version=1, seed=args.seed, sources=sources, visits=[asdict(v) for v in visits])
+    if queued:
+        plan.update(prompts=args.prompts, tokens=tokens)
+        for row in rows:
+            w, h = row["size"]
+            sources[row["image"]]["full_hw"] = [h // 8, w // 8]
     write(args.cache / "plan.json", plan)
     if args.preview:
         print(f"Inspect {args.cache} and confirm crops and captions before encoding.")
@@ -85,7 +92,7 @@ def prepare(args, driver):
         mask = picture(root / row["mask"]) if info["mask"] else None
         if mask and digest(root / row["mask"]) != info["mask"]:
             raise ValueError("mask changed during preparation")
-        for view, pixels, weight in pixel_views(picture(folder / "native.png"), info["origin"], mask):
+        for view, pixels, weight in pixel_views(picture(folder / "native.png"), info["origin"], mask, bucket=queued):
             t0 = perf_counter()
             latent, = driver.encode_images(vae, [pixels])
             if not torch.isfinite(latent).all():
@@ -95,7 +102,7 @@ def prepare(args, driver):
                 tensors["mask"] = weight
             save_file(tensors, str(folder / (view + ".safetensors")))
             info[view + "_seconds"] = perf_counter() - t0
-        print("Encoded", src, flush=True)
+        print(f"[cache] images {info['index']+1}/{len(rows)}", flush=True)
     del vae
     gc.collect()
     torch.cuda.empty_cache()
@@ -106,9 +113,12 @@ def prepare(args, driver):
             raise ValueError("nonfinite caption embedding")
         save_file({k: t.contiguous() for k, t in cond.items()},
                   str(args.cache / str(info["index"]) / "cond.safetensors"))
+    if queued:
+        from fizgig.krea2.patch_experiment import encode_prompts
+        encode_prompts(driver, encoder, args.cache, args.prompts)
     driver.unload_text_encoder(encoder)
     plan["files"] = {p.relative_to(args.cache).as_posix(): digest(p)
-                     for p in sorted(args.cache.glob("*/*.safetensors"))}
+                     for p in sorted(args.cache.rglob("*.safetensors"))}
     plan["prepare_seconds"] = perf_counter() - start
     write(args.cache / "ready.json", plan)
 
@@ -123,6 +133,8 @@ def train(args, driver):
         raise ValueError("unknown pilot version")
     expected = {f"{i}/{view}.safetensors" for i in range(len(plan["sources"]))
                 for view in ("native", "small", "detail", "cond")}
+    if plan.get("prompts"):
+        expected.update(f"prompt-{i}.safetensors" for i in range(len(plan["prompts"])+1))
     if set(plan["files"]) != expected or sorted(s["index"] for s in plan["sources"].values()) != list(range(len(plan["sources"]))):
         raise ValueError("invalid cache inventory")
     for name, checksum in plan["files"].items():
@@ -130,7 +142,7 @@ def train(args, driver):
             raise ValueError(f"cache changed: {name}")
     visits = [Visit(**r) for r in plan["visits"]]
     cycles, remainder = divmod(len(visits), 8 * len(plan["sources"]))
-    if remainder or visits != list(schedule(plan["sources"], plan["seed"], cycles)):
+    if remainder or visits != list(schedule(plan["sources"], plan["seed"], cycles, plan.get("tokens", 4096))):
         raise ValueError("schedule does not reproduce from cache manifest")
     if args.steps and args.steps > len(visits):
         raise ValueError("step budget exceeds prepared schedule")
@@ -139,6 +151,10 @@ def train(args, driver):
     config = dict(plan=digest(ready), base=digest(args.dit), arm=args.arm,
                   rank=args.rank, lr=args.lr, swap=args.swap, method=args.method,
                   precision="int8", optimizer="MuonME", torch=str(torch.__version__))
+    if getattr(args, "queue_name", None) and args.arm != "A":
+        reference = json.loads((args.cache.parent / "A/work/config.json").read_text(encoding="utf8"))
+        if {**config, "arm": "A"} != reference:
+            raise ValueError("Base model, cache or training configuration changed since A")
     write(args.output / "config.json", config)
     device = torch.device("cuda")
     driver.set_options({"training_method": args.method})
@@ -173,6 +189,10 @@ def train(args, driver):
     train_start = perf_counter()
     with (args.output / "steps.jsonl").open("x", encoding="utf8") as log:
         for step, visit in enumerate(visits[offset:limit], offset + 1):
+            per_epoch = len(plan["sources"])
+            if (step - 1) % per_epoch == 0:
+                print(f"[training-progress] epoch {visit.epoch+1}/{cycles*8} start step "
+                      f"{step-1}/{limit}, 0/{per_epoch} in epoch", flush=True)
             t0 = perf_counter()
             source = plan["sources"][visit.source]
             folder = args.cache / str(source["index"])
@@ -184,7 +204,8 @@ def train(args, driver):
             latent = batch["latent"].unsqueeze(0).to(device)
             marks = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
             marks[0].record()
-            loss = visit_loss(driver, model, visit, args.arm, latent, cond, source["origin"], batch.get("mask"))
+            loss = visit_loss(driver, model, visit, args.arm, latent, cond, source["origin"], batch.get("mask"),
+                              full_hw=source.get("full_hw", (128, 128)))
             marks[1].record()
             if not torch.isfinite(loss).item():
                 raise FloatingPointError(f"nonfinite loss at {step}")
@@ -214,7 +235,16 @@ def train(args, driver):
             record.update(elapsed=perf_counter() - start, training_elapsed=perf_counter() - train_start)
             line = json.dumps(record, allow_nan=False)
             print(line, file=log, flush=True)
-            print(line, flush=True)
+            seconds = record["seconds"]
+            eta = int((limit-step) * record["training_elapsed"] / (step-offset))
+            print(f'{view} {step}/{limit} [00:00<{eta//60:02d}:{eta%60:02d}, {seconds:.3f}s/it, '
+                  f'avr_loss={record["loss"]:.7g}, lr={args.lr}, gn={record["grad_norm"]:.5g}]', flush=True)
+    if getattr(args, "queue_name", None):
+        from fizgig.krea2.patch_experiment import render
+        opt.zero_grad(set_to_none=True)
+        del opt, loss, latent, cond
+        torch.cuda.empty_cache()
+        render(driver, model, net, args, limit, plan)
 
 
 def main():
@@ -240,7 +270,25 @@ def main():
     run.add_argument("--lr", type=float, default=.00045)
     run.add_argument("--steps", type=int)
     run.add_argument("--resume", type=Path)
+    run.add_argument("--queue-name")
+    qp = sub.add_parser("queue-prepare")
+    qp.add_argument("root", type=Path)
+    qr = sub.add_parser("queue-report")
+    qr.add_argument("root", type=Path)
+    qr.add_argument("arm", choices=list("ABMCD"))
+    qr.add_argument("name")
     args = parser.parse_args()
+    if args.command == "queue-report":
+        from fizgig.krea2.patch_experiment import report
+        return report(args.root, args.arm, args.name, KREA2.load_driver())
+    if args.command == "queue-prepare":
+        from fizgig.krea2.patch_experiment import make_sources
+        cfg = json.loads((args.root / "experiment.json").read_text(encoding="utf8"))
+        make_sources(args.root, cfg)
+        return prepare(argparse.Namespace(sources=args.root / "sources.json", cache=args.root / "cache",
+                       seed=42, cycles=1, preview=False, prompts=cfg["prompts"],
+                       vae=cfg["models"]["krea2_vae"], encoder=cfg["models"]["krea2_text_encoder"]),
+                       KREA2.load_driver())
     if args.command == "prepare":
         if not args.preview and not (args.vae and args.encoder):
             parser.error("provide --vae and --encoder or use --preview")

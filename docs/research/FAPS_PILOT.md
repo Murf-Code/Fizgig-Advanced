@@ -1,8 +1,28 @@
 # Krea 2 matched patch pilot
 
-This isolated [command-line experiment](../../scripts/krea2_patch_pilot.py) implements the first five arms of the [independent review](FAPS_INDEPENDENT_REVIEW.md). It does not install hooks, change the launcher or enable learned FaPS. Use the same code and cache for every arm. No full-model CUDA run or quality claim yet.
+This isolated [experiment](../../scripts/krea2_patch_pilot.py) implements the first five arms of the [independent review](FAPS_INDEPENDENT_REVIEW.md). The research branch includes a queue button. Ordinary Start Training and the launcher are unchanged. Use the same code and cache for every arm. No full-model CUDA run or quality claim yet.
 
-## Prepare once
+## One-click queue
+
+In **Training**, choose Krea 2 and a single character folder. With an idle trainer and empty queue, click **Start FaPS test** beside **Add to queue**. No JSON or command line is needed. The three local RAW DiT, VAE and text encoder paths come from Preferences. Use the first two Samples prompts for matched tests. A trailing --seed overrides that prompt’s seed. Empty or stock generic prompts fall back to two trigger-based prompts when a trigger is available.
+
+Five real queue entries run in A, B, M, C, D order. Each gets eight epochs and at most 192 updates. The settings are fixed for the comparison, including INT8, 26 swapped blocks, Global Replay, Muon-ME, rank/alpha 32, batch one, no EMA and seed 42. A prepares the shared cache. The other arms check the base hash, configuration and cache. A failure holds the queue. Stop ends the current item. Hold pauses advancement between items. A missing baseline requires a fresh comparison. Removing a pending item leaves a partial report without a complete blind package. Individual pilot items cannot be reordered or edited. Normal queue jobs remain separate.
+
+The pilot deterministically selects up to 24 distinct top-level images. Keep validation images outside this folder. It uses the folder or form trigger, including a common inferred opening tag, as a shared short caption when available. Otherwise it uses caption sidecars unchanged. Check that the trigger is correct before starting. Crops are random and may miss defining features. With masked training enabled the pilot uses matching masks at zero floor and seeks nonempty crops. There is no automatic semantic crop check.
+
+Fizgig’s aspect-ratio buckets produce a common field near 1 MP aligned to 32 pixels. Half-width and half-height views use one quarter of the pixels. Each source uses its own full-grid noise shift. The manifest records any upscaling. Smaller than half the target dimensions or more extreme than 4:1 is skipped. One matched detail box is taken from the normalized field per source. This is a screen for a practical speedup. Upscaled sources cannot establish original 1 MP detail retention.
+
+Look under the selected LoRA output folder for **FaPS-date-time-ID**. The project folder includes private source copies, cached tensors, captions and model paths. Each arm saves its own LoRA, logs, checkpoint and gallery previews. The runner reloads the final BF16 export and generates 1024-square RAW previews at 28 steps and CFG 4.5. A also renders the base. A separate VAE process decodes the previews after training exits.
+
+- **images.zip** contains shuffled images and prompts only. Score it before opening **unblind-key.json**.
+- **comparison.json** records shared preparation time, per-arm timing, allocator peaks and prompts. Each arm’s elapsed time ends at export and excludes previews. The shared timer starts after source selection and bucketing. Inspect system memory and paging separately.
+- **sources.json** and **selection.json** describe the sample, skips and unused files. The cache and working files can occupy several GB.
+
+This queue is an equal-update comparison only. It does not automate equal-wall-time extensions, enforce the proposed overall six-hour budget or judge whether A learned the character. Check A’s samples early and stop if it fails. No learned frequency gating is enabled.
+
+## Manual CLI alternative
+
+### Prepare once
 
 Use a separate folder with 24 distinct, upright 1024×1024 RGB training images of a known character. Keep four unrelated views of the same character outside the source list for validation. For this first comparison the grid is deliberately exact. A pre-resized source only retains its own available detail. Do not stretch portraits to square. Each short caption must be valid for the full frame and detail. Optional grayscale masks must align to the same upright field, white for training. Empty detail masks are rejected. The pilot uses area-averaged coverage without a background floor.
 
@@ -75,3 +95,7 @@ The miniature test suite uses real FamilyLoRA factors, a tiny transformer, synth
 ### Forced full-view parity check
 
 An additional CPU check used seed 11, the two-block tiny fixture with patch 2, real rank/alpha 2/2 factors, a synthetic 1×2×128×128 latent and 4096 image tokens. We forced A's sigma to the stock draw after generating the same full noise field (first visit of source a, seed 42). Both Standard and Global Replay returned loss 2.4028050899505615 through both stock training_loss and visit_loss. The maximum absolute factor difference after clipping at 1 and one Muon-ME update was zero in both comparisons. This tests the explicit loss path. The experiment normally decouples the time RNG from noise, so complete stock and pilot trajectories need not match.
+
+### Queue verification
+
+The CPU integration check ran the generated commands through the argument parser, using a miniature transformer, real LoRA updates and synthetic encoder, generation, decoding and GPU telemetry fixtures. It checked a non-square masked source, shared cache, all five exports, gallery naming and the six-way blind ZIP. Other tests cover persistence, duplicate prevention, failed launch and queue hold. The browser check verified Krea-only visibility and the empty-folder error. No full-size GPU, visual learning, Windows launch or performance qualification is implied.

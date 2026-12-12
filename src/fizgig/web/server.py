@@ -2278,7 +2278,7 @@ def _start(family_key, values, image_folder, resume="", ft_continue=None, note="
         return _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry)
 
 
-def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
+def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry, *, pilot=None):
     with _lock:
         if (_run["proc"] is not None and _run["proc"].poll() is None
                 or _run["state"] in ("starting", "running") or _stop_pending(_run)):
@@ -2294,11 +2294,15 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     captions.unload()                                     # the run gets the GPU memory the caption model held
     from fizgig.web import helpers
     helpers.share_stop_all()       # this computer's own run comes first: a share it trains for another stops there
-    desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
+    if pilot:
+        from fizgig.web.patch_queue import launch_plan
+        desc, inputs, plan = launch_plan(pilot, BASE_DIR)
+    else:
+        desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
     from fizgig.krea2.refined_int4_archive import pin_launch
-    if family_key == "krea2":
+    if family_key == "krea2" and not pilot:
         values = pin_launch(values, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
     lk = desc.preview_look() if desc is not None else None
     if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK"):
@@ -2338,11 +2342,12 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     # completed pass proved, and takes the new ones when the Training stage starts (in _run_stages)
     recaching = resuming and _rebuilding_cache(plan)
     with _lock:
-        _run.update(state="starting", stage="", lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
+        _run.update(state="starting", stage="", patch_pilot=bool(pilot), lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
                     training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
-    save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
+    if not pilot:
+        save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
         _startup_done()                              # a run is starting: the start-up question is answered
     hid = history.start("web", family_key, inputs["LORA_NAME"], out_dir, image_folder,
@@ -2359,6 +2364,30 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     return {"ok": True, "stages": [s.name for s in plan.stages]}
 
 
+def _start_patch_queue(body):
+    from fizgig.web import patch_queue
+    if body.get("family") != "krea2":
+        raise ValueError("The FaPS comparison uses Krea 2.")
+    folder = str(body.get("image_folder") or "").strip()
+    values = body.get("values") or {}
+    prefs = load_prefs()
+    with _lock:
+        if (_run["state"] in ("starting", "running", "paused") or _stop_pending(_run)
+                or (_run["proc"] is not None and _run["proc"].poll() is None)):
+            raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
+    paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
+    ext = str(values.get("DATASET_CAPTION_EXT") or ".txt").strip()
+    trigger = (folder_trigger(folder) or str(values.get("CAPTION_TRIGGER_WORD") or "")
+               or subject_trigger(folder, ext)).strip().rstrip(",")
+    jobs = patch_queue.batch(folder, str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir(),
+                             paths, values, trigger)
+    webqueue.start_pilot(jobs, _queue_starter)
+    status = webqueue.status()
+    if status["held"]:
+        return {"problems": [status["reason"]]}
+    return {"ok": True, "output": jobs[0]["pilot"]["root"]}
+
+
 def _queue_starter(item):
     """For webqueue.start_next: (True, "") once the item's run has started; (False, "wait: ...") while the GPU is
     busy elsewhere (this run, a caption job); (False, why) when it can't start."""
@@ -2370,8 +2399,12 @@ def _queue_starter(item):
         return False, "wait: captions are being made - the next run starts when they finish"
     try:
         cid = (item.get("values") or {}).get("__continue")
-        r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
-             _start(item["family"], item["values"], item.get("image_folder") or ""))
+        if item.get("pilot"):
+            with _claim:
+                r = _start_one("krea2", item["values"], item["image_folder"], "", None, "", None, "", pilot=item)
+        else:
+            r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
+                 _start(item["family"], item["values"], item.get("image_folder") or ""))
     except Exception as e:
         return False, str(e)
     if r.get("ok"):
@@ -2471,6 +2504,14 @@ def _resume_failed_before_training(out_dir):
 def _run_stages(stages, out_dir):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
+    pilot_run = any(stage.name == "FaPS training" for stage in stages)
+
+    def failed():
+        if pilot_run:
+            webqueue.hold("FaPS stopped after a failed stage. Check its log before continuing the comparison.")
+        else:
+            webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+
     append_log(f"\n=== Fizgig run, {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ===\n")
     with _lock:
         # Stop can be accepted after Start returns but before this watcher
@@ -2507,7 +2548,7 @@ def _run_stages(stages, out_dir):
             activity.reset()
             _run["validation_active"] = False
             _run["activity"] = ""
-            if stage.name == "Training" and not _run.get("training_at"):
+            if stage.name in ("Training", "FaPS training") and not _run.get("training_at"):
                 _run["training_at"] = time.time()
                 if _run.get("recaching"):
                     # the cache stages all exited 0: this run trains at what it asked for, so its record can say so
@@ -2530,7 +2571,7 @@ def _run_stages(stages, out_dir):
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
             push_notifications.emit("failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
-                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+                failed()
             return
         if skipped:
             _consume_resumed_pause(out_dir)
@@ -2613,11 +2654,11 @@ def _run_stages(stages, out_dir):
             with _lock:
                 _run.update(state="failed", proc=None, ended_at=time.time())
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
-            if kind and _oom_recover(kind, stage.name, mem.plan):
+            if kind and not pilot_run and _oom_recover(kind, stage.name, mem.plan):
                 return                           # it carries on by itself: the queue waits for that run
             push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
-                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+                failed()
             return
         if stage.name == "Training":
             _consume_resumed_pause(out_dir)
@@ -5487,6 +5528,8 @@ class Handler(BaseHTTPRequestHandler):
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
                 existing = webqueue.get(editing) if editing else None
+                if existing and existing.get("pilot"):
+                    return self.json({"error": "FaPS queue settings are fixed across the comparison."}, 400)
                 if path == "/api/queue/update" and existing is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
@@ -5573,10 +5616,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/queue/move":
                 webqueue.move(str(b.get("id") or ""), -1 if int(b.get("delta") or 0) < 0 else 1)
                 return self.json({"ok": True})
-            if path in ("/api/start", "/api/resume", "/api/queue/start"):
+            if path in ("/api/start", "/api/resume", "/api/queue/start", "/api/queue/faps"):
                 from fizgig.web import helpers as _helpers
                 if _helpers.move_busy():                # a run of this computer's is moving
                     return self.json({"error": _helpers.move_busy()}, 400)
+            if path == "/api/queue/faps":
+                try:
+                    return self.json(_start_patch_queue(b))
+                except (OSError, ValueError) as exc:
+                    return self.json({"error": str(exc)}, 400)
             if path == "/api/queue/start":
                 with _lock:
                     paused = _run["state"] == "paused"
@@ -5790,6 +5838,8 @@ class Handler(BaseHTTPRequestHandler):
                     out, running = _run["output_dir"], _run["proc"] is not None and _run["proc"].poll() is None
                 if not running:
                     return self.json({"error": "Nothing is running."}, 400)
+                if _run.get("patch_pilot"):
+                    return self.json({"error": "Use Stop for a FaPS pilot or hold the queue between runs."}, 400)
                 if _run.get("family") == refmod.KEY:
                     return self.json({"error": "A RefMod can't pause: it is made in one go. Stop ends it."}, 400)
                 with _lock:
