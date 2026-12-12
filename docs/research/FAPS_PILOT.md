@@ -1,0 +1,77 @@
+# Krea 2 matched patch pilot
+
+This isolated [command-line experiment](../../scripts/krea2_patch_pilot.py) implements the first five arms of the [independent review](FAPS_INDEPENDENT_REVIEW.md). It does not install hooks, change the launcher or enable learned FaPS. Use the same code and cache for every arm. No full-model CUDA run or quality claim yet.
+
+## Prepare once
+
+Use a separate folder with 24 distinct, upright 1024×1024 RGB training images of a known character. Keep four unrelated views of the same character outside the source list for validation. For this first comparison the grid is deliberately exact. A pre-resized source only retains its own available detail. Do not stretch portraits to square. Each short caption must be valid for the full frame and detail. Optional grayscale masks must align to the same upright field, white for training. Empty detail masks are rejected. The pilot uses area-averaged coverage without a background floor.
+
+Make a UTF-8 JSON list. Paths are relative to the JSON. Omit origin for a deterministic uniform choice on the 16-pixel grid, or provide the reviewed top-left pixel coordinates of the 512 square. The valid range is 0 through 512 inclusive on each axis. The existing detail-seeking fallback is intentionally bypassed.
+
+```json
+[
+  {"image": "01.png", "caption": "mytrigger, fox"},
+  {"image": "02.png", "caption": "mytrigger, fox", "origin": [256, 128], "mask": "02-mask.png"}
+]
+```
+
+From the repository root using Fizgig's Python environment in PowerShell, substitute real paths. Every destination must be new to protect previous results.
+
+```powershell
+$pilot = "scripts\krea2_patch_pilot.py"
+python $pilot prepare .\sources.json .\preview --preview --cycles 2
+```
+
+Inspect each numbered folder's native, small and detail PNGs. Correct crops that omit the subject or contradict the caption. Regenerate the preview to a fresh directory after any edits. This stage is CPU only. The next command uses the normal Krea VAE and text encoder on CUDA. The preview plan checks the source pixels, masks, geometry, captions and visit order. Omitting --reviewed skips that comparison.
+
+```powershell
+python $pilot prepare .\sources.json .\patch-cache --cycles 2 --reviewed .\preview\plan.json --vae "D:\models\vae.safetensors" --encoder "D:\models\encoder.safetensors"
+```
+
+The cache includes copies of training views and caption text. Keep it private. Each view uses a separate pixel encode. Only a completed build creates ready.json. Cache metadata includes model file hashes, individual tensor file hashes, timing, source IDs and the visit schedule. Rebuild in a new directory for changed inputs. Never add these view folders to the normal training dataset.
+
+## Run one arm per process
+
+The example assumes 24 sources, eight visits per source and two prepared cycles. Start with a smoke run and then a fresh A. Run the other arms only after A visibly acquires the character in ordinary 1 MP inference. Replace the example model with the Krea 2 checkpoint used by the INT8 loader.
+
+```powershell
+$dit = "D:\models\krea2.safetensors"
+python $pilot train .\patch-cache $dit A .\smoke --steps 2
+python $pilot train .\patch-cache $dit A .\A --steps 192
+python $pilot train .\patch-cache $dit B .\B --steps 192
+python $pilot train .\patch-cache $dit M .\M --steps 192
+python $pilot train .\patch-cache $dit C .\C --steps 192
+python $pilot train .\patch-cache $dit D .\D --steps 192
+```
+
+|Arm|Every eight visits to each source|
+|---|---|
+|A|8 native full frames|
+|B|8 downscaled full frames|
+|M|2 native and 6 downscaled full frames, shuffled|
+|C|4 downscaled full frames and 4 native detail crops, shuffled independently of noise|
+|D|Same counts as C, with the 4 lowest actual sigma draws assigned to detail|
+
+All arms share source order, native 4096-token timestep shift and a CPU Gaussian field per visit. Downscaled noise sums disjoint 2×2 groups and divides by two. Detail noise slices the corresponding field. B controls spatial resolution under A's shift, so stock low-resolution defaults are a separate comparison. One cycle is eight epochs. The cap defaults to the entire prepared plan. Set --steps explicitly for shorter runs.
+
+Defaults are batch one, INT8, Global Replay, 26 swapped blocks, main transformer LoRA only, rank and alpha 32, Muon-ME at constant 0.00045, weight decay 0.01, norm clip 1.0, no EMA. The alternatives --method standard, --swap, --rank and --lr must be kept identical across arms. No automatic fit checks, optimizer substitution, validation, previews, background thinning, Selective, Refined INT4 or arbitrary buckets. Keep a known fitting configuration. Check dedicated and shared GPU memory externally and stop if sustained paging occurs.
+
+## Results and continuation
+
+Every four epochs and at the requested endpoint the pilot exports ordinary BF16 LoRA safetensors and replaces its latest resume.pt with native factors, optimizer, RNG and committed visit cursor. Allow disk space for both the current and pending state. Use only trusted local checkpoints. Resume to a new output directory with the same configuration and a higher **total** step count.
+
+```powershell
+python $pilot train .\patch-cache $dit B .\B-extra --resume .\B\resume.pt --steps 288
+```
+
+The resumed log starts a new elapsed clock. Sum relevant segments and account separately for restart overhead. Compare equal updates first. For matched time, use actual saved checkpoints under a common budget. The runner does not enforce a six-hour total across processes. Stop manually if the review budget is reached. The first screen covers 192 A updates and at most 384 each for B/M/C/D with 24 sources.
+
+steps.jsonl includes selected view, sigma, loss, gradient norm, synchronized step seconds, CUDA event intervals and allocator peaks. Forward includes noise preparation and transfers. These intervals cannot separate overlapped H2D stalls. Elapsed includes manifest checks, base hashing, loading and saves. Compare cold times with preparation charges and warm times separately. The shared cache builds all views even for A. Use the recorded per-view encoding times to disclose the cost of unused views, and benchmark a dedicated cold build before claiming production savings. Measure whole-device usage, RAM and paging separately. Judge blinded matched prompts and seeds per the review, not training loss.
+
+## CPU coverage
+
+The miniature test suite uses real FamilyLoRA factors, a tiny transformer, synthetic tensors, and Muon-ME. The continuation test replaces model loading, encoders and CUDA telemetry with CPU fixtures. It checks exact factor and export equality after interruption, not actual CUDA determinism. The diagnostic probe now requires the matching adapter keyword, exact trainable membership and detached inputs. It remains restricted to an isolated Standard model. Do not attach mutable third-party hooks or a live optimizer.
+
+### Forced full-view parity check
+
+An additional CPU check used seed 11, the two-block tiny fixture with patch 2, real rank/alpha 2/2 factors, a synthetic 1×2×128×128 latent and 4096 image tokens. We forced A's sigma to the stock draw after generating the same full noise field (first visit of source a, seed 42). Both Standard and Global Replay returned loss 2.4028050899505615 through both stock training_loss and visit_loss. The maximum absolute factor difference after clipping at 1 and one Muon-ME update was zero in both comparisons. This tests the explicit loss path. The experiment normally decouples the time RNG from noise, so complete stock and pilot trajectories need not match.
