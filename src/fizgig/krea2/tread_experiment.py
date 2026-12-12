@@ -1,0 +1,177 @@
+"""Shared preparation, matched previews and blind outputs for the web queue."""
+import hashlib
+import json
+from pathlib import Path
+import random
+import secrets
+import shutil
+import statistics
+from time import perf_counter, strftime
+from zipfile import ZipFile
+
+from PIL import Image, ImageOps
+from safetensors.torch import load_file, save_file
+import torch
+
+from fizgig.dataset.caption_file import read_caption
+from fizgig.dataset.image_dataset import BucketSelector
+from fizgig.dataset.masks import mask_for
+
+
+def read(path):
+    return path.read_text(encoding="utf8")
+
+
+def save(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf8")
+    temp.replace(path)
+
+
+def make_sources(root, cfg):
+    """Choose distinct images once, normalize to one full-resolution view per source and preserve originals."""
+    folder = Path(cfg["folder"])
+    paths = list(cfg["images"])
+    random.Random(42).shuffle(paths)
+    selected, seen, skipped = [], set(), []
+    buckets = BucketSelector((1024, 1024), reso_steps=32)
+    dest = root / "inputs"
+    dest.mkdir()
+    for name in paths:
+        if len(selected) == 24:
+            break
+        path = folder / name
+        sidecar = path.with_suffix(cfg["ext"])
+        caption = read_caption(str(sidecar)).strip() if sidecar.is_file() else ""
+        trigger = cfg["trigger"]
+        if trigger and trigger.casefold() not in [tag.strip().casefold() for tag in caption.split(",")]:
+            caption = f"{trigger}, {caption}" if caption else trigger
+        if not caption:
+            skipped.append([name, "missing caption or trigger"])
+            continue
+        with Image.open(path) as im:
+            picture = ImageOps.exif_transpose(im).convert("RGB")
+        size = tuple(map(int, buckets.get_bucket_resolution(picture.size)))
+        if any(a < b // 2 for a, b in zip(picture.size, size)) or max(picture.size) > 4 * min(picture.size):
+            skipped.append([name, "insufficient source detail or extreme aspect ratio"])
+            continue
+        frame = ImageOps.fit(picture, size, method=Image.Resampling.LANCZOS)
+        key = hashlib.sha256(frame.tobytes()).hexdigest()
+        if key in seen:
+            skipped.append([name, "duplicate"])
+            continue
+        seen.add(key)
+        i = len(selected)
+        row = dict(image=f"inputs/{i}.png", caption=caption, source=name, size=size,
+                   original=picture.size, upscaled=any(a < b for a, b in zip(picture.size, size)))
+        mask_path = mask_for(path) if cfg["masked"] else None
+        mask = None
+        if mask_path:
+            with Image.open(mask_path) as im:
+                mask = ImageOps.exif_transpose(im).convert("L")
+            if mask.size != picture.size:
+                raise ValueError(f"Mask dimensions differ for {name}")
+            mask = ImageOps.fit(mask, size, method=Image.Resampling.BILINEAR)
+            row["mask"] = f"inputs/{i}-mask.png"
+            mask.save(root / row["mask"])
+        frame.save(root / row["image"])
+        selected.append(row)
+    if not selected:
+        raise ValueError("No usable sources. Check the image sizes, captions and trigger word.")
+    save(root / "sources.json", selected)
+    save(root / "selection.json", dict(skipped=skipped, unused=paths[len(selected)+len(skipped):]))
+    print(f"TREAD selected {len(selected)} images. {sum(s['upscaled'] for s in selected)} upscaled. "
+          f"{len(skipped)} skipped. {len(selected)*8} updates per arm.", flush=True)
+
+
+def encode_prompts(driver, encoder, cache, prompts):
+    for i, caption in enumerate([""] + [p for p, _ in prompts]):
+        cond, = driver.encode_text(encoder, [caption])
+        save_file({k: t.contiguous() for k, t in cond.items()}, str(cache / f"prompt-{i}.safetensors"))
+
+
+@torch.no_grad()
+def render(driver, model, net, args, limit, plan):
+    """Reload the exported adapter and render before releasing the DiT. Decode in a fresh process."""
+    start = perf_counter()
+    out = args.output.parent
+    path = out / (args.queue_name + ".safetensors")
+    shutil.copyfile(args.output / f"step-{limit}.safetensors", path)
+    if net.load_trainable(str(path)) != len(net.parameters()) // 2:
+        raise ValueError("Export reload missed trainable LoRA modules")
+    model.eval()
+    if args.swap:
+        driver.block_swap_mode(model, True)
+    negative = load_file(str(args.cache / "prompt-0.safetensors"))
+    for group in (["base", args.arm] if args.arm == "A" else [args.arm]):
+        net.set_trainable_multiplier(0. if group == "base" else 1.)
+        for i, (prompt, seed) in enumerate(plan["prompts"], 1):
+            cond = load_file(str(args.cache / f"prompt-{i}.safetensors"))
+            print(f"Rendering {group} preview {i} at 1 MP, seed {seed}", flush=True)
+            z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5, neg_cond=negative)
+            if not torch.isfinite(z).all():
+                raise ValueError("Nonfinite preview")
+            save_file({"z": z.cpu().contiguous()}, str(args.output / f"{group}-{i}.safetensors"))
+    save(args.output / "render.json", {"seconds": perf_counter()-start})
+
+
+def report(root, arm, name, driver):
+    start = perf_counter()
+    out = root / arm
+    work = out / "work"
+    cfg = json.loads(read(root / "experiment.json"))
+    plan = json.loads(read(root / "cache" / "ready.json"))
+    vae = driver.load_vae(cfg["models"]["krea2_vae"], "cuda")
+    samples = out / "sample"
+    samples.mkdir()
+    stamp = strftime("%Y%m%d%H%M%S")
+    save(samples / f".prompts_{name}.json", {"8": [text for text, _ in plan["prompts"]]})
+    for group in (["base", arm] if arm == "A" else [arm]):
+        for i in range(1, len(plan["prompts"])+1):
+            z = load_file(str(work / f"{group}-{i}.safetensors"))["z"]
+            img = driver.decode(vae, z, 1024, 1024)
+            target = (root / f"base-{i}.png" if group == "base" else
+                      samples / f"{name}_e000008_{i-1:02d}_{stamp}_{plan['prompts'][i-1][1]}.png")
+            img.save(target)
+    steps = [json.loads(line) for line in read(work / "steps.jsonl").splitlines()]
+    if len(steps) != len(plan["visits"]):
+        raise ValueError("Incomplete pilot log")
+    result = dict(arm=arm, span=steps[0]["span"], bypass_fraction=steps[0]["bypass_fraction"], updates=len(steps), elapsed=steps[-1]["elapsed"],
+                  training_elapsed=steps[-1]["training_elapsed"],
+                  peak_allocated=max(s["allocated"] for s in steps), peak_reserved=max(s["reserved"] for s in steps),
+                  render_seconds=json.loads(read(work / "render.json"))["seconds"],
+                  decode_seconds=perf_counter()-start,
+                  medians={k: statistics.median(s[k] for s in steps)
+                           for k in ("seconds", "forward_ms", "backward_ms", "optimizer_ms")})
+    if "processed_rows" in steps[0]:
+        result["padded_row_reduction_pct"] = 100 * (1 - sum(s["processed_rows"] for s in steps)
+                                                     / sum(s["reference_rows"] for s in steps))
+    save(out / "result.json", result)
+    bundle(root, plan)
+
+
+def bundle(root, plan):
+    results = {a: json.loads(read(root / a / "result.json")) for a in "ABCDE"
+               if (root / a / "result.json").is_file()}
+    if "A" in results:
+        for result in results.values():
+            result["training_savings_pct"] = 100 * (1 - result["training_elapsed"] / results["A"]["training_elapsed"])
+    save(root / "comparison.json", dict(shared_cache_seconds=plan["prepare_seconds"], arms=results,
+                                       prompts=plan["prompts"], steps=28, cfg=4.5))
+    if len(results) < 5:
+        return
+    key = {}
+    with ZipFile(root / "images.tmp", "w") as archive:
+        for i, (text, seed) in enumerate(plan["prompts"], 1):
+            groups = ["base", *results]
+            secrets.SystemRandom().shuffle(groups)
+            for j, group in enumerate(groups, 1):
+                filename = f"prompt-{i}/image-{j}.png"
+                image = (root / f"base-{i}.png" if group == "base" else
+                         next((root / group / "sample").glob(f"*_e000008_{i-1:02d}_*.png")))
+                archive.writestr(filename, image.read_bytes())
+                key[filename] = group
+        archive.writestr("prompts.json", json.dumps(plan["prompts"]))
+    save(root / "unblind-key.json", key)
+    (root / "images.tmp").replace(root / "images.zip")
+    print(f"TREAD comparison complete. Results in {root}", flush=True)

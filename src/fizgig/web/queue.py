@@ -48,7 +48,7 @@ def load():
 def status():
     with _lock:
         return {"items": [{**{k: i.get(k) for k in ("id", "family", "lora", "image_folder", "queued_at", "output_dir")},
-                           "continues": bool((i.get("values") or {}).get("__continue"))}     # Continue on Runs & outputs
+                           "pilot": bool(i.get("pilot")), "continues": bool((i.get("values") or {}).get("__continue"))}     # Continue on Runs & outputs
                           for i in _q["items"]],
                 "held": _q["held"], "reason": _q["reason"], "waiting": _q["waiting"],
                 # the runs that failed (an out-of-memory recovery that gave up too) - the queue moved on past them
@@ -64,6 +64,17 @@ def add(family, values, image_folder, lora, output_dir):
         _q["batch"] = True
         _save()
     return item
+
+
+def start_pilot(jobs, starter):
+    """Persist the complete group once. Never unhold or mix in a preexisting queue."""
+    with _lock:
+        if _q["items"]:
+            raise ValueError("Finish or clear the existing queue before starting the FaPS test.")
+        _cancel_timer()
+        write_json(QUEUE_FILE, jobs, default=str)
+        _q.update(items=list(jobs), batch=True, held=False, for_pause=False, waiting="", reason="", failed=[])
+    start_next(starter)
 
 
 def clashes(output_dir, lora, skip=""):
@@ -88,6 +99,8 @@ def update(item_id, family, values, image_folder, lora, output_dir):
     with _lock:
         for i in _q["items"]:
             if i["id"] == item_id:
+                if i.get("pilot"):
+                    return False
                 i.update(family=family, values=dict(values), image_folder=image_folder, lora=lora,
                          output_dir=output_dir)
                 _save()
@@ -108,7 +121,7 @@ def move(item_id, delta):
         items = _q["items"]
         i = next((n for n, x in enumerate(items) if x["id"] == item_id), None)
         j = None if i is None else i + delta
-        if i is not None and 0 <= j < len(items):
+        if i is not None and 0 <= j < len(items) and not (items[i].get("pilot") or items[j].get("pilot")):
             items[i], items[j] = items[j], items[i]
             _save()
 

@@ -1,4 +1,4 @@
-"""Explicit, immutable image-token routes for experimental Krea 2 Standard training."""
+"""Explicit, immutable image-token routes for experimental Krea 2 training."""
 from dataclasses import dataclass
 import torch
 
@@ -41,3 +41,46 @@ def restore_rows(original, updated, indices):
         raise ValueError("route restoration shape mismatch")
     ix = indices.view(1, -1, 1).expand_as(updated)
     return original.scatter(1, ix, updated)
+
+
+class ReplayRoute:
+    """Single-span replay geometry. Keep full-grid positions and restore the bypass gradient."""
+
+    def __init__(self, route, full, positions, text_mask, full_freqs, full_attention):
+        self.route = route
+        self.indices = route.joint_indices(text_mask.shape[1], full.device)
+        self.full_len = positions.shape[1]
+        self.full_padded = full.shape[1]
+        self.full_geometry = full_freqs, full_attention
+        self.text_mask = text_mask
+        self.positions = positions.index_select(1, self.indices)
+
+    def enter(self, model, full):
+        self.bypass = full[:, :self.full_len]
+        active = self.bypass.index_select(1, self.indices)
+        active, pos, attention = model._prepare_main_attention(
+            active, self.positions, len(self.route.keep), self.text_mask)
+        self.active_geometry = model.posemb(pos), attention
+        self.active_padded = active.shape[1]
+        return active
+
+    def leave(self, active):
+        full = restore_rows(self.bypass, active[:, :self.indices.numel()], self.indices)
+        del self.bypass
+        return torch.nn.functional.pad(full, (0, 0, 0, self.full_padded - self.full_len))
+
+    def geometry(self, index):
+        return self.active_geometry if self.route.start <= index < self.route.end else self.full_geometry
+
+    def backward_input(self, index, grad):
+        if index == self.route.end - 1:
+            # The full suffix supplied dL/d(restored). Only selected rows enter the span.
+            self.bypass_grad = grad
+            active = grad.index_select(1, self.indices)
+            return torch.nn.functional.pad(active, (0, 0, 0, self.active_padded - self.indices.numel()))
+        if index == self.route.start - 1:
+            # Selected rows have no identity edge through the scatter. Replace, never add.
+            full = restore_rows(self.bypass_grad[:, :self.full_len], grad[:, :self.indices.numel()], self.indices)
+            del self.bypass_grad
+            return torch.nn.functional.pad(full, (0, 0, 0, self.full_padded - self.full_len))
+        return grad

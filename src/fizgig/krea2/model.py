@@ -482,8 +482,8 @@ class SingleStreamDiT(nn.Module):
         if tread_route is not None:
             if not self.training or not torch.is_grad_enabled():
                 raise ValueError("TREAD route is training-only")
-            if img.shape[0] != 1 or self.blocks_to_swap:
-                raise ValueError("initial TREAD prototype requires batch 1 without swap")
+            if img.shape[0] != 1 or (self.blocks_to_swap and not self.gradient_checkpointing):
+                raise ValueError("TREAD requires batch one and checkpointing when swapping")
             if any(getattr(b, "_handles_checkpointing", False) for b in self.blocks):
                 raise ValueError("compiled TREAD is not yet qualified")
             tread_route.validate(len(self.blocks), img.shape[1])

@@ -1,0 +1,165 @@
+import copy
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import pytest
+import torch
+from PIL import Image
+
+from fizgig.families import quant
+from fizgig.families.krea2 import KREA2
+from fizgig.web import tread_queue, queue, server
+from test_krea2_global_replay import _tiny_dit
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setattr(queue, "_q", dict(queue._q, items=[], timer=None, held=False))
+    monkeypatch.setattr(queue, "QUEUE_FILE", str(tmp_path / "queue.json"))
+    monkeypatch.setattr(server, "_run", dict(server._run, state="idle", proc=None))
+    img = tmp_path / "portrait.png"
+    Image.new("RGB", (768, 1366)).save(img)
+    Image.new("L", (768, 1366), 255).save(tmp_path / "portrait-masklabel.png")
+    monkeypatch.setattr(server, "pref_path", lambda prefs, key: str(img))
+    monkeypatch.setattr(server, "load_prefs", lambda: {})
+    monkeypatch.setattr(server, "folder_trigger", lambda _: "testfox")
+    monkeypatch.setattr(server.captions, "status", lambda: {"state": "idle"})
+    return dict(family="krea2", values=dict(LORA_OUTPUT_DIR=str(tmp_path), MASKED_TRAINING=True,
+                                           SAMPLE_PROMPT="testfox --seed 99"), image_folder=str(tmp_path))
+
+
+def test_single_start_persists_all_and_protects_queue(setup, monkeypatch):
+    started = []
+
+    def start(*args, pilot):
+        assert len(json.loads(Path(queue.QUEUE_FILE).read_text())) == 5
+        started.append(pilot)
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "_start_one", start)
+    assert server._start_tread_queue(setup)["ok"]
+    assert [r["pilot"]["arm"] for r in started] == ["A"]
+    assert [r["pilot"]["arm"] for r in queue._q["items"]] == list("BCDE")
+    with pytest.raises(ValueError, match="existing queue"):
+        server._start_tread_queue(setup)
+    queue.load()
+    assert queue.status()["held"]
+    first = queue.status()["items"][0]["id"]
+    queue.move(first, 1)
+    assert not queue.update(first, "anima", {}, "", "", "")
+    assert queue.get(first)["pilot"]["arm"] == "B"
+    with pytest.raises(ValueError, match="baseline"):
+        tread_queue.launch_plan(queue.get(first), server.BASE_DIR)
+
+
+def test_no_partial_batch_on_failure_or_busy(setup, monkeypatch):
+    monkeypatch.setitem(server._run, "state", "running")
+    with pytest.raises(ValueError, match="current run"):
+        server._start_tread_queue(setup)
+    server._run["state"] = "idle"
+
+    def fail(*args, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(queue, "write_json", fail)
+    with pytest.raises(OSError):
+        server._start_tread_queue(setup)
+    assert not queue.status()["items"]
+
+
+def test_stage_failure_holds_pilot(setup, monkeypatch, tmp_path):
+    queue.add("krea2", {}, str(tmp_path), "B", str(tmp_path))
+    monkeypatch.setattr(server, "append_log", lambda *args: None)
+    monkeypatch.setattr(server, "_log_where", lambda: "")
+    monkeypatch.setattr(server, "_popen", lambda *a, **kw: SimpleNamespace(stdout=[], wait=lambda: 1))
+    monkeypatch.setattr(server.history, "end", lambda *a: None)
+    monkeypatch.setattr(server.push_notifications, "emit", lambda *a: None)
+    server._run.update(values={}, lora="A", family="krea2", pause=False)
+    server._run_stages([SimpleNamespace(name="TREAD training", cmd=[])], str(tmp_path))
+    assert queue.status()["held"] and server._run["state"] == "failed"
+
+
+def test_all_stages_one_click(setup, monkeypatch):
+    """Run all generated commands through the real argument parser. Tiny CPU DiT, synthetic codecs."""
+    monkeypatch.syspath_prepend(str(Path(server.BASE_DIR) / "scripts"))
+    import krea2_tread_pilot as pilot
+
+    class CPU:
+        cuda = SimpleNamespace(synchronize=lambda: None, reset_peak_memory_stats=lambda: None,
+                               get_rng_state=torch.get_rng_state, set_rng_state=torch.set_rng_state,
+                               max_memory_allocated=lambda: 0, max_memory_reserved=lambda: 0,
+                               Event=lambda **kw: SimpleNamespace(record=lambda: None, elapsed_time=lambda _: 0),
+                               empty_cache=lambda: None)
+
+        def device(self, _):
+            return torch.device("cpu")
+
+        def __getattr__(self, key):
+            return getattr(torch, key)
+
+    monkeypatch.setattr(pilot, "torch", CPU())
+    driver = KREA2.load_driver()
+    monkeypatch.setattr(pilot, "KREA2", SimpleNamespace(load_driver=lambda: driver))
+    monkeypatch.setattr(driver, "load_vae", lambda *a: None)
+    monkeypatch.setattr(driver, "encode_images", lambda _, imgs: [torch.randn(2, imgs[0].shape[0]//8,
+                                                                               imgs[0].shape[1]//8)])
+    monkeypatch.setattr(driver, "load_text_encoder", lambda *a: None)
+    monkeypatch.setattr(driver, "unload_text_encoder", lambda *a: None)
+    monkeypatch.setattr(driver, "encode_text", lambda *a: [dict(hidden_states=torch.randn(3, 1, 16),
+                                                               attention_mask=torch.ones(3, dtype=torch.bool))])
+    monkeypatch.setattr(driver, "generate", lambda *a, **kw: torch.ones(1, 2, 1, 4, 4))
+    monkeypatch.setattr(driver, "decode", lambda *a: Image.new("RGB", (8, 8)))
+    base = _tiny_dit(layers=4, patch=2)
+    monkeypatch.setattr(quant, "load_base", lambda *a, **kw: (copy.deepcopy(base), 0))
+    seen = []
+
+    def start(*args, pilot):
+        _, _, plan = tread_queue.launch_plan(pilot, server.BASE_DIR)
+        for d in plan.dirs:
+            Path(d).mkdir(parents=True)
+        for path, text in plan.files:
+            Path(path).write_text(text, encoding="utf8")
+        for stage in plan.stages:
+            argv = stage.cmd[2:]
+            if argv[1] == "train":
+                argv += ["--swap", "0", "--rank", "2"]
+            monkeypatch.setattr(sys, "argv", argv)
+            runner.main()
+        seen.append(pilot["pilot"]["arm"])
+        return {"ok": True}
+
+    runner = pilot
+    monkeypatch.setattr(server, "_start_one", start)
+    response = server._start_tread_queue(setup)
+    assert response.get("ok"), response
+    for _ in range(4):
+        queue.start_next(server._queue_starter)
+        assert not queue.status()["held"], queue.status()
+    assert seen == list("ABCDE")
+    root = Path(response["output"])
+    comparison = json.loads((root / "comparison.json").read_text())
+    assert comparison["prompts"] == [["testfox", 99]]
+    assert all(r["updates"] == 8 for r in comparison["arms"].values())
+    assert json.loads((root / "sources.json").read_text())[0]["mask"]
+    for arm in seen:
+        preview, = (root / arm / "sample").glob("*.png")
+        info = server.sample_info(preview.name)
+        assert info["epoch"] == 8 and info["idx"] == 0
+        assert server.epoch_prompts(str(preview.parent), info["run"]) == {"8": ["testfox"]}
+        assert (root / arm / (info["run"] + ".safetensors")).exists()
+    key = json.loads((root / "unblind-key.json").read_text())
+    with ZipFile(root / "images.zip") as archive:
+        assert set(archive.namelist()) == set(key) | {"prompts.json"}
+        assert set(key.values()) == {"base", *seen}
+
+
+def test_other_branch_pilot_cannot_launch_as_tread(setup, monkeypatch):
+    monkeypatch.setattr(server, "_queue_starter", lambda item: (False, "test hold"))
+    server._start_tread_queue(setup)
+    job = queue._q["items"][0]
+    del job["pilot"]["experiment"]
+    with pytest.raises(ValueError, match="research branch"):
+        tread_queue.launch_plan(job, server.BASE_DIR)

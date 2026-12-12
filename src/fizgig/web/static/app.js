@@ -5837,7 +5837,7 @@ function showStoppingRun() {
   S.stopPending = true;
   const b = $("btnStop");
   if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
-  for(const id of ["btnStart","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+  for(const id of ["btnStart","btnTread","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
     const node=$(id);if(node)node.disabled=true;
   }
   for(const id of ["runBadge","runCardBadge"]){
@@ -5976,6 +5976,8 @@ async function pollRun(signal) {
   runPerf(r.perf, !!r.running);
   const moveBusy = !!(r.move && ["moving", "back", "moved"].includes(r.move.state));
   $("btnStart").disabled = live || moveBusy || !!S.starting || ctxKind() === "run";
+  $("btnTread").style.display = S.family === "krea2" && !S.editQueue && ctxKind() !== "run" ? "" : "none";
+  $("btnTread").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
   startResumeNote(live);
   // Pause, pressed again while the pause waits for the epoch's end: Save & stop - a restore point after the current
   // step, then the run stops (a fine-tune stops at whole rotations only: it just waits)
@@ -6005,7 +6007,7 @@ async function pollRun(signal) {
   }
   // a model that can't pause (a RefMod is made in one go): no Pause button for its runs
   const runFam = S.schema.families.find((f) => f.key === (r.family || S.family)) || {};
-  $("btnPause").style.display = runFam.no_pause ? "none" : "";
+  $("btnPause").style.display = runFam.no_pause || r.tread_pilot ? "none" : "";
   // a paused run holds the queue: Stop paused run ends the pause (its saves stay; Continue on its card carries it on)
   const heldPause = !live && r.state === "paused" && !!r.resume && !moveBusy;
   $("btnStop").dataset.idle = heldPause ? "Stop paused run" : "Stop";
@@ -6324,11 +6326,11 @@ function renderWebQueue(q) {
     el("span", {class: "field-hint", text: `${famName(it.family)} · ${it.image_folder} · queued ${it.queued_at}` +
       (it.continues ? " · continues from its last save" : "")}),
     el("span", {class: "queue-actions"},
-      el("button", {class: "btn btn-sm", text: "↑", title: "Earlier", disabled: i === 0,
+      el("button", {class: "btn btn-sm", text: "↑", title: "Earlier", disabled: it.pilot || items[i-1]?.pilot || i === 0,
         onclick: () => api("/api/queue/move", {id: it.id, delta: -1}).then(pollRun)}),
-      el("button", {class: "btn btn-sm", text: "↓", title: "Later", disabled: i === items.length - 1,
+      el("button", {class: "btn btn-sm", text: "↓", title: "Later", disabled: it.pilot || items[i+1]?.pilot || i === items.length - 1,
         onclick: () => api("/api/queue/move", {id: it.id, delta: 1}).then(pollRun)}),
-      el("button", {class: "btn btn-sm", text: "Edit",
+      el("button", {class: "btn btn-sm", text: "Edit", disabled: !!it.pilot,
         title: "Load its settings into the form on the Training tab; Save to queue puts them back in its place",
         onclick: async () => {
           try {
@@ -25093,6 +25095,28 @@ function wire() {
   $("outFrom").addEventListener("change", renderOutputs);
   $("outTo").addEventListener("change", renderOutputs);
   $("btnStart").addEventListener("click", () => start("/api/start"));
+  $("btnTread").addEventListener("click", async () => {
+    if (S.starting) return;
+    const button = $("btnTread");
+    S.starting = true;
+    button.disabled = true;
+    button.textContent = "Queuing TREAD…";
+    try {
+      const r = await api("/api/queue/tread", runBody());
+      showProblems(r.problems || (r.error ? [r.error] : []));
+      if (r.ok) {
+        if (S.viewJob) viewJob(null);
+        trainingLeaf("training", {restore:false});
+        S.logFollowing = true;
+        trainingOpenLog(true);
+      }
+    } catch (e) { showProblems([e.message]); }
+    finally {
+      S.starting = false;
+      button.textContent = "Start TREAD test";
+      await pollRun();
+    }
+  });
   $("galleryRun").addEventListener("change", () => { S.galleryRun = $("galleryRun").value; loadGallery(); });
   LIK_TITLE = $("likBtn").title;
   $("likBtn").addEventListener("click", () => likenessPicker());

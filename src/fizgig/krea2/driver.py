@@ -601,7 +601,7 @@ class Krea2Driver(FamilyDriver):
         return loss
 
     def _block_local_training_loss(self, dit, latents, noise, t, cond, *, loss_mask=None, prior=None, per=False,
-                                   keep=None, gathered=None):
+                                   keep=None, gathered=None, tread_route=None):
         """Run a no-grad Krea 2 forward and save CPU activations for one-block-at-a-time backward replay.
 
         The returned loss is the ordinary full-model Krea 2 flow-matching loss from ``dit.last``;
@@ -615,6 +615,17 @@ class Krea2Driver(FamilyDriver):
         if getattr(self, "_pending_block_local", None) is not None:
             raise RuntimeError("A previous block-local loss has not been backpropagated.")
 
+        if tread_route is not None:
+            if (not self.global_replay or self.selective_global_replay or not dit.training
+                    or not torch.is_grad_enabled() or latents.shape[0] != 1 or per
+                    or keep is not None or gathered is not None or prior is not None
+                    or any(getattr(b, "_handles_checkpointing", False) for b in dit.blocks)):
+                raise ValueError("TREAD replay needs batch-one ordinary Global Replay without thinning, compilation or prior")
+            h, w = latents.shape[-2:]
+            tokens = (h // dit.config.patch) * (w // dit.config.patch)
+            tread_route.validate(len(dit.blocks), tokens)
+            if len(tread_route.keep) == tokens:
+                tread_route = None
         device = latents.device
         patch = dit.config.patch
         latent = latents.to(dtype=DTYPE)
@@ -655,10 +666,21 @@ class Krea2Driver(FamilyDriver):
             context = dit.txtfusion(txt, txt_attn_params_nomask, txt_attn_params)
             context = dit.txtmlp(context)
             combined = torch.cat((img, context), dim=1)
+            full_pos = pos if tread_route is not None else None
             combined, pos, attn_params = dit._prepare_main_attention(combined, pos, imglen, txtmask)
             freqs = dit.posemb(pos)
 
+            routing = None
+            if tread_route is not None:
+                from fizgig.krea2.tread import ReplayRoute
+                routing = ReplayRoute(tread_route, combined, full_pos, txtmask, freqs, attn_params)
             for index, block in enumerate(dit.blocks):
+                if routing is not None:
+                    if index == tread_route.start:
+                        combined = routing.enter(dit, combined)
+                    elif index == tread_route.end:
+                        combined = routing.leave(combined)
+                    freqs, attn_params = routing.geometry(index)
                 if dit.blocks_to_swap:
                     dit.offloader.wait_for_block(index)
                 block_inputs.append(combined.detach().to("cpu").contiguous())
@@ -683,6 +705,7 @@ class Krea2Driver(FamilyDriver):
         self._pending_block_local = {
             "dit": dit,
             "block_inputs": block_inputs,
+            "routing": routing,
             "final_hidden": final_hidden,
             "tvec": tvec.detach(),
             "t_emb": t_emb.detach(),
@@ -744,14 +767,19 @@ class Krea2Driver(FamilyDriver):
             if getattr(dit, "_refined_int4", False):
                 from fizgig.krea2.refined_int4_runtime import replay_scope
                 scope = replay_scope
+            routing = state.get("routing")
+            freqs, attention = state["freqs"], state["attn_params"]
             for index in range(n - 1, -1, -1):
+                if routing is not None:
+                    grad = routing.backward_input(index, grad)
+                    freqs, attention = routing.geometry(index)
                 if dit.blocks_to_swap:
                     dit.offloader.wait_for_block(index)
                 x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
                 # A fresh bounded cache for this block only, spanning forward and backward.
                 with scope():
                     with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
-                        hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
+                        hidden = dit.blocks[index](x, state["tvec"], freqs, attention)
                     torch.autograd.backward(hidden, grad)
                 grad = x.grad
                 if grad is None:
@@ -780,7 +808,7 @@ class Krea2Driver(FamilyDriver):
         extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
         if tread_route is not None:
             if self.global_replay or keep is not None or prior is not None or diff_ref is not None or diff_weight:
-                raise ValueError("initial TREAD loss probe requires Standard without thinning, prior or paired loss")
+                raise ValueError("TREAD loss_at requires Standard without thinning, prior or paired loss")
             extra["tread_route"] = tread_route
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
         pred = self._forward(dit, noised, t, cond, **extra)
