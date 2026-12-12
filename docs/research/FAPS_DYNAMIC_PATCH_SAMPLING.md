@@ -1,6 +1,6 @@
 # Research: FaPS + dynamic patch sampling
 
-Status: planning only; no trainer behavior changed.
+Status: isolated gradient tools and [independent review](FAPS_INDEPENDENT_REVIEW.md) available. No crop policy or GPU qualification. Trainer defaults unchanged.
 Base: fizgig-wip at bbc6c66b7bb2def12a2769a88f0459a1892fe993.
 
 ## Objective
