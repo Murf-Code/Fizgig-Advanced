@@ -247,6 +247,78 @@ def train(args, driver):
         render(driver, model, net, args, limit, plan)
 
 
+@torch.no_grad()
+def review(root, driver):
+    """Use the original prompt embeddings and final exports. Never open optimizer state."""
+    from fizgig.families.quant import load_base
+    from fizgig.krea2.patch_experiment import read, save
+
+    source = root.parent
+    cache = source / "cache"
+    ready = cache / "ready.json"
+    plan = json.loads(read(ready))
+    cfg = json.loads(read(source / "experiment.json"))
+    previous = json.loads(read(source / "comparison.json"))
+    models = cfg["models"]
+    reference = json.loads(read(source / "A/work/config.json"))
+    if (reference["plan"] != digest(ready) or reference["base"] != digest(models["krea2_raw_dit"])
+            or not Path(models["krea2_vae"]).is_file() or reference["precision"] != "int8"):
+        raise ValueError("Original FaPS base, VAE or cache is missing or changed")
+    prompts = plan["prompts"]
+    if not prompts or prompts != cfg["prompts"] or prompts != previous["prompts"]:
+        raise ValueError("FaPS prompts changed since training")
+    for i in range(len(prompts)+1):
+        name = f"prompt-{i}.safetensors"
+        if digest(cache / name) != plan["files"][name]:
+            raise ValueError(f"Changed prompt cache: {name}")
+    exports = {}
+    updates = len(plan["visits"])
+    for arm in "ABCD":
+        work = source / arm / "work"
+        if (json.loads(read(work / "config.json")) != {**reference, "arm": arm}
+                or previous["arms"][arm]["updates"] != updates):
+            raise ValueError(f"Mismatched training run for {arm}")
+        exports[arm] = work / f"step-{updates}.safetensors"
+    pairs = []
+    used = {seed for _, seed in prompts}
+    for i, (text, seed) in enumerate(prompts, 1):
+        for repeat in range(3):
+            fresh = seed_for("FaPS-review", seed, i, repeat) % (2**31)
+            while fresh in used:
+                fresh = (fresh + 1) % (2**31)
+            used.add(fresh)
+            pairs.append([i, text, fresh])
+    save(root / "review.json", dict(source=source.name, pairs=pairs, steps=28, cfg=4.5,
+                                   updates=updates, base=reference["base"], plan=reference["plan"],
+                                   exports={a: digest(p) for a, p in exports.items()},
+                                   arms={a: previous["arms"][a] for a in exports}))
+    device = torch.device("cuda")
+    driver.set_options({"training_method": reference["method"]})
+    swap = reference["swap"]
+    model, swapped = load_base(driver, models["krea2_raw_dit"], device, "int8", swap,
+                               send_only=bool(swap and driver.global_replay))
+    if swapped != swap:
+        raise ValueError("Block swap count differs from pilot")
+    model.requires_grad_(False)
+    net = FamilyLoRA(model, driver, device=device)
+    net.add_trainable(reference["rank"], reference["rank"], blocks={b.id for b in driver.block_map(model)[0].blocks})
+    model.eval()
+    if swap:
+        driver.block_swap_mode(model, True)
+    negative = load_file(str(cache / "prompt-0.safetensors"))
+    for j, group in enumerate(["base", *exports]):
+        if group != "base" and net.load_trainable(str(exports[group])) != len(net.parameters()) // 2:
+            raise ValueError(f"Incomplete adapter {group}")
+        net.set_trainable_multiplier(0. if group == "base" else 1.)
+        for n, (i, _, seed) in enumerate(pairs, 1):
+            print(f"FaPS review {j*len(pairs)+n}/{5*len(pairs)} · {group} · seed {seed}", flush=True)
+            cond = load_file(str(cache / f"prompt-{i}.safetensors"))
+            z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5, neg_cond=negative)
+            if not torch.isfinite(z).all():
+                raise ValueError("Nonfinite review preview")
+            save_file({"z": z.cpu().contiguous()}, str(root / f"{group}-{n}.safetensors"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -277,7 +349,14 @@ def main():
     qr.add_argument("root", type=Path)
     qr.add_argument("arm", choices=list("ABMCD"))
     qr.add_argument("name")
+    for command in ("review", "review-report"):
+        sub.add_parser(command).add_argument("root", type=Path)
     args = parser.parse_args()
+    if args.command == "review":
+        return review(args.root, KREA2.load_driver())
+    if args.command == "review-report":
+        from fizgig.krea2.patch_experiment import review_report
+        return review_report(args.root, KREA2.load_driver())
     if args.command == "queue-report":
         from fizgig.krea2.patch_experiment import report
         return report(args.root, args.arm, args.name, KREA2.load_driver())

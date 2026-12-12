@@ -60,6 +60,18 @@ def batch(folder, output, models, values, trigger):
 
 def launch_plan(item, repo):
     pilot = item["pilot"]
+    if pilot.get("experiment") == "patch-review":
+        root = Path(pilot["root"])
+        if str(root) != item["output_dir"] or not root.name.startswith("Review-") or root.exists():
+            raise ValueError("Invalid or already used FaPS comparison destination.")
+        base = [sys.executable, "-u", str(Path(repo) / "scripts" / "krea2_patch_pilot.py")]
+        plan = LaunchPlan(dirs=[str(root)])
+        plan.stages.extend([Stage("FaPS matched previews", base + ["review", str(root)]),
+                            Stage("FaPS blind report", base + ["review-report", str(root)])])
+        plan.console.append(f"FaPS · {root.parent.name} · three new seeds per prompt · no training · {root}")
+        return None, item["values"], plan
+    if pilot.get("experiment"):
+        raise ValueError("This queue entry belongs to another research branch.")
     root, arm, cfg = Path(pilot["root"]), pilot["arm"], pilot["config"]
     out = root / arm
     script = str(Path(repo) / "scripts" / "krea2_patch_pilot.py")
@@ -81,3 +93,34 @@ def launch_plan(item, repo):
         Stage("FaPS samples and report", base + ["queue-report", str(root), arm, item["lora"]])])
     plan.console.append(f"FaPS {arm} · {ARMS[arm]} · 8 epochs · INT8 · Global Replay · Muon-ME · {root}")
     return None, item["values"], plan
+
+
+def comparison(folder, output):
+    """Pin the latest completed pilot for this dataset, or an explicitly selected pilot directory."""
+    parent = Path(output).resolve()
+    if not folder or not parent.is_dir():
+        raise ValueError("Select the original dataset and the output folder containing the FaPS run.")
+    candidates = ([parent] if (parent / "experiment.json").is_file()
+                  else sorted(parent.glob("FaPS-20*"), reverse=True))
+    for source in candidates:
+        if not (source / "images.zip").is_file() or not (source / "experiment.json").is_file():
+            continue
+        cfg = json.loads((source / "experiment.json").read_text(encoding="utf8"))
+        if Path(cfg["folder"]).resolve() != Path(folder).resolve():
+            continue
+        results = json.loads((source / "comparison.json").read_text(encoding="utf8"))
+        if set(results["arms"]) != set(ARMS):
+            continue
+        if not (source / "cache/ready.json").is_file() or any(
+                not (source / a / "work" / f"step-{results['arms'][a]['updates']}.safetensors").is_file()
+                for a in "ABCD"):
+            raise ValueError(f"Missing cache or final checkpoint in {source}. Select an intact FaPS run.")
+        name = "Review-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        root = source / name
+        settings = dict(LORA_NAME=name, LORA_OUTPUT_DIR=str(root), FAMILY_PRECISION="INT8",
+                        SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024, SAMPLE_STEPS=28,
+                        SAMPLE_PROMPT="\n".join(p for p, _ in cfg["prompts"]))
+        return [dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=str(root),
+                     image_folder=folder, values=settings, queued_at=time.strftime("%Y-%m-%d %H:%M"),
+                     pilot=dict(experiment="patch-review", root=str(root)))]
+    raise ValueError("No completed FaPS pilot for this dataset. Select its original FaPS output directory.")

@@ -5837,7 +5837,7 @@ function showStoppingRun() {
   S.stopPending = true;
   const b = $("btnStop");
   if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
-  for(const id of ["btnStart","btnFaps","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+  for(const id of ["btnStart","btnFaps","btnFapsReview","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
     const node=$(id);if(node)node.disabled=true;
   }
   for(const id of ["runBadge","runCardBadge"]){
@@ -5977,7 +5977,8 @@ async function pollRun(signal) {
   const moveBusy = !!(r.move && ["moving", "back", "moved"].includes(r.move.state));
   $("btnStart").disabled = live || moveBusy || !!S.starting || ctxKind() === "run";
   $("btnFaps").style.display = S.family === "krea2" && !S.editQueue && ctxKind() !== "run" ? "" : "none";
-  $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
+  $("btnFapsReview").style.display = $("btnFaps").style.display;
+  $("btnFapsReview").disabled = $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
   startResumeNote(live);
   // Pause, pressed again while the pause waits for the epoch's end: Save & stop - a restore point after the current
   // step, then the run stops (a fine-tune stops at whole rotations only: it just waits)
@@ -25095,14 +25096,14 @@ function wire() {
   $("outFrom").addEventListener("change", renderOutputs);
   $("outTo").addEventListener("change", renderOutputs);
   $("btnStart").addEventListener("click", () => start("/api/start"));
-  $("btnFaps").addEventListener("click", async () => {
+  for (const button of [$("btnFaps"), $("btnFapsReview")]) button.addEventListener("click", async () => {
     if (S.starting) return;
-    const button = $("btnFaps");
+    const label = button.textContent;
     S.starting = true;
     button.disabled = true;
     button.textContent = "Queuing FaPS…";
     try {
-      const r = await api("/api/queue/faps", runBody());
+      const r = await api("/api/queue/faps", {...runBody(), review:button.id === "btnFapsReview"});
       showProblems(r.problems || (r.error ? [r.error] : []));
       if (r.ok) {
         if (S.viewJob) viewJob(null);
@@ -25113,7 +25114,7 @@ function wire() {
     } catch (e) { showProblems([e.message]); }
     finally {
       S.starting = false;
-      button.textContent = "Start FaPS test";
+      button.textContent = label;
       await pollRun();
     }
   });

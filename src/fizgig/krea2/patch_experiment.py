@@ -177,3 +177,39 @@ def bundle(root, plan):
     save(root / "unblind-key.json", key)
     (root / "images.tmp").replace(root / "images.zip")
     print(f"FaPS comparison complete. Results in {root}", flush=True)
+
+
+@torch.no_grad()
+def review_report(root, driver):
+    """Decode separately from the DiT, keeping the blind package free of model labels."""
+    import io
+
+    cfg = json.loads(read(root.parent / "experiment.json"))
+    review = json.loads(read(root / "review.json"))
+    vae = driver.load_vae(cfg["models"]["krea2_vae"], "cuda")
+    key, prompts = {}, {}
+    scores = ["image,style,detail,composition,prompt_adherence,artifacts_or_notes"]
+    with ZipFile(root / "images.tmp", "x") as archive:
+        for n, (_, text, seed) in enumerate(review["pairs"], 1):
+            folder = f"pair-{n:02d}"
+            prompts[folder] = dict(prompt=text, seed=seed)
+            groups = ["base", *review["exports"]]
+            secrets.SystemRandom().shuffle(groups)
+            for j, group in enumerate(groups, 1):
+                z = load_file(str(root / f"{group}-{n}.safetensors"))["z"]
+                image = driver.decode(vae, z, 1024, 1024).convert("RGB")
+                image.info.clear()
+                data = io.BytesIO()
+                image.save(data, format="PNG")
+                name = f"{folder}/image-{j}.png"
+                archive.writestr(name, data.getvalue())
+                key[name] = group
+                scores.append(name + ",,,,,")
+        archive.writestr("prompts.json", json.dumps(prompts, indent=2))
+        archive.writestr("scores.csv", "\n".join(scores) + "\n")
+        archive.writestr("README.txt", "Compare within each folder. Score each axis from 0 (poor) to 4 "
+                         "(excellent). Ties are fine. Use the same style references throughout. "
+                         "Record artifacts in notes. Finish scoring before opening the separate key.")
+    save(root / "unblind-key.json", key)
+    (root / "images.tmp").replace(root / "images.zip")
+    print(f"FaPS review complete. Results in {root}", flush=True)

@@ -128,11 +128,12 @@ def test_all_stages_one_click(setup, monkeypatch):
                 argv += ["--swap", "0", "--rank", "2"]
             monkeypatch.setattr(sys, "argv", argv)
             runner.main()
-        seen.append(pilot["pilot"]["arm"])
+        seen.append(pilot["pilot"].get("arm", "review"))
         return {"ok": True}
 
     runner = pilot
     monkeypatch.setattr(server, "_start_one", start)
+    setup["values"]["SAMPLE_PROMPT"] = "portrait --seed 99\nwalking --seed 100"
     response = server._start_patch_queue(setup)
     assert response.get("ok"), response
     for _ in range(4):
@@ -141,16 +142,46 @@ def test_all_stages_one_click(setup, monkeypatch):
     assert seen == list("ABMCD")
     root = Path(response["output"])
     comparison = json.loads((root / "comparison.json").read_text())
-    assert comparison["prompts"] == [["testfox", 99]]
+    assert comparison["prompts"] == [["portrait", 99], ["walking", 100]]
     assert all(r["updates"] == 8 for r in comparison["arms"].values())
     assert json.loads((root / "sources.json").read_text())[0]["mask"]
     for arm in seen:
-        preview, = (root / arm / "sample").glob("*.png")
+        previews = sorted((root / arm / "sample").glob("*.png"))
+        assert len(previews) == 2
+        preview = previews[0]
         info = server.sample_info(preview.name)
         assert info["epoch"] == 8 and info["idx"] == 0
-        assert server.epoch_prompts(str(preview.parent), info["run"]) == {"8": ["testfox"]}
+        assert server.epoch_prompts(str(preview.parent), info["run"]) == {"8": ["portrait", "walking"]}
         assert (root / arm / (info["run"] + ".safetensors")).exists()
     key = json.loads((root / "unblind-key.json").read_text())
     with ZipFile(root / "images.zip") as archive:
         assert set(archive.namelist()) == set(key) | {"prompts.json"}
         assert set(key.values()) == {"base", *seen}
+
+    original = (root / "images.zip").read_bytes()
+    calls = []
+    monkeypatch.setattr(driver, "generate", lambda *a, **kw: calls.append(kw["seed"]) or torch.ones(1, 2, 1, 4, 4))
+    monkeypatch.setattr(runner, "train", lambda *a: pytest.fail("review retrained"))
+    setup["values"]["SAMPLE_PROMPT"] = "changed"
+    response = server._start_patch_queue({**setup, "review": True})
+    assert response.get("ok"), response
+    review = Path(response["output"])
+    assert review.parent == root and seen == list("ABMCD") + ["review"]
+    assert (root / "images.zip").read_bytes() == original
+    assert len(set(calls)) == 6 and calls == calls[:6] * 5 and not {99, 100}.intersection(calls)
+    key = json.loads((review / "unblind-key.json").read_text())
+    with ZipFile(review / "images.zip") as archive:
+        assert set(archive.namelist()) == set(key) | {"prompts.json", "scores.csv", "README.txt"}
+        assert len(archive.read("scores.csv").splitlines()) == 31
+        for folder, pair in json.loads(archive.read("prompts.json")).items():
+            assert pair["prompt"] in ("portrait", "walking") and pair["seed"] in calls
+            assert {v for k, v in key.items() if k.startswith(folder + "/")} == {"base", *"ABCD"}
+    (root / "cache/prompt-1.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Changed prompt cache"):
+        runner.review(root / "new", driver)
+
+
+def test_review_requires_previous_run(setup):
+    with pytest.raises(ValueError, match="No completed"):
+        server._start_patch_queue({**setup, "review": True})
+    assert not queue.status()["items"]

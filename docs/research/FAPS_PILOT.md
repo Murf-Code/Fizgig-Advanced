@@ -99,3 +99,13 @@ An additional CPU check used seed 11, the two-block tiny fixture with patch 2, r
 ### Queue verification
 
 The CPU integration check ran the generated commands through the argument parser, using a miniature transformer, real LoRA updates and synthetic encoder, generation, decoding and GPU telemetry fixtures. It checked a non-square masked source, shared cache, all five exports, gallery naming and the six-way blind ZIP. Other tests cover persistence, duplicate prevention, failed launch and queue hold. The browser check verified Krea-only visibility and the empty-folder error. No full-size GPU, visual learning, Windows launch or performance qualification is implied.
+
+## Follow-up test with existing exports
+
+The first user run (24 images, 192 updates per arm) took 1547 seconds of training for A, 614 for B, 853 for M, 616 for C and 609 for D, rounded from comparison.json. The two original samples could not establish a quality advantage for scheduling. B, C and D were within seven seconds of each other. The follow-up isolates variation across inference seeds for the same trained weights.
+
+With Krea 2 selected and the queue empty, choose the original dataset and output folder. Click **Compare FaPS exports**. This selects the newest completed FaPS pilot for that dataset by timestamp in its folder name. To target a particular run, set the output folder to that FaPS directory itself. Keep the original cache, work folders, manifests, images.zip and model files in place.
+
+One queue job uses the saved prompts exactly as encoded, including any omission of the trigger. It renders the base and final A, B, C and D exports at 1024 square, 28 steps, CFG 4.5 and three new deterministic seeds per prompt. M is excluded to focus on downsampling versus patch selection. A repeat on the same run reproduces the seed list. No training is performed.
+
+Open the new Review-* subfolder inside the pilot. Score images.zip using its scores.csv before opening unblind-key.json. Each folder has one prompt and seed with five shuffled outputs. Use review.json for provenance and original training timings. Check whether A visibly improves the target style over base, whether C or D preserve more fine detail than B without losing composition, and whether D consistently improves on C. Allow ties. If A barely differs from base, treat that pair as inconclusive. These samples test sensitivity to generation seeds only. They cannot establish robustness across training seeds or datasets.

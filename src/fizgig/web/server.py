@@ -2375,12 +2375,15 @@ def _start_patch_queue(body):
         if (_run["state"] in ("starting", "running", "paused") or _stop_pending(_run)
                 or (_run["proc"] is not None and _run["proc"].poll() is None)):
             raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
-    paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
-    ext = str(values.get("DATASET_CAPTION_EXT") or ".txt").strip()
-    trigger = (folder_trigger(folder) or str(values.get("CAPTION_TRIGGER_WORD") or "")
-               or subject_trigger(folder, ext)).strip().rstrip(",")
-    jobs = patch_queue.batch(folder, str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir(),
-                             paths, values, trigger)
+    output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
+    if body.get("review"):
+        jobs = patch_queue.comparison(folder, output)
+    else:
+        paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
+        ext = str(values.get("DATASET_CAPTION_EXT") or ".txt").strip()
+        trigger = (folder_trigger(folder) or str(values.get("CAPTION_TRIGGER_WORD") or "")
+                   or subject_trigger(folder, ext)).strip().rstrip(",")
+        jobs = patch_queue.batch(folder, output, paths, values, trigger)
     webqueue.start_pilot(jobs, _queue_starter)
     status = webqueue.status()
     if status["held"]:
@@ -2504,7 +2507,7 @@ def _resume_failed_before_training(out_dir):
 def _run_stages(stages, out_dir):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
-    pilot_run = any(stage.name == "FaPS training" for stage in stages)
+    pilot_run = any(stage.name in ("FaPS training", "FaPS matched previews") for stage in stages)
 
     def failed():
         if pilot_run:
