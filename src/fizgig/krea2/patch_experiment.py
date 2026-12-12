@@ -160,8 +160,14 @@ def report(root, arm, name, driver):
     start = perf_counter()
     out = root / arm
     work = out / "work"
-    cfg = json.loads(read(root / "experiment.json"))
-    plan = json.loads(read(root / "cache" / "ready.json"))
+    ratio = arm in ("C25", "C75", "C100")
+    source = root.parent if ratio else root
+    cfg = json.loads(read(source / "experiment.json"))
+    plan = json.loads(read(source / "cache" / "ready.json"))
+    if ratio:
+        from fizgig.krea2.patch_ratios import bundle_ratios, load_ratio
+        data = load_ratio(root, json.loads(read(work / "config.json"))["plan"])
+        plan["prompts"] = [pair[1:] for pair in data["pairs"]]
     vae = driver.load_vae(cfg["models"]["krea2_vae"], "cuda")
     samples = out / "sample"
     samples.mkdir()
@@ -184,8 +190,15 @@ def report(root, arm, name, driver):
                   decode_seconds=perf_counter()-start,
                   medians={k: statistics.median(s[k] for s in steps)
                            for k in ("seconds", "forward_ms", "backward_ms", "optimizer_ms")})
+    if ratio:
+        result["detail_updates"] = sum(s["view"] == "detail" for s in steps)
+        if result["detail_updates"] * 100 != int(arm[1:]) * len(steps):
+            raise ValueError("Unexpected static crop count")
     save(out / "result.json", result)
-    bundle(root, plan)
+    if ratio:
+        bundle_ratios(root, data)
+    else:
+        bundle(root, plan)
 
 
 def bundle(root, plan):
@@ -215,22 +228,30 @@ def bundle(root, plan):
 @torch.no_grad()
 def review_report(root, driver):
     """Decode separately from the DiT, keeping the blind package free of model labels."""
-    import io
-
     cfg = json.loads(read(root.parent / "experiment.json"))
     review = json.loads(read(root / "review.json"))
     vae = driver.load_vae(cfg["models"]["krea2_vae"], "cuda")
+
+    def decode(group, n):
+        z = load_file(str(root / f"{group}-{n}.safetensors"))["z"]
+        return driver.decode(vae, z, 1024, 1024)
+
+    blind_archive(root, review["pairs"], ["base", *review["exports"]], decode)
+
+
+def blind_archive(root, pairs, arms, get_image):
+    import io
+
     key, prompts = {}, {}
     scores = ["image,style,detail,composition,prompt_adherence,artifacts_or_notes"]
     with ZipFile(root / "images.tmp", "x") as archive:
-        for n, (_, text, seed) in enumerate(review["pairs"], 1):
+        for n, (_, text, seed) in enumerate(pairs, 1):
             folder = f"pair-{n:02d}"
             prompts[folder] = dict(prompt=text, seed=seed)
-            groups = ["base", *review["exports"]]
+            groups = list(arms)
             secrets.SystemRandom().shuffle(groups)
             for j, group in enumerate(groups, 1):
-                z = load_file(str(root / f"{group}-{n}.safetensors"))["z"]
-                image = driver.decode(vae, z, 1024, 1024).convert("RGB")
+                image = get_image(group, n).convert("RGB")
                 image.info.clear()
                 data = io.BytesIO()
                 image.save(data, format="PNG")

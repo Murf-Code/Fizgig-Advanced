@@ -102,11 +102,11 @@ def pixel_views(image, origin, mask=None, *, bucket=False):
         yield view, np.array(pixels), weight
 
 
-def visit_loss(driver, model, visit, arm, latent, cond, origin, mask=None, *, full_hw=(128, 128)):
+def visit_loss(driver, model, visit, arm, latent, cond, origin, mask=None, *, full_hw=(128, 128), seed=None):
     """Batch one, shared caption. Caller performs ordinary or replay backward."""
     if driver.selective_global_replay or getattr(driver, "_background_kept", 1) < 1:
         raise ValueError("pilot excludes selective replay and background thinning")
-    view = visit.view(arm)
+    view = ratio_view(visit, seed, arm) if arm.startswith("C") and arm != "C" else visit.view(arm)
     expected = full_hw if view == "native" else tuple(n // 2 for n in full_hw)
     if latent.ndim != 4 or latent.shape[0] != 1 or latent.shape[-2:] != tuple(expected):
         raise ValueError("wrong cached view shape")
@@ -116,3 +116,13 @@ def visit_loss(driver, model, visit, arm, latent, cond, origin, mask=None, *, fu
     t = torch.tensor([visit.sigma], dtype=torch.float32)
     loss_fn = driver._block_local_training_loss if driver.global_replay else driver.loss_at
     return loss_fn(model, latent, noise, t, cond, loss_mask=mask)
+
+
+def ratio_view(visit, seed, arm):
+    """Extend the original four-draw static schedule without changing its first four entries."""
+    cycle, epoch = divmod(visit.epoch, 8)
+    order = random.Random(seed_for(seed, cycle, visit.source, "static")).sample(range(8), 8)
+    if (epoch in order[:4]) != visit.static_detail:
+        raise ValueError("Static crop schedule differs from the original C50 run")
+    count = {"C25": 2, "C50": 4, "C75": 6, "C100": 8}[arm]
+    return "detail" if epoch in order[:count] else "small"

@@ -2376,7 +2376,9 @@ def _start_patch_queue(body):
                 or (_run["proc"] is not None and _run["proc"].poll() is None)):
             raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
     output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
-    if body.get("review"):
+    if body.get("ratios"):
+        jobs = patch_queue.ratio_batch(folder, output)
+    elif body.get("review"):
         jobs = patch_queue.comparison(folder, output)
     else:
         paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}

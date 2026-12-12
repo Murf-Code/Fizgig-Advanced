@@ -169,6 +169,7 @@ def test_all_stages_one_click(setup, monkeypatch):
     original = (root / "images.zip").read_bytes()
     calls = []
     monkeypatch.setattr(driver, "generate", lambda *a, **kw: calls.append(kw["seed"]) or torch.ones(1, 2, 1, 4, 4))
+    train = runner.train
     monkeypatch.setattr(runner, "train", lambda *a: pytest.fail("review retrained"))
     setup["values"]["SAMPLE_PROMPT"] = "changed"
     (folder / "portrait.txt").write_text("fox, jumping", encoding="utf8")
@@ -191,6 +192,38 @@ def test_all_stages_one_click(setup, monkeypatch):
         for pair_folder, pair in json.loads(archive.read("prompts.json")).items():
             assert pair["prompt"] in ("fox, jumping", "fox, sleeping") and pair["seed"] in calls
             assert {v for k, v in key.items() if k.startswith(pair_folder + "/")} == {"base", *"ABCD"}
+    monkeypatch.setattr(runner, "train", train)
+    tags = review / "prompt-sources.json"
+    tags.rename(review / "hidden.json")
+    with pytest.raises(ValueError, match="dataset tags"):
+        server._start_patch_queue({**setup, "ratios": True})
+    assert not queue.status()["items"]
+    (review / "hidden.json").rename(tags)
+    saved = (review / "images.zip").read_bytes()
+    expected = calls[:6]
+    calls.clear()
+    response = server._start_patch_queue({**setup, "ratios": True})
+    assert response.get("ok"), response
+    ratios = Path(response["output"])
+    assert [job["pilot"]["arm"] for job in queue._q["items"]] == ["C75", "C100"]
+    for _ in range(2):
+        queue.start_next(server._queue_starter)
+        assert not queue.status()["held"], queue.status()
+    assert seen[-3:] == ["C25", "C75", "C100"] and calls == expected * 3
+    assert (review / "images.zip").read_bytes() == saved
+    result = json.loads((ratios / "comparison.json").read_text())
+    assert [result["arms"][a]["detail_updates"] for a in seen[-3:]] == [4, 12, 16]
+    assert {a for a, r in result["arms"].items() if r["reused"]} == {"A", "B", "C50"}
+    mapping = json.loads((ratios / "unblind-key.json").read_text())
+    with ZipFile(ratios / "images.zip") as archive:
+        assert len(mapping) == 36 and len(archive.read("scores.csv").splitlines()) == 37
+        for name, prompt in json.loads(archive.read("prompts.json")).items():
+            assert prompt["seed"] in expected
+            assert {v for k, v in mapping.items() if k.startswith(name + "/")} == set(result["arms"])
+    from fizgig.krea2.patch_ratios import load_ratio
+    (ratios / "conditioning/prompt-1.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="inputs changed"):
+        load_ratio(ratios, result["plan"])
     (folder / "portrait.txt").unlink()
     (folder / "second.txt").write_text("testfox,", encoding="utf8")
     with pytest.raises(ValueError, match="No descriptive image tags"):

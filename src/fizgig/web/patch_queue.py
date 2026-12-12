@@ -54,6 +54,8 @@ def batch(folder, output, models, values, trigger):
 
 def launch_plan(item, repo):
     pilot = item["pilot"]
+    if pilot.get("experiment") == "patch-ratios":
+        return ratio_plan(item, repo)
     if pilot.get("experiment") == "patch-review":
         root = Path(pilot["root"])
         if str(root) != item["output_dir"] or not root.name.startswith("Review-") or root.exists():
@@ -89,7 +91,7 @@ def launch_plan(item, repo):
     return None, item["values"], plan
 
 
-def comparison(folder, output):
+def _completed_pilot(folder, output, arms):
     """Pin the latest completed pilot for this dataset, or an explicitly selected pilot directory."""
     parent = Path(output).resolve()
     if not folder or not parent.is_dir():
@@ -107,13 +109,65 @@ def comparison(folder, output):
             continue
         if not (source / "cache/ready.json").is_file() or any(
                 not (source / a / "work" / f"step-{results['arms'][a]['updates']}.safetensors").is_file()
-                for a in "ABCD"):
+                for a in arms):
             raise ValueError(f"Missing cache or final checkpoint in {source}. Select an intact FaPS run.")
-        name = "Review-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
-        root = source / name
-        settings = dict(LORA_NAME=name, LORA_OUTPUT_DIR=str(root), FAMILY_PRECISION="INT8",
-                        SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024, SAMPLE_STEPS=28)
-        return [dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=str(root),
-                     image_folder=folder, values=settings, queued_at=time.strftime("%Y-%m-%d %H:%M"),
-                     pilot=dict(experiment="patch-review", root=str(root)))]
+        return source, cfg
     raise ValueError("No completed FaPS pilot for this dataset. Select its original FaPS output directory.")
+
+
+def comparison(folder, output):
+    source, _ = _completed_pilot(folder, output, "ABCD")
+    name = "Review-" + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    root = source / name
+    settings = dict(LORA_NAME=name, LORA_OUTPUT_DIR=str(root), FAMILY_PRECISION="INT8",
+                    SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024, SAMPLE_STEPS=28)
+    return [dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=str(root),
+                 image_folder=folder, values=settings, queued_at=time.strftime("%Y-%m-%d %H:%M"),
+                 pilot=dict(experiment="patch-review", root=str(root)))]
+
+
+def ratio_batch(folder, output):
+    source, cfg = _completed_pilot(folder, output, "ABC")
+    review = next((p for p in sorted(source.glob("Review-*"), reverse=True)
+                   if all((p / f).is_file() for f in ("prompt-sources.json", "images.zip",
+                                                       "review.json", "unblind-key.json"))), None)
+    if review is None:
+        raise ValueError("Run Compare FaPS exports with dataset tags first. Keep its complete Review folder.")
+    tag = time.strftime("Ratios-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    root = source / tag
+    jobs = []
+    for arm in ("C25", "C75", "C100"):
+        name = f"{tag}-{arm}"
+        out = str(root / arm)
+        values = dict(LORA_NAME=name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=8, FAMILY_PRECISION="INT8",
+                      SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024, SAMPLE_STEPS=28,
+                      NETWORK_DIM=32, NETWORK_ALPHA=32, LEARNING_RATE=.00045, BLOCKS_SWAP=26,
+                      SEED=42, OPTIMIZER_TYPE="muon_me", BATCH_SIZE=1, KREA2_TRAINING_METHOD="Global replay",
+                      MASKED_TRAINING=cfg["masked"], FAMILY_EMA="Off")
+        jobs.append(dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=out, values=values,
+                         image_folder=folder, queued_at=time.strftime("%Y-%m-%d %H:%M"),
+                         pilot=dict(experiment="patch-ratios", arm=arm, root=str(root), review=review.name)))
+    return jobs
+
+
+def ratio_plan(item, repo):
+    pilot = item["pilot"]
+    root, arm = Path(pilot["root"]), pilot["arm"]
+    source, out = root.parent, root / arm
+    if arm not in ("C25", "C75", "C100") or str(out) != item["output_dir"] or out.exists():
+        raise ValueError("Invalid or already used FaPS ratio destination.")
+    base = [sys.executable, "-u", str(Path(repo) / "scripts" / "krea2_patch_pilot.py")]
+    plan = LaunchPlan(dirs=[str(out)])
+    if arm == "C25":
+        plan.stages.append(Stage("Check FaPS references", base + ["ratio-prepare", str(root), pilot["review"]]))
+    else:
+        previous = "C25" if arm == "C75" else "C75"
+        if not (root / previous / "result.json").is_file():
+            raise ValueError(f"Missing {previous} results. Restart the ratio comparison with an empty queue.")
+    cfg = json.loads((source / "experiment.json").read_text(encoding="utf8"))
+    plan.stages.extend([
+        Stage("FaPS training", base + ["train", str(source / "cache"), cfg["models"]["krea2_raw_dit"],
+                                       arm, str(out / "work"), "--queue-name", item["lora"]]),
+        Stage("FaPS ratio report", base + ["queue-report", str(root), arm, item["lora"]])])
+    plan.console.append(f"FaPS {arm} · fixed crops · 8 epochs · using {pilot['review']} · {root}")
+    return None, item["values"], plan

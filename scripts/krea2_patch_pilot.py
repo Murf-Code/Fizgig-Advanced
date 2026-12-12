@@ -17,7 +17,7 @@ import torch
 
 from fizgig.families.krea2 import KREA2
 from fizgig.families.lora import FamilyLoRA
-from fizgig.krea2.patch_sampling import Visit, pixel_views, schedule, seed_for, visit_loss
+from fizgig.krea2.patch_sampling import Visit, pixel_views, ratio_view, schedule, seed_for, visit_loss
 from fizgig.training.muon_me import MuonME
 
 
@@ -137,7 +137,10 @@ def train(args, driver):
         expected.update(f"prompt-{i}.safetensors" for i in range(len(plan["prompts"])+1))
     if set(plan["files"]) != expected or sorted(s["index"] for s in plan["sources"].values()) != list(range(len(plan["sources"]))):
         raise ValueError("invalid cache inventory")
+    ratio = args.arm in ("C25", "C75", "C100")
     for name, checksum in plan["files"].items():
+        if ratio and name.startswith("prompt-"):
+            continue  # Replaced by the verified dataset-tag review embeddings.
         if digest(args.cache / name) != checksum:
             raise ValueError(f"cache changed: {name}")
     visits = [Visit(**r) for r in plan["visits"]]
@@ -155,6 +158,11 @@ def train(args, driver):
         reference = json.loads((args.cache.parent / "A/work/config.json").read_text(encoding="utf8"))
         if {**config, "arm": "A"} != reference:
             raise ValueError("Base model, cache or training configuration changed since A")
+    if ratio:
+        from fizgig.krea2.patch_ratios import load_ratio
+        if not args.queue_name or cycles != 1 or limit != len(visits) or args.resume:
+            raise ValueError("Ratio tests require a full eight-epoch queue run")
+        ratio_data = load_ratio(args.output.parent.parent, config["plan"])
     write(args.output / "config.json", config)
     device = torch.device("cuda")
     driver.set_options({"training_method": args.method})
@@ -196,7 +204,7 @@ def train(args, driver):
             t0 = perf_counter()
             source = plan["sources"][visit.source]
             folder = args.cache / str(source["index"])
-            view = visit.view(args.arm)
+            view = ratio_view(visit, plan["seed"], args.arm) if ratio else visit.view(args.arm)
             batch = load_file(str(folder / (view + ".safetensors")))
             cond = load_file(str(folder / "cond.safetensors"))
             torch.cuda.reset_peak_memory_stats()
@@ -205,7 +213,7 @@ def train(args, driver):
             marks = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
             marks[0].record()
             loss = visit_loss(driver, model, visit, args.arm, latent, cond, source["origin"], batch.get("mask"),
-                              full_hw=source.get("full_hw", (128, 128)))
+                              full_hw=source.get("full_hw", (128, 128)), seed=plan["seed"])
             marks[1].record()
             if not torch.isfinite(loss).item():
                 raise FloatingPointError(f"nonfinite loss at {step}")
@@ -244,6 +252,9 @@ def train(args, driver):
         opt.zero_grad(set_to_none=True)
         del opt, loss, latent, cond
         torch.cuda.empty_cache()
+        if ratio:
+            plan["prompts"] = [pair[1:] for pair in ratio_data["pairs"]]
+            args.cache = args.output.parent.parent / "conditioning"
         render(driver, model, net, args, limit, plan)
 
 
@@ -342,7 +353,7 @@ def main():
     run = sub.add_parser("train")
     run.add_argument("cache", type=Path)
     run.add_argument("dit", type=Path)
-    run.add_argument("arm", choices=list("ABMCD"))
+    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100"])
     run.add_argument("output", type=Path)
     run.add_argument("--method", choices=("global_replay", "standard"), default="global_replay")
     run.add_argument("--swap", type=int, choices=range(27), default=26)
@@ -351,15 +362,21 @@ def main():
     run.add_argument("--steps", type=int)
     run.add_argument("--resume", type=Path)
     run.add_argument("--queue-name")
+    rp = sub.add_parser("ratio-prepare")
+    rp.add_argument("root", type=Path)
+    rp.add_argument("review")
     qp = sub.add_parser("queue-prepare")
     qp.add_argument("root", type=Path)
     qr = sub.add_parser("queue-report")
     qr.add_argument("root", type=Path)
-    qr.add_argument("arm", choices=list("ABMCD"))
+    qr.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100"])
     qr.add_argument("name")
     for command in ("review", "review-report"):
         sub.add_parser(command).add_argument("root", type=Path)
     args = parser.parse_args()
+    if args.command == "ratio-prepare":
+        from fizgig.krea2.patch_ratios import prepare_ratios
+        return prepare_ratios(args.root, args.review)
     if args.command == "review":
         return review(args.root, KREA2.load_driver())
     if args.command == "review-report":

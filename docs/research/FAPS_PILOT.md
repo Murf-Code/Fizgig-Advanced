@@ -111,3 +111,22 @@ With Krea 2 selected and the queue empty, choose the original dataset and output
 One queue job reads the current caption files for the original selected images and encodes the tags in a fresh Review-* folder. Keep the dataset sidecars and text encoder available. This also works for older pilots that used unrelated prompts. It renders the base and final A, B, C and D exports at 1024 square, 28 steps, CFG 4.5 and three new deterministic seeds per prompt. M is excluded to focus on downsampling versus patch selection. A repeat on the same run reproduces the seed list. No training is performed.
 
 Open the new Review-* subfolder inside the pilot. Score images.zip using its scores.csv before opening unblind-key.json. Each folder has one prompt and seed with five shuffled outputs. Use review.json for provenance and original training timings. Check whether A visibly improves the target style over base, whether C or D preserve more fine detail than B without losing composition, and whether D consistently improves on C. Allow ties. If A barely differs from base, treat that pair as inconclusive. These samples test sensitivity to generation seeds only. They cannot establish robustness across training seeds or datasets.
+
+## Static patch ratio test
+
+In the dataset-tag review, C was closest to A by mean absolute RGB difference on five of six matched pairs. This measures similarity to the full-resolution export. Independent quality judgments and generalization remain open questions.
+
+Select Krea 2, the original image folder and the same output folder. Click **Test patch ratios** with an idle trainer and empty queue. To choose a particular pilot, select its FaPS directory as output. The queue finds the latest completed dataset-tag Review directory there. Keep the original cache, models, checkpoints and review files including the prompt embeddings. No new prompts or crops are selected.
+
+| Label | Full image visits | Fixed detail visits | Source |
+| --- | ---: | ---: | --- |
+| A | 8 at about 1 MP | 0 | Original baseline |
+| B | 8 at about 0.25 MP | 0 | Original small |
+| C25 | 6 at about 0.25 MP | 2 | New |
+| C50 | 4 at about 0.25 MP | 4 | Original C |
+| C75 | 2 at about 0.25 MP | 6 | New |
+| C100 | 0 | 8 | New |
+
+Counts are per image. The original static draw order determines nested crop visits. All three new jobs start from the same base and use the pilot's original eight epochs, training captions, masks, noise fields, timesteps, crop coordinates and sample order. Each job reloads its exported adapter and renders six images at the two review captions and three seeds each. The results reuse 18 original images and add 18 renders. M, D and the untrained base are excluded.
+
+Look in the original pilot's new **Ratios-*** directory for **images.zip**, **comparison.json**, **prompt-sources.json** and **unblind-key.json**. Score each of the six shuffled sets before opening the key. Compare detail, overall framing and prompt adherence separately. Timing savings use training elapsed relative to A and exclude rendering. A failed job holds the queue. A fresh click after clearing incomplete jobs creates a new directory.

@@ -164,3 +164,16 @@ def test_pilot_continuation_and_export(tmp_path, monkeypatch):
     (cache / "0/detail.safetensors").write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="cache changed"):
         run("invalid", 3)
+
+
+def test_static_ratios_are_nested_for_every_source():
+    from fizgig.krea2.patch_sampling import ratio_view, schedule
+    for seed in (42, 977):
+        visits = list(schedule(["first", "second"], seed))
+        for source in ("first", "second"):
+            rows = [v for v in visits if v.source == source]
+            sets = [{v.epoch for v in rows if ratio_view(v, seed, arm) == "detail"}
+                    for arm in ("C25", "C50", "C75", "C100")]
+            assert list(map(len, sets)) == [2, 4, 6, 8]
+            assert sets[0] < sets[1] < sets[2] < sets[3]
+            assert sets[1] == {v.epoch for v in rows if v.view("C") == "detail"}
