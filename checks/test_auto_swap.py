@@ -41,9 +41,9 @@ def test_slower_trial_refines_then_restores():
 
 def test_hint_respects_headroom_and_bounds():
     search = Search(20, 26, hint=10)
-    window(search, 4, 3*MARGIN)
+    window(search, 4, 2*MARGIN)
     assert search.count == 19
-    window(search, 3, 2*MARGIN)
+    window(search, 3, MARGIN)
     assert search.settled and search.best == 19
     window(search, 10, 2*MARGIN)
     assert search.count == 20
@@ -140,3 +140,37 @@ def test_spill_during_warmup_steps_back_immediately():
     assert search.count == 14
     assert search.observe(55., MARGIN + 1000, MARGIN) == "slow step under memory pressure"
     assert search.count == 15
+
+
+def test_post_reclaim_rechecks_both_directions():
+    from types import SimpleNamespace
+    from fizgig.training.auto_swap import AutoSwap, RECLAIM_SETTLE
+
+    auto = AutoSwap.__new__(AutoSwap)
+    auto.maximum = auto.start = 26
+    auto.model = SimpleNamespace(blocks_to_swap=18)
+    auto.log = lambda message: None
+    auto.active = Search(16, 26, best=18, samples=[50.], settled=True, wait=32)
+    auto.searches = {"small": auto.active, "large": Search(21, 26)}
+    auto.reclaimed()
+    small = auto.searches["small"]
+    assert small.count == 18 and not small.samples
+    assert auto.searches["large"].count == 26
+    for _ in range(RECLAIM_SETTLE + WINDOW - 1):
+        small.observe(2., 2*MARGIN, MARGIN)
+        assert small.count == 18
+    small.observe(2., 2*MARGIN, MARGIN)
+    assert small.count == 17
+    auto.active = small
+    auto.reclaimed()
+    small = auto.searches["small"]
+    small.observe(10., MARGIN-1, MARGIN)
+    assert small.count == 19
+
+
+def test_more_vram_reopens_a_settled_search():
+    search = Search(18, 26)
+    window(search, 3., MARGIN + 5)
+    assert search.settled
+    window(search, 3., 2*MARGIN)
+    assert search.count == 17

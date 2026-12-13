@@ -4297,6 +4297,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             step_clock["reclaim_failed"] = True
         else:
             step_clock["reclaim_failed"] = False
+            if auto_swap is not None:
+                auto_swap.reclaimed()
         if vram_watch is not None:
             vram_watch.reclaimed(manual=manual)
         step_clock["dirty"] = True

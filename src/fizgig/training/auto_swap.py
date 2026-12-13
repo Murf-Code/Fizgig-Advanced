@@ -12,6 +12,7 @@ from fizgig import user_data
 
 MARGIN = 512 * 1024**2
 WINDOW = 5
+RECLAIM_SETTLE = 3
 COOLDOWN = 32
 
 
@@ -76,8 +77,8 @@ class Search:
             self.move(self.count + 1, COOLDOWN)
             return "sustained slowdown"
         self.best, self.seconds = self.count, elapsed
-        # Leave space for another full block beyond the measured cost of the move.
-        room = max(0, (free - MARGIN) // block - 1)
+        # Use the lowest free reading over the window and reserve the full margin.
+        room = max(0, (free - MARGIN) // block)
         if self.settled:
             if room < 1 or free < self.blocked_at + block:
                 return
@@ -90,7 +91,7 @@ class Search:
         if target < self.count:
             self.move(target)
             return "testing more resident blocks"
-        self.blocked_at = free
+        self.blocked_at = free if room else MARGIN
         self.settled = True
         self.wait = COOLDOWN
         return "stable"
@@ -141,6 +142,15 @@ class AutoSwap:
         place(self.driver, self.model, self.params, count, self.device)
         self.changed = True
 
+    def reclaimed(self):
+        # Discard pending probes and pre-reclaim timings. Other grids start
+        # conservatively when next seen, even if the current grid is small.
+        for key, search in self.searches.items():
+            count = self.model.blocks_to_swap if search is self.active else max(self.start, search.count)
+            self.searches[key] = Search(count, self.maximum, wait=RECLAIM_SETTLE)
+        self.active = None
+        self.log(f"Auto VRAM · reclaimed · settling for {RECLAIM_SETTLE} updates before retesting placement")
+
     def preview(self):
         self._place(max(self.start, self.model.blocks_to_swap))
         self.active = None
@@ -157,7 +167,7 @@ class AutoSwap:
         current = self.model.blocks_to_swap
         if current > search.count:
             free = torch.cuda.mem_get_info(self.device)[0]
-            if free < MARGIN + (current - search.count + 1) * self.block:
+            if free < MARGIN + (current - search.count) * self.block:
                 search = self.searches[key] = Search(current, self.maximum)
         self.active = search
         self.key = key

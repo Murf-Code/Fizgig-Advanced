@@ -161,7 +161,11 @@ def test_a_failed_check_never_stops_training(sim, caplog):
 def test_trainer_turns_a_failed_check_off():
     src = open(os.path.join(os.path.dirname(__file__), "..", "src", "fizgig", "families", "train.py"),
                encoding="utf-8").read()
-    body = src[src.index("    def _validate(epoch_no):"):src.index("    share_skip = [0]")]
+    import ast
+    method = next(node for node in ast.walk(ast.parse(src))
+                  if isinstance(node, ast.FunctionDef) and node.name == "_validate"
+                  and [arg.arg for arg in node.args.args] == ["epoch_no"])
+    body = ast.get_source_segment(src, method)
     assert "nonlocal validator" in body and "run_or_skip(" in body and "swapped=bool(swapped)" in body
     assert "if failed:\n            validator = None" in body
     assert "validator.run(" not in body                          # never called bare (an error would end the run)
