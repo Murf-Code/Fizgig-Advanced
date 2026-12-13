@@ -25,6 +25,24 @@ DEFAULT_C = 2.0315
 DEFAULT_NS_STEPS = 5
 
 
+def _native_bf16_ns(device):
+    """CPU reference and native BF16 GPUs retain the historical Muon math."""
+    return device.type != "cuda" or bool(torch.version.hip) or torch.cuda.get_device_capability(device) >= (8, 0)
+
+
+def _normalize_for_ns(x, eps, *, batched):
+    if _native_bf16_ns(x.device):
+        low = x.bfloat16()
+        norm = low.norm(dim=(-2, -1), keepdim=True) if batched else low.norm()
+        return low / norm.clamp(min=eps)
+    # Turing has FP16 tensor cores, not BF16. Normalize before casting:
+    # FP16 would otherwise round tiny gradients to zero or overflow large
+    # gradients/norms. The normalized Newton-Schulz iterates are bounded.
+    work = x.float()
+    norm = work.norm(dim=(-2, -1), keepdim=True) if batched else work.norm()
+    return (work / norm.clamp(min=eps)).half()
+
+
 def _zeropower_via_newtonschulz(
     grad: Tensor, ns_coefficients: tuple[float, float, float], ns_steps: int, eps: float
 ) -> Tensor:
@@ -33,10 +51,8 @@ def _zeropower_via_newtonschulz(
     if len(ns_coefficients) != 3:
         raise ValueError("Coefficients must be a tuple of exactly 3 values")
     a, b, c = ns_coefficients
-    ortho_grad = grad.bfloat16()
-    if grad.size(0) > grad.size(1):
-        ortho_grad = ortho_grad.T
-    ortho_grad.div_(ortho_grad.norm().clamp(min=eps))
+    ortho_grad = grad.T if grad.size(0) > grad.size(1) else grad
+    ortho_grad = _normalize_for_ns(ortho_grad, eps, batched=False)
     for _ in range(ns_steps):
         gram_matrix = ortho_grad @ ortho_grad.T
         gram_update = torch.addmm(gram_matrix, gram_matrix, gram_matrix, beta=b, alpha=c)
@@ -51,11 +67,10 @@ def _zeropower_batched(x: Tensor, ns_coefficients: tuple[float, float, float], n
     maths (its own norm, the same iterations), in a few batched multiplies instead of 3 * ns_steps per matrix. A LoRA
     is hundreds of small matrices, so the per-matrix loop was a third of a MOSS step (#221)."""
     a, b, c = ns_coefficients
-    x = x.bfloat16()
     tall = x.size(-2) > x.size(-1)
     if tall:
         x = x.transpose(-2, -1)
-    x = x / x.norm(dim=(-2, -1), keepdim=True).clamp(min=eps)
+    x = _normalize_for_ns(x, eps, batched=True)
     for _ in range(ns_steps):
         gram = x @ x.transpose(-2, -1)
         upd = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
