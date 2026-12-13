@@ -4073,6 +4073,7 @@ class Handler(BaseHTTPRequestHandler):
                               "password": pw.ljust(12, "0") if fm["login"] == "padded" else pw})
         if path == "/api/prefs":
             from fizgig.web import pod_stop
+            from fizgig.execution_preferences import internal_fp16_enabled
             p = load_prefs()
             began = time.monotonic()
             gpus = list_gpus()
@@ -4083,6 +4084,7 @@ class Handler(BaseHTTPRequestHandler):
                                          for k in form.model_keys(d)},
                               "cache_dir": str(p.get("cache_dir") or ""),
                               "settings": {k: str(p.get(k) or "") for k in SETTING_PREFS},
+                              "internal_fp16_enabled": internal_fp16_enabled(),
                               "sageattention_option": sageattention_option(),
                               "captioning": {"main": pref_path(p, "krea2_text_encoder"),
                                              "main_ok": bool(pref_path(p, "krea2_text_encoder")
