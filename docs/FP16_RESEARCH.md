@@ -320,3 +320,21 @@ and FP16 VRAM calibration/Auto selection. Run sustained quality and
 memory comparisons, on both Windows and Linux. The CPU suite covers
 miniature graphs and contracts, not the entirety of this full-model
 matrix. No full fine-tune work is required for this focused phase.
+
+
+## Dedicated branch tester admission
+
+FP16-Test-Branch itself is now the opt-in boundary for desktop testing.
+No environment variable or special launcher is required. Open Fizgig
+normally and select Preferences > Execution Precision > FP16
+(Compatibility — experimental). Desktop, queue and cache commands
+automatically forward the existing internal qualification flag.
+Auto retains BF16 behavior; explicit FP16 remains experimental.
+NVIDIA CUDA SM75+ checks and exclusions for full fine-tuning and
+distributed training remain in force. Direct low-level CLI invocations
+still use the existing qualification flag. This supersedes previous
+desktop opt-in instructions; do not merge this branch admission change
+into the public release as a qualification claim.
+
+The FP16 CPU workflow at f0baab82 passed 105 shared tests and 242 Krea 2
+tests. This is CPU evidence, not CUDA or VRAM calibration evidence.
