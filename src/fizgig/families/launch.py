@@ -1295,10 +1295,8 @@ def cache_command(desc, inputs, stage, config=""):
     model = _model(inputs, desc, "vae" if stage == "latents" else "text_encoder")
     cmd = [inputs["python"], os.path.join(inputs["repo_dir"], desc.cache_script), "--family", desc.key,
            "--stage", stage, "--dataset_config", config or inputs["DATASET_CONFIG"], "--model", model]
-    from fizgig.execution_preferences import require_live_execution
-    execution = require_live_execution(inputs.get("execution_precision"))
-    if execution != "auto":
-        cmd += ["--execution_precision", execution]
+    from fizgig.execution_preferences import launch_execution_args
+    cmd += launch_execution_args(inputs.get("execution_precision"))
     cmd += option_tokens(desc, inputs)[1]
     # latents: validated against the current bucket; text: against the caption it was encoded from (an edited
     # caption is encoded again)
@@ -1445,10 +1443,8 @@ def train_command(desc, inputs, plan):
            "--network_dim", str(st["NETWORK_DIM"]), "--network_alpha", str(st["NETWORK_ALPHA"]),
            "--learning_rate", str(st["LEARNING_RATE"]), "--max_train_epochs", str(st["MAX_TRAIN_EPOCHS"]),
            "--save_every_n_epochs", str(st["SAVE_EVERY_N_EPOCHS"]), "--seed", str(st["SEED"])]
-    from fizgig.execution_preferences import require_live_execution
-    execution = require_live_execution(st.get("execution_precision"))
-    if execution != "auto":
-        cmd += ["--execution_precision", execution]
+    from fizgig.execution_preferences import launch_execution_args
+    cmd += launch_execution_args(st.get("execution_precision"))
     # How often to save, switched on (a fine-tune saves at whole rotations)
     later = [_s(st.get(k)) for k in ("SAVE_UNTIL_EPOCH", "SAVE_EVERY_AFTER")] \
         if st.get("SAVE_LATER") and not ft_on(desc, st) else []
@@ -2520,9 +2516,11 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
-    from fizgig.execution_preferences import require_live_execution
+    from fizgig.execution_preferences import launch_execution_args
     try:
-        require_live_execution(v.get("execution_precision"))
+        execution_args = launch_execution_args(v.get("execution_precision"))
+        if "--fp16_qualification_run" in execution_args and (ft_on(desc, v) or v.get("keep_checkpointing")):
+            out.append("Internal FP16 qualification does not yet cover full fine-tuning or distributed sharing.")
     except (ValueError, RuntimeError) as exc:
         out.append(str(exc))
     from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
