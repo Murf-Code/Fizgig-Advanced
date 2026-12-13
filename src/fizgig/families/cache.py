@@ -290,7 +290,8 @@ def main():
     driver.configure_execution(ExecutionPolicy(execution, "bf16"))
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     blueprint = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(args.dataset_config), args,
-                                                               architecture=desc.arch_id)
+                                                               architecture=desc.arch_id,
+                                                               execution_precision=driver.execution_policy.resolved)
     datasets = generate_dataset_group_by_blueprint(blueprint.dataset_group).datasets
     pairs = any(getattr(ds, "has_control", False) for ds in datasets)
     if pairs and args.slider and not desc.slider_training:
@@ -314,7 +315,8 @@ def main():
         # captions, in the cache folder's _fizgig_holdout/ - for validation only
         held = [ds for ds in generate_dataset_group_by_blueprint(
             BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(args.dataset_config), args,
-                                                           architecture=desc.arch_id, holdout_only=True)
+                                                           architecture=desc.arch_id, holdout_only=True,
+                                                           execution_precision=driver.execution_policy.resolved)
             .dataset_group).datasets if len(ds.datasource)]
         if held:
             logger.info(f"[validation] caching the {sum(len(ds.datasource) for ds in held)} picture(s) set aside "
