@@ -128,3 +128,28 @@ def test_resume_execution_uses_checkpoint_not_unresolved_preference():
     for invalid in ("auto", None, "int8"):
         with pytest.raises(ValueError, match="invalid execution precision"):
             resume_execution_precision("auto", {"execution_precision": invalid})
+
+
+def test_tiled_fp32_gemm_fallback_preserves_large_intermediate_and_odd_shapes(monkeypatch):
+    from fizgig.training.execution_precision import _cuda_fp16_mm_fp32, _fp32_mm_tiled
+
+    a = torch.full((7, 129), 100., dtype=torch.float16)
+    b = torch.full((129, 11), 100., dtype=torch.float16)
+    expected = a.float() @ b.float()
+    assert torch.equal(_fp32_mm_tiled(a, b, scratch_bytes=2048), expected)
+
+    def unsupported(*args, **kwargs):
+        raise RuntimeError("CUBLAS_STATUS_NOT_SUPPORTED")
+
+    monkeypatch.setattr(torch, "mm", unsupported)
+    got = _cuda_fp16_mm_fp32(a, b)
+    assert got.dtype == torch.float32
+    assert torch.equal(got, expected)
+    assert got.min() > torch.finfo(torch.float16).max
+
+    def oom(*args, **kwargs):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(torch, "mm", oom)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        _cuda_fp16_mm_fp32(a, b)
