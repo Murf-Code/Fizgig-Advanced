@@ -1,0 +1,74 @@
+"""FP16 CPU reference paths across model families; no CUDA qualification."""
+import pytest
+import torch
+
+from fizgig.training.execution_precision import ExecutionPolicy
+from fizgig.families.registry import get
+
+
+@pytest.mark.parametrize("key", ["anima", "anima_29b", "klein", "flux3", "moss_image", "qwen_image21", "fibo2"])
+def test_explicit_family_precision(key):
+    driver = get(key).load_driver()
+    driver.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    assert driver.compute_dtype == torch.float16
+    assert get(key).load_driver().compute_dtype == torch.bfloat16
+
+
+def test_convrot_fp16_rescale_before_output_cast():
+    from fizgig.minimax.convrot import ConvRotInt8Linear
+    layer = ConvRotInt8Linear(64, 4, rot=1, compute_dtype=torch.float16)
+    layer.qdata.fill_(127)
+    layer.wscale.fill_(.001)
+    x = torch.full((2,64), 100., dtype=torch.float16, requires_grad=True)
+    y = layer(x)
+    expected = (x.detach().float() @ layer.qdata.float().t() * layer.wscale.flatten()).half()
+    assert torch.isfinite(y).all() and torch.equal(y, expected)
+    y.float().sum().backward()
+    assert torch.equal(x.grad, (torch.ones(2,4) @ (layer.qdata.float() * layer.wscale)).half())
+
+
+def test_flux3_pack_precision():
+    from fizgig.flux3 import sampling as S
+    from fizgig.flux3.model import IN_CHANNELS
+    x = torch.zeros(1, IN_CHANNELS["image"])
+    txt = torch.zeros(2, IN_CHANNELS["text"])
+    p = S.pack([[S.text_item(txt, "cpu", torch.float16), None, (x, S.image_ids(1,1,"cpu"))]], dtype=torch.float16)
+    assert p.data["text"].dtype == p.data["image_cond"].dtype == torch.float16
+    assert all(v.dtype == torch.float16 for v in p.timesteps.values())
+
+
+@pytest.mark.parametrize("key", ["moss_image", "qwen_image21", "fibo2"])
+def test_miniature_fp16_forward_backward(key):
+    torch.manual_seed(12)
+    driver = get(key).load_driver()
+    driver.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    if key == "moss_image":
+        from fizgig.moss_image.model import MOSSImageDiT
+        model = MOSSImageDiT(dim=64, ffn_dim=96, num_heads=4, num_layers=1,
+                             text_dim=24, freq_dim=32, latent_channels=8)
+        x = torch.randn(1,8,8,8)
+        cond = {"hidden_states": torch.randn(1,5,24)}
+    elif key == "qwen_image21":
+        from fizgig.qwen_image21.model import QwenImage21DiT
+        model = QwenImage21DiT(num_layers=1, attention_head_dim=16, num_attention_heads=2,
+                              context_in_dim=24, axes_dims_rope=(4,6,6))
+        x = torch.randn(1,64,8,8)
+        cond = {"hidden_states": torch.randn(1,5,24)}
+    else:
+        from fizgig.fibo2.model import Fibo2DiT
+        model = Fibo2DiT(dim=64, n_layers=2, n_refiner_layers=1, n_heads=4, cap_feat_dim=24,
+                         injection_layer_ids=(0,1), perceiver_num_layers=1, min_num_gist_tokens=4,
+                         max_num_gist_tokens=8, gist_step=2, gist_min_text_len=2, gist_max_text_len=12,
+                         axes_dims=(4,6,6), axes_lens=(64,32,32))
+        x = torch.randn(1,32,8,8)
+        cond = {"tokens":torch.randn(1,1,3,6,24),"mask":torch.ones(1,1,6,dtype=torch.bool)}
+    model = model.float().eval()
+    for p in model.parameters():
+        if p.dim() > 1 and float(p.abs().sum()) == 0:
+            torch.nn.init.normal_(p, std=.025)
+    with torch.autocast("cpu", dtype=torch.float16):
+        loss, _ = driver.training_loss(model, x, cond, torch.Generator().manual_seed(20))
+    assert torch.isfinite(loss)
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)

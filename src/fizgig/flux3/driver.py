@@ -27,11 +27,12 @@ BLOCK_MODULES = ("q_proj", "k_proj", "v_proj", "attn_out", "mlp_in", "mlp_out")
 
 
 class Flux3Driver(FamilyDriver):
+    fp16_reference = True
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from fizgig.flux3.model import load_flux3_dit
-        return load_flux3_dit(path, device=device).eval().requires_grad_(False)
+        return load_flux3_dit(path, device=device, dtype=self.compute_dtype).eval().requires_grad_(False)
 
     def load_vae(self, path, device):
         from fizgig.flux3.autoencoder import load_flux3_vae
@@ -42,7 +43,7 @@ class Flux3Driver(FamilyDriver):
         INT8 weights (about 4.5 GB)."""
         from fizgig.families.quant import free_vram_gb
         from fizgig.flux3.embedder import Flux3TextEncoder
-        return Flux3TextEncoder(path, device=device, int8=free_vram_gb() < 11.0)
+        return Flux3TextEncoder(path, device=device, dtype=self.compute_dtype, int8=free_vram_gb() < 11.0)
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -175,7 +176,7 @@ class Flux3Driver(FamilyDriver):
         device = xt.device
         ref = None
         if refs:              # as sampling.sample: each reference's tokens, its l axis -(1 + i), at time 0
-            toks = [S.to_tokens(r.float()).to(device, torch.bfloat16) for r in refs]
+            toks = [S.to_tokens(r.float()).to(device, self.compute_dtype) for r in refs]
             rids = [S.image_ids(r.shape[-2], r.shape[-1], device, ref_index=i) for i, r in enumerate(refs)]
             ref = (torch.cat(toks), torch.cat(rids))
         ids = S.image_ids(h, w, device)
@@ -184,9 +185,9 @@ class Flux3Driver(FamilyDriver):
                 raise ValueError("Flux 3 kept tokens require an unpaired image.")
             xt = xt.index_select(0, keep.to(device))
             ids = ids.index_select(0, keep.to(ids.device))
-        packed = S.pack([[S.text_item(cond["tokens"], device), ref, (xt, ids)]])
+        packed = S.pack([[S.text_item(cond["tokens"], device, self.compute_dtype), ref, (xt, ids)]], dtype=self.compute_dtype)
         packed.timesteps["image"].fill_(t)
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=xt.is_cuda):
+        with torch.autocast(xt.device.type, dtype=self.compute_dtype, enabled=xt.is_cuda or self.execution_policy.needs_loss_scaling):
             if dit.flow_map:   # a distilled DiT predicts the jump to a target time; training uses the Base
                 raise RuntimeError("Flux 3 trains on the Base checkpoint, not the distilled one")
             return dit(packed)
@@ -272,11 +273,11 @@ class Flux3Driver(FamilyDriver):
             x0s.append(x0)
             xts.append((1 - t) * x0 + t * noise)
             ts.append((t, noise))
-        packed = S.pack([[S.text_item(c["tokens"], device), None, (xt, S.image_ids(h, w, device))]
-                         for c, xt in zip(cond["items"], xts)])
+        packed = S.pack([[S.text_item(c["tokens"], device, self.compute_dtype), None, (xt, S.image_ids(h, w, device))]
+                         for c, xt in zip(cond["items"], xts)], dtype=self.compute_dtype)
         for (a, b), (t, _) in zip(packed.mode_indices["image"], ts):
             packed.timesteps["image"][a:b] = t
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=latents.is_cuda):
+        with torch.autocast(latents.device.type, dtype=self.compute_dtype, enabled=latents.is_cuda or self.execution_policy.needs_loss_scaling):
             if dit.flow_map:
                 raise RuntimeError("Flux 3 trains on the Base checkpoint, not the distilled one")
             pred = dit(packed)
@@ -309,7 +310,7 @@ class Flux3Driver(FamilyDriver):
     # ---- sampling -------------------------------------------------------------------------------
     @torch.no_grad()
     def initial_noise(self, seed, width, height):
-        return S.initial_noise(seed, height, width)
+        return S.initial_noise(seed, height, width, self.compute_dtype)
 
     @torch.no_grad()
     def generate(self, dit, cond, width, height, *, steps, seed, cfg=1.0, neg_cond=None, sigmas=None, options=(),
@@ -323,7 +324,7 @@ class Flux3Driver(FamilyDriver):
             raise ValueError("Flux 3 Base samples with CFG against an encoded empty prompt; none was given")
         tokens = S.sample(dit, cond["tokens"], height, width, steps=steps, seed=seed, cfg=cfg, neg_txt=neg,
                         noise=noise, on_step=on_step, sigmas=sigmas, alpha=dict(options).get("alpha", S.ALPHA),
-                        refs=[r[0] if r.dim() == 4 else r for r in refs] if refs else None)   # the workbench's
+                        refs=[r[0] if r.dim() == 4 else r for r in refs] if refs else None, dtype=self.compute_dtype)   # the workbench's
         #                                                       references carry a batch dim; the sampler's are (C, h, w)
         # (1, C, h, w) as every driver's: the workbench keeps lat[0] as a travel frame's reference
         return S.to_latents(tokens, height // S.DOWNSAMPLING_RATIO, width // S.DOWNSAMPLING_RATIO)[None]

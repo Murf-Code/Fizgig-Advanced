@@ -456,7 +456,7 @@ class MOSSTextEncoder:
     def encode_one(self, prompt: str) -> torch.Tensor:
         """prompt -> (L, 4096) bf16 on CPU, L the formatted prompt's real token count (at most 4096)."""
         ids = self.token_ids(prompt).to(self.device)
-        return self.model(ids)[0].to(torch.bfloat16).cpu()
+        return self.model(ids)[0].to(torch.float16 if self.dtype == torch.float16 else torch.bfloat16).cpu()
 
     def encode(self, prompts):
         prompts = [prompts] if isinstance(prompts, str) else list(prompts)
@@ -488,4 +488,4 @@ class MOSSTextEncoder:
             layer.to(self.device)
             xs = [layer(x, c, s) for x, (c, s) in zip(xs, ropes)]
             layer.to("meta" if self.from_file else "cpu")
-        return [m.norm(x)[0].to(torch.bfloat16).cpu() for x in xs]
+        return [m.norm(x)[0].to(torch.float16 if self.dtype == torch.float16 else torch.bfloat16).cpu() for x in xs]

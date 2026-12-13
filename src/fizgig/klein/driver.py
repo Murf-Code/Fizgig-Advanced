@@ -47,6 +47,7 @@ def _is_fp8_file(path) -> bool:
 
 
 class KleinDriver(FamilyDriver):
+    fp16_reference = True
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
@@ -54,7 +55,7 @@ class KleinDriver(FamilyDriver):
         INT8 / NF4 requantise from it."""
         from fizgig.klein.model_utils import KLEIN_MODEL_INFO, load_dit
         dit = load_dit(device=device, model_version_info=KLEIN_MODEL_INFO["klein-base-9b"], dit_path=path,
-                       attn_mode="torch", split_attn=False, loading_device=device, dit_weight_dtype=DTYPE)
+                       attn_mode="torch", split_attn=False, loading_device=device, dit_weight_dtype=self.execution_dtype(DTYPE))
         return dit.eval().requires_grad_(False)
 
     def auto_uncompiled_precision(self, dit_path, precision):
@@ -89,7 +90,8 @@ class KleinDriver(FamilyDriver):
         --fp8_text_encoder, its default): about 8 GB instead of 16."""
         from fizgig.families.quant import free_vram_gb
         from fizgig.klein.model_utils import load_text_encoder
-        dtype = torch.float8_e4m3fn if free_vram_gb() < 19.5 else DTYPE
+        dtype = (torch.float8_e4m3fn if free_vram_gb() < 19.5 and not self.execution_policy.needs_loss_scaling
+                 else self.execution_dtype(DTYPE))
         return load_text_encoder(path, dtype=dtype, device=device, disable_mmap=True)
 
     def unload_text_encoder(self, te):
@@ -143,7 +145,7 @@ class KleinDriver(FamilyDriver):
     @torch.no_grad()
     def encode_text(self, te, captions):
         dev = te.device
-        ac = DTYPE if te.dtype.itemsize == 1 else te.dtype
+        ac = self.execution_dtype(DTYPE) if te.dtype.itemsize == 1 else te.dtype
         with torch.autocast(device_type=dev.type, dtype=ac):
             ctx = te(list(captions)).cpu()                                        # (B, 512, 12288)
         return [{"ctx_vec": c} for c in ctx]
@@ -200,7 +202,7 @@ class KleinDriver(FamilyDriver):
             x, x_ids = torch.cat((x, ref_tok), dim=1), torch.cat((x_ids, ref_ids), dim=1)
         guidance = torch.full((b,), 1.0, device=device, dtype=torch.float32)
         ts = (t.to(device=device, dtype=torch.float32) * 1000.0 + 1) / 1000.0
-        with torch.autocast(device_type=device.type, dtype=DTYPE):
+        with torch.autocast(device_type=device.type, dtype=self.execution_dtype(DTYPE)):
             pred = dit(x=x, x_ids=x_ids, timesteps=ts, ctx=ctx, ctx_ids=ctx_ids, guidance=guidance)
         if keep is not None:
             return pred[:, :n]
@@ -315,7 +317,7 @@ class KleinDriver(FamilyDriver):
         width, height = self._grid(width, height)
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         g = torch.Generator(device=dev).manual_seed(int(seed))
-        return torch.randn((1, 128, height // 16, width // 16), generator=g, device=dev, dtype=DTYPE).float().cpu()
+        return torch.randn((1, 128, height // 16, width // 16), generator=g, device=dev, dtype=self.execution_dtype(DTYPE)).float().cpu()
 
     def pad_conditioning(self, conds):
         """Prompt travel: every Klein prompt is the encoder's fixed 512 padded tokens, so the shapes already match."""
@@ -334,34 +336,34 @@ class KleinDriver(FamilyDriver):
             device = torch.device("cuda")
         width, height = self._grid(width, height)
         opts = dict(options)
-        lat = (noise if noise is not None else self.initial_noise(seed, width, height)).to(device, DTYPE)
+        lat = (noise if noise is not None else self.initial_noise(seed, width, height)).to(device, self.execution_dtype(DTYPE))
         x, x_ids = prc_img(lat)
         ctx = cond["ctx_vec"]
-        ctx, ctx_ids = prc_txt((ctx[None] if ctx.dim() == 2 else ctx).to(device, DTYPE))
+        ctx, ctx_ids = prc_txt((ctx[None] if ctx.dim() == 2 else ctx).to(device, self.execution_dtype(DTYPE)))
         guided = cfg > 1.0 and neg_cond is not None
         if guided:
             nctx = neg_cond["ctx_vec"]
-            nctx, nctx_ids = prc_txt((nctx[None] if nctx.dim() == 2 else nctx).to(device, DTYPE))
+            nctx, nctx_ids = prc_txt((nctx[None] if nctx.dim() == 2 else nctx).to(device, self.execution_dtype(DTYPE)))
         ref_tok, ref_ids = self._refs(refs, device)
         if ref_tok is not None:
-            ref_tok = ref_tok.to(DTYPE)
+            ref_tok = ref_tok.to(self.execution_dtype(DTYPE))
         if sigmas is not None and len(sigmas) == steps:
             ts = [float(s) for s in sigmas] + [0.0]
         elif opts.get("schedule") == "simple":
             ts = get_simple_euler_schedule(steps, float(opts.get("shift", 2.02)))
         else:
             ts = get_schedule(steps, x.shape[1], opts.get("flow_shift"))
-        g = torch.full((1,), float(opts.get("guidance", 1.0)), device=device, dtype=DTYPE)
+        g = torch.full((1,), float(opts.get("guidance", 1.0)), device=device, dtype=self.execution_dtype(DTYPE))
         if hasattr(dit, "prepare_block_swap_before_forward"):
             dit.prepare_block_swap_before_forward()
         n = x.shape[1]
         for i, (tc, tp) in enumerate(zip(ts[:-1], ts[1:])):
             if on_step is not None:
                 on_step(i, len(ts) - 1)
-            tv = torch.full((1,), tc, dtype=DTYPE, device=device)
+            tv = torch.full((1,), tc, dtype=self.execution_dtype(DTYPE), device=device)
             xin, xin_ids = (torch.cat((x, ref_tok), 1), torch.cat((x_ids, ref_ids), 1)) if ref_tok is not None \
                 else (x, x_ids)
-            with torch.autocast(device_type=device.type, dtype=DTYPE):
+            with torch.autocast(device_type=device.type, dtype=self.execution_dtype(DTYPE)):
                 pred = dit(x=xin, x_ids=xin_ids, timesteps=tv, ctx=ctx, ctx_ids=ctx_ids,
                            guidance=None if guided else g)
                 if guided:
@@ -419,7 +421,7 @@ class KleinDriver(FamilyDriver):
         device = torch.device(device)
         loading = torch.device("cpu") if n else device
         m = load_dit(device=device, model_version_info=KLEIN_MODEL_INFO["klein-9b"], dit_path=path,
-                     attn_mode="torch", split_attn=False, loading_device=loading, dit_weight_dtype=DTYPE)
+                     attn_mode="torch", split_attn=False, loading_device=loading, dit_weight_dtype=self.execution_dtype(DTYPE))
         if int8:
             from fizgig.klein.model import FP8_OPTIMIZATION_EXCLUDE_KEYS, FP8_OPTIMIZATION_TARGET_KEYS
             from fizgig.modules.int8 import apply_int8_quantization

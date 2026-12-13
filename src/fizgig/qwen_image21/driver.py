@@ -25,11 +25,12 @@ logger = logging.getLogger(__name__)
 
 
 class QwenImage21Driver(FamilyDriver):
+    fp16_reference = True
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from fizgig.qwen_image21.model import load_qwen21_dit
-        return load_qwen21_dit(path, device=device).eval().requires_grad_(False)
+        return load_qwen21_dit(path, device=device, dtype=self.compute_dtype).eval().requires_grad_(False)
 
     def load_planned(self, path, device, precision, blocks_to_swap):
         """A ComfyUI int8 ConvRot file (the Turbo's): its own int8 weights, as stored - the precision is the file's.
@@ -41,9 +42,9 @@ class QwenImage21Driver(FamilyDriver):
         swap = min(int(blocks_to_swap or 0), self.max_blocks_to_swap())
         if swap <= 0:
             logger.info(f"[precision] {os.path.basename(path)}: int8 ConvRot, as stored")
-            return load_qwen21_dit(path, device=device).eval().requires_grad_(False), 0
+            return load_qwen21_dit(path, device=device, dtype=self.compute_dtype).eval().requires_grad_(False), 0
         from fizgig.families import quant
-        dit = load_qwen21_dit(path, device="cpu", keep_convrot=False).eval().requires_grad_(False)
+        dit = load_qwen21_dit(path, device="cpu", dtype=self.compute_dtype, keep_convrot=False).eval().requires_grad_(False)
         quant.quantize(dit, self, "int8", device, store_device="cpu")
         self.enable_block_swap(dit, swap, device, False)
         logger.info(f"[precision] {os.path.basename(path)}: decoded to INT8 with {swap} blocks streamed")
@@ -124,14 +125,14 @@ class QwenImage21Driver(FamilyDriver):
 
     def load_vae(self, path, device):
         from fizgig.qwen_image21.vae import load_qwen21_vae
-        return load_qwen21_vae(path, device=device)
+        return load_qwen21_vae(path, device=device, dtype=torch.float32 if self.execution_policy.needs_loss_scaling else torch.bfloat16)
 
     def load_text_encoder(self, path, device):
         """Text-only (no LM head or vision tower): bf16 when it fits the free VRAM with room to run, else INT8 -
         about 8 GB, which fits a 10 GB card."""
         from fizgig.qwen_image21.embedder import Qwen21TextEncoder
         from fizgig.families.quant import free_vram_gb
-        return Qwen21TextEncoder(path, device=device, int8=free_vram_gb() < 19.5)
+        return Qwen21TextEncoder(path, device=device, dtype=self.compute_dtype, int8=free_vram_gb() < 19.5)
 
     supports_references = True
 
@@ -139,7 +140,7 @@ class QwenImage21Driver(FamilyDriver):
         """With its vision tower (about 1 GB more than load_text_encoder's)."""
         from fizgig.qwen_image21.embedder import Qwen21TextEncoder
         from fizgig.families.quant import free_vram_gb
-        return Qwen21TextEncoder(path, device=device, int8=free_vram_gb() < 21.0, vision=True)
+        return Qwen21TextEncoder(path, device=device, dtype=self.compute_dtype, int8=free_vram_gb() < 21.0, vision=True)
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -158,11 +159,11 @@ class QwenImage21Driver(FamilyDriver):
             a if a.shape[-1] == 4 else np.concatenate([a, np.full_like(a[..., :1], 255)], -1))) for a in images])
         x = x.permute(0, 3, 1, 2).float().div(127.5).sub(1.0)
         p = next(vae.parameters())
-        return [z.to(torch.bfloat16).cpu() for z in S.encode_image(vae, x.to(p.device, p.dtype))]
+        return [z.to(self.compute_dtype).cpu() for z in S.encode_image(vae, x.to(p.device, p.dtype))]
 
     @torch.no_grad()
     def encode_text(self, te, captions):
-        return [{"hidden_states": h.to(torch.bfloat16).cpu()} for h in te.encode(captions)]
+        return [{"hidden_states": h.to(self.compute_dtype).cpu()} for h in te.encode(captions)]
 
     @torch.no_grad()
     def encode_text_with_references(self, te, captions, references):
@@ -172,7 +173,7 @@ class QwenImage21Driver(FamilyDriver):
         for cap, imgs in zip(captions, references):
             # the vision pass sees a transparent before-image on white (its latent keeps the alpha)
             h, m = te.encode_with_references(cap, [flatten(Image.fromarray(np.ascontiguousarray(a))) for a in imgs])
-            out.append({"hidden_states": h.to(torch.bfloat16).cpu(), "ref_mask": m.cpu()})
+            out.append({"hidden_states": h.to(self.compute_dtype).cpu(), "ref_mask": m.cpu()})
         return out
 
     @staticmethod
@@ -220,7 +221,7 @@ class QwenImage21Driver(FamilyDriver):
             xt, shapes = torch.cat([ref_tokens, xt], dim=1), ref_shapes + shapes
         elif ref_mask is not None and ref_mask.any():
             raise RuntimeError("edit conditioning without its reference latents - re-cache the latents")
-        tt = torch.tensor([t], device=device, dtype=torch.bfloat16)
+        tt = torch.tensor([t], device=device, dtype=self.compute_dtype)
         if thin and loss_mask is not None:
             selection = loss_mask if thinning_mask is None else thinning_mask
             if selection.ndim == 5 and selection.shape[2] == 1:
@@ -233,7 +234,7 @@ class QwenImage21Driver(FamilyDriver):
                     frac * 100, total if keep is None else keep.numel(), total)
             if keep is not None:
                 def run():
-                    return dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes],
+                    return dit(xt.to(self.compute_dtype), enc.to(self.compute_dtype), tt, [shapes],
                                img_mask, enc_mask, token_keep=keep)[:, -keep.numel():].float()
                 target = (noise - x0).index_select(1, keep)
                 weights = S.pack(loss_mask.to(device).float()).mean(-1).index_select(1, keep)
@@ -243,9 +244,9 @@ class QwenImage21Driver(FamilyDriver):
                 if base is not None:
                     loss = with_prior(loss, prior, base, (pred - base).square().mean(-1), weights)
                 return loss, {"t": t}
-        base = prior_base(prior, loss_mask, lambda: dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes],
+        base = prior_base(prior, loss_mask, lambda: dit(xt.to(self.compute_dtype), enc.to(self.compute_dtype), tt, [shapes],
                                                          img_mask, enc_mask)[:, -n:])
-        pred = dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [shapes], img_mask, enc_mask)[:, -n:]
+        pred = dit(xt.to(self.compute_dtype), enc.to(self.compute_dtype), tt, [shapes], img_mask, enc_mask)[:, -n:]
         w = None
         if diff_ref is not None and diff_weight > 0.0:
             # slider disentanglement: tokens where the two poles differ count more (Krea 2's formula)
@@ -297,8 +298,8 @@ class QwenImage21Driver(FamilyDriver):
         enc, enc_mask = cond["hidden_states"].to(device), cond["mask"].to(device)
         L = enc.shape[1]
         img_mask = torch.cat([torch.zeros(L, dtype=torch.bool), torch.ones(n // 4, dtype=torch.bool)])[None].to(device)
-        tt = torch.tensor(ts, device=device, dtype=torch.bfloat16)
-        pred = dit(xt.to(torch.bfloat16), enc.to(torch.bfloat16), tt, [[(1, h, w)]], img_mask, enc_mask)[:, -n:]
+        tt = torch.tensor(ts, device=device, dtype=self.compute_dtype)
+        pred = dit(xt.to(self.compute_dtype), enc.to(self.compute_dtype), tt, [[(1, h, w)]], img_mask, enc_mask)[:, -n:]
         mw = None if loss_mask is None else S.pack(loss_mask.to(device).float()).mean(dim=-1)
         per = picture_losses((pred.float() - (noise - x0)).pow(2).mean(dim=-1), mw)
         return per.mean(), {"t": sum(ts) / len(ts), "per": per, "ts": [float(v) for v in ts]}
@@ -324,8 +325,8 @@ class QwenImage21Driver(FamilyDriver):
         n = h * w
         device = state["xt"].device
         enc, img_mask, enc_mask = S.model_inputs(cond["hidden_states"][0], n, device)
-        tt = torch.tensor([state["t"]], device=device, dtype=torch.bfloat16)
-        return dit(state["xt"].to(torch.bfloat16), enc.to(torch.bfloat16), tt, [[(1, h, w)]], img_mask,
+        tt = torch.tensor([state["t"]], device=device, dtype=self.compute_dtype)
+        return dit(state["xt"].to(self.compute_dtype), enc.to(self.compute_dtype), tt, [[(1, h, w)]], img_mask,
                    enc_mask)[:, -n:]
 
     # ---- sampling -------------------------------------------------------------------------------
@@ -344,7 +345,7 @@ class QwenImage21Driver(FamilyDriver):
         if sigmas is not None and len(sigmas) != steps:
             sigmas = None                   # an explicit schedule only applies at its own step count
         return S.sample(dit, cond["hidden_states"], height, width, steps=steps, seed=seed, cfg=cfg, neg_emb=neg,
-                        device=device, sigmas=sigmas, shift_terminal=shift_terminal,
+                        device=device, dtype=self.compute_dtype, sigmas=sigmas, shift_terminal=shift_terminal,
                         dynamic_shift=bool(opts.get("dynamic_shift", True)), noise=noise, on_step=on_step,
                         text_mask=cond.get("mask"), neg_mask=neg_mask, ref_latents=refs or None,
                         ref_mask=cond.get("ref_mask"), neg_ref_mask=neg_cond.get("ref_mask") if neg is not None else None)

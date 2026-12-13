@@ -145,6 +145,7 @@ class Fibo2Driver(FamilyDriver):
         the flag (or a load_planned) before the shared layer would leave the file alone.
     """
 
+    fp16_reference = True
     _te_processor = None        # the Qwen3-VL processor, resolved when the encoder is loaded
 
     def load_dit(self, path, device):
@@ -246,8 +247,13 @@ class Fibo2Driver(FamilyDriver):
                              f"shards or the index.json - got {path}")
         from fizgig.krea2.safetensors_utils import ShardedSafeOpen
         sharded = ShardedSafeOpen(d)
-        sd = {k: sharded.get_tensor(k).to(device) for k in sharded.keys()}
+        sd = {k: self._checkpoint_tensor(sharded.get_tensor(k), device) for k in sharded.keys()}
         return sd
+
+    def _checkpoint_tensor(self, tensor, device):
+        if self.execution_policy.needs_loss_scaling and tensor.is_floating_point():
+            return tensor.to(device=device, dtype=torch.float16)
+        return tensor.to(device)
 
     def _unfuse(self, k, t):
         """One tensor of a single-file checkpoint -> (name, tensor) pairs in the diffusers layout the model
@@ -319,9 +325,9 @@ class Fibo2Driver(FamilyDriver):
                     # it; the planner's INT8 then quantises it again its own way
                     from fizgig.minimax.convrot import dequantize_comfy, parse_comfy_quant
                     t = dequantize_comfy(t, f.get_tensor(base + ".weight_scale").float().reshape(-1, 1),
-                                         parse_comfy_quant(f.get_tensor(base + ".comfy_quant")))
+                                         parse_comfy_quant(f.get_tensor(base + ".comfy_quant")), out_dtype=self.compute_dtype)
                 for name, part in self._unfuse(k, t):
-                    if self._assign(model, name, part.to(tgt)):
+                    if self._assign(model, name, self._checkpoint_tensor(part, tgt)):
                         filled.add(name)
                     else:
                         unknown.append(name)
@@ -385,7 +391,7 @@ class Fibo2Driver(FamilyDriver):
         # the weights go straight onto the target device: staging a 4B encoder through CPU and copying it over
         # afterwards is what made the load crawl. lm_head stays: the Fibo 2.0 pipeline itself runs the full
         # model with output_hidden_states=True, so the forward needs it to be callable.
-        model = _load_qwen3_vl_model(path, dtype=torch.bfloat16, device=device)
+        model = _load_qwen3_vl_model(path, dtype=self.compute_dtype, device=device)
         self._te_processor = from_pretrained_cache_first(
             AutoProcessor, _resolve_tokenizer_source(path, QWEN3_VL_4B_INSTRUCT_REPO_ID))
         return model.to(device).eval().requires_grad_(False)
@@ -695,7 +701,7 @@ class Fibo2Driver(FamilyDriver):
         if refs is not None:
             # the perceiver's context latents, as the pipeline's context_latents (edit references)
             cond = dict(cond)
-            cond["context_latents"] = [r.to(torch.bfloat16) for r in refs]
+            cond["context_latents"] = [r.to(self.compute_dtype) for r in refs]
         schedule = self._schedule(steps, x, sigmas=sigmas, options=options)
         for i, (s_cur, s_next) in enumerate(zip(schedule[:-1], schedule[1:])):
             if on_step is not None:

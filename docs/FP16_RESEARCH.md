@@ -144,3 +144,18 @@ resolved execution in logs, saves resolved precision and scaler state in its
 resume metadata, and validates the saved precision before loading. The actual
 update closure has an overflow regression test. SDXL conditioning and Z-Image
 miniature graph tests are added. Real FP16 live admission remains disabled.
+
+## Phase 5 — additional family reference paths
+
+Anima variants, FLUX Klein, FLUX 3, MOSS-Image, Qwen-Image 2.1 and Fibo 2 now
+route their reference model load/compute/conditioning through the per-driver
+precision policy. Native ConvRot INT8 avoids overflow in the unscaled
+FP16 dot product; its FP16 backward uses a correctness-first FP32 path, not
+an optimized SM75 kernel. FLUX 3 packing and sampling accept explicit dtype.
+Tests include reference dispatch for these seven entries and miniature MOSS,
+Qwen, Fibo graphs. Initial Z-Image test overflowed at scale 4096, so its test
+now requires real recovery from overflow with bounded scale backoff, not a
+forced passing scale. New results must be reviewed before claiming success.
+MiniMax H3 / H3 Image, Vimoo and ACE-Step still require adaptation. The live
+admission guard stays in place; cache, full training and GPU qualification
+remain separate from these CPU reference paths.

@@ -59,12 +59,13 @@ def mu_for_clean_share(pct):
 
 
 class MOSSImageDriver(FamilyDriver):
+    fp16_reference = True
     _plain_reads = False         # load_dit's file read: plain reads (the preview checkpoint, beside the training model)
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from fizgig.moss_image.model import load_moss_dit
-        return load_moss_dit(path, device=device, plain=self._plain_reads).eval().requires_grad_(False)
+        return load_moss_dit(path, device=device, dtype=self.compute_dtype, plain=self._plain_reads).eval().requires_grad_(False)
 
     # ---- training previews on the SFT checkpoint (train_preview_checkpoint; after @Murf-Code, PR #195) -------------
     def park_for_preview(self, dit, device):
@@ -153,7 +154,7 @@ class MOSSImageDriver(FamilyDriver):
         tok = ensure_chat_template(self.from_pretrained(AutoTokenizer, TOKENIZER_REPO, subfolder="tokenizer"))
         stream = free_vram_gb() < 18.0
         # streamed on a computer without the RAM to hold it (16 / 24 GB): read from the file, a layer at a time
-        return MOSSTextEncoder(path, device=device, stream=stream, tokenizer=tok,
+        return MOSSTextEncoder(path, device=device, dtype=self.compute_dtype, stream=stream, tokenizer=tok,
                                keep_in_ram=self.keep_text_encoder, from_file=stream and from_file_wanted())
 
     def text_encoder_gb(self, path):

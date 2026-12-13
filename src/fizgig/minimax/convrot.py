@@ -226,7 +226,14 @@ class _Int8RotLinearFn(torch.autograd.Function):
         # materialized at all, which is the 308 MB-per-layer transient this Function exists to
         # avoid. Structurally this is also what ComfyUI's int8 kernel does: accumulate, then
         # apply the fp32 scale.
-        y = torch.nn.functional.linear(xr, qdata.to(dt))
+        if dt == torch.float16:
+            # The unscaled integer-code dot product can exceed FP16 even
+            # when its correctly scaled result is small.
+            from fizgig.training.execution_precision import fp16_matmul_fp32_output
+            y = fp16_matmul_fp32_output(xr.reshape(-1, xr.shape[-1]), qdata.to(dt).t())
+            y = y.reshape(*xr.shape[:-1], qdata.shape[0])
+        else:
+            y = torch.nn.functional.linear(xr, qdata.to(dt))
         y = (y.float() * wscale.reshape(-1).float()).to(dt)
         return y if bias is None else y + bias.to(dt)
 
@@ -245,6 +252,15 @@ class _Int8RotLinearFn(torch.autograd.Function):
                 print(f"[convrot] W8A16 backward kernel failed ({type(_ke).__name__}: {_ke}) — "
                       "falling back to the eager backward for the rest of the run.", flush=True)
                 gx = None
+        if gx is None and ctx.dt == torch.float16:
+            # Correctness reference: avoid premature rounding of scaled
+            # gradients and of the inverse rotation's input.
+            with torch.autocast(grad_out.device.type, enabled=False):
+                gs = grad_out.float() * wscale.reshape(-1).float()
+                gx = gs @ qdata.float()
+                if ctx.rot > 1:
+                    gx = rotate(gx, ctx.rot)
+            return gx.to(grad_out.dtype), None, None, None, None, None
         if gx is None:
             gs = (grad_out.float() * wscale.reshape(-1).float()).to(ctx.dt)
             gx = gs @ qdata.to(ctx.dt)                     # [..., out] @ [out, in]

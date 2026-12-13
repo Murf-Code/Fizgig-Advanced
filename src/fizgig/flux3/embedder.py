@@ -31,6 +31,7 @@ class Flux3TextEncoder:
         from fizgig.utils.hf_cache import from_pretrained_cache_first
 
         self.device = torch.device(device)
+        self.dtype = dtype
         model = _load_qwen3_vl_model(model_path, dtype=dtype, device="cpu")
         model.lm_head = None
         model.model.visual = None
@@ -71,7 +72,7 @@ class Flux3TextEncoder:
                                position_ids=positions[None].expand(4, -1, -1), output_hidden_states=True,
                                use_cache=False)
         stacked = torch.stack([out.hidden_states[k] for k in OUTPUT_LAYERS], dim=1)  # (1, 8, L, 2560)
-        return stacked.permute(0, 2, 1, 3).reshape(length, -1).to(torch.bfloat16).cpu()
+        return stacked.permute(0, 2, 1, 3).reshape(length, -1).to(torch.float16 if getattr(self, "dtype", None) == torch.float16 else torch.bfloat16).cpu()
 
     def encode(self, prompts):
         prompts = [prompts] if isinstance(prompts, str) else list(prompts)

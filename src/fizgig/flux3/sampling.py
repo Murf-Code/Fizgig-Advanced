@@ -58,7 +58,7 @@ def to_latents(tokens: torch.Tensor, h: int, w: int) -> torch.Tensor:
     return tokens.reshape(h, w, -1).permute(2, 0, 1)
 
 
-def pack(samples) -> Packed:
+def pack(samples, dtype=torch.bfloat16) -> Packed:
     """samples[s] = [text, image_cond or None, image], each a (tokens, ids) pair (pipeline.py pack)."""
     data = {m: [] for m in MODES}
     ids = {m: [] for m in MODES}
@@ -74,49 +74,49 @@ def pack(samples) -> Packed:
             mode_indices[mode].append((start, counts[mode]))
     device = samples[0][0][0].device
     cat = lambda parts, width, dtype: torch.cat(parts) if parts else torch.zeros((0, width), device=device, dtype=dtype)
-    data = {m: cat(data[m], IN_CHANNELS[m], torch.bfloat16) for m in MODES}
+    data = {m: cat(data[m], IN_CHANNELS[m], dtype) for m in MODES}
     ids = {m: cat(ids[m], 4, torch.float32) for m in MODES}
     return Packed(data=data, ids=ids, mode_indices=mode_indices,
-                  timesteps={m: torch.zeros(data[m].shape[0], device=device, dtype=torch.bfloat16) for m in MODES})
+                  timesteps={m: torch.zeros(data[m].shape[0], device=device, dtype=dtype) for m in MODES})
 
 
-def text_item(tokens: torch.Tensor, device):
+def text_item(tokens: torch.Tensor, device, dtype=torch.bfloat16):
     """Cached text tokens (L, 20480) or (1, L, 20480) -> the (tokens, ids) pair pack() takes."""
     t = tokens[0] if tokens.dim() == 3 else tokens
-    return t.to(device, torch.bfloat16), text_ids(t.shape[0], device)
+    return t.to(device, dtype), text_ids(t.shape[0], device)
 
 
-def initial_noise(seed: int, height: int, width: int) -> torch.Tensor:
+def initial_noise(seed: int, height: int, width: int, dtype=torch.bfloat16) -> torch.Tensor:
     """The reference's start for this seed: (h * w, 128) on CPU, bf16 values held in fp32."""
     h, w = height // DOWNSAMPLING_RATIO, width // DOWNSAMPLING_RATIO
     noise = torch.randn((h * w, IN_CHANNELS["image"]), generator=torch.Generator().manual_seed(seed))
-    return noise.to(torch.bfloat16).float()
+    return noise.to(dtype).float()
 
 
 @torch.no_grad()
 def sample(dit, txt, height, width, *, steps, seed, cfg=1.0, neg_txt=None, noise=None, on_step=None,
-           sigmas=None, alpha=ALPHA, refs=None):
+           sigmas=None, alpha=ALPHA, refs=None, dtype=torch.bfloat16):
     """-> denoised image tokens (h * w, 128), fp32. txt / neg_txt: cached text tokens. refs: list of
     (128, rh, rw) reference latents (edit), or None."""
     if height % DOWNSAMPLING_RATIO or width % DOWNSAMPLING_RATIO:
         raise ValueError(f"width and height must be multiples of {DOWNSAMPLING_RATIO}")
     device = next(dit.parameters()).device
     h, w = height // DOWNSAMPLING_RATIO, width // DOWNSAMPLING_RATIO
-    x = (initial_noise(seed, height, width) if noise is None else noise.float()).to(device)
+    x = (initial_noise(seed, height, width, dtype) if noise is None else noise.float()).to(device)
     ids = image_ids(h, w, device)
     cond = None
     if refs:
-        toks = [to_tokens(r).to(device, torch.bfloat16) for r in refs]
+        toks = [to_tokens(r).to(device, dtype) for r in refs]
         rids = [image_ids(r.shape[-2], r.shape[-1], device, ref_index=i) for i, r in enumerate(refs)]
         cond = (torch.cat(toks), torch.cat(rids))
     sched = torch.tensor(sigmas, dtype=torch.float32) if sigmas is not None else schedule(steps, alpha)
     if sched[-1] != 0.0:
         sched = torch.cat([sched, sched.new_zeros(1)])
     use_cfg = (not dit.flow_map) and neg_txt is not None and cfg != 1.0
-    text = [text_item(neg_txt, device), text_item(txt, device)] if use_cfg else [text_item(txt, device)]
-    packed = pack([[t, cond, (x, ids)] for t in text])
+    text = [text_item(neg_txt, device, dtype), text_item(txt, device, dtype)] if use_cfg else [text_item(txt, device, dtype)]
+    packed = pack([[t, cond, (x, ids)] for t in text], dtype=dtype)
     n = len(sched) - 1
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=x.is_cuda):
+    with torch.autocast(x.device.type, dtype=dtype, enabled=x.is_cuda or dtype == torch.float16):
         for step in range(n):
             if on_step is not None:
                 on_step(step, n)

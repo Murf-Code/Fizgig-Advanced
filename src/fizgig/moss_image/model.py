@@ -247,7 +247,7 @@ class MOSSImageDiT(nn.Module):
     def _io_dtype(self, lin):
         lin = getattr(lin, "base", lin)                 # a LoRA-wrapped Linear (a full-model difference wraps this one)
         dt = lin.weight.dtype
-        return dt if dt.is_floating_point else torch.bfloat16
+        return dt if dt.is_floating_point else getattr(self, "_execution_dtype", torch.bfloat16)
 
     def forward(self, hidden_states, timestep, encoder_hidden_states, encoder_attention_mask=None, skip_layers=(), token_keep=None):
         """hidden_states [B, 128, h, w] (normalised packed latents), timestep [B] or scalar on the reference's
@@ -432,6 +432,7 @@ def load_moss_dit(path, device="cuda", dtype=torch.bfloat16, config=None, plain=
     if missing or unexpected:
         raise ValueError(f"MOSS-Image DiT keys mismatch: missing {missing[:8]} ({len(missing)}), "
                          f"unexpected {unexpected[:8]} ({len(unexpected)})")
+    model._execution_dtype = dtype
     return model.to(device)
 
 

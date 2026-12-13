@@ -28,7 +28,7 @@ jobs:
         env:
           PYTHONPATH: src
         run: |
-          python -m pytest -q checks/test_execution_precision.py checks/test_refined_int4_runtime.py checks/test_fp16_transaction.py
+          python -m pytest -q checks/test_execution_precision.py checks/test_refined_int4_runtime.py checks/test_fp16_transaction.py checks/test_fp16_family_reference.py checks/test_slider_anchors.py
       - name: FP16 and BF16 miniature Krea 2 replay
         env:
           PYTHONPATH: src

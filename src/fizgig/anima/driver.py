@@ -97,7 +97,8 @@ def _tokenizers():
 class _TextEncoder:
     """Qwen3 0.6B (base) from its single file, with the Qwen and T5 tokenizers."""
 
-    def __init__(self, path, device):
+    def __init__(self, path, device, dtype=None):
+        self.dtype = DTYPE if dtype is None else dtype
         from safetensors.torch import load_file
         from transformers import Qwen3Config, Qwen3Model
         self.tok, self.t5 = _tokenizers()
@@ -117,7 +118,7 @@ class _TextEncoder:
             q = self.tok(cap, add_special_tokens=False, truncation=True, max_length=CONTEXT_LEN).input_ids or [QWEN_PAD]
             h = self.model(input_ids=torch.tensor([q], device=self.device)).last_hidden_state[0]
             t5 = self.t5(cap, truncation=True, max_length=CONTEXT_LEN).input_ids or [T5_EOS]
-            out.append({"qwen": h.to(DTYPE).cpu(), "t5_ids": torch.tensor(t5, dtype=torch.int64)})
+            out.append({"qwen": h.to(self.dtype).cpu(), "t5_ids": torch.tensor(t5, dtype=torch.int64)})
         return out
 
     def unload(self):
@@ -131,6 +132,7 @@ from fizgig.training.frozen_block_stream import FrozenBlockStreamDriver
 
 
 class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
+    fp16_reference = True
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
@@ -148,7 +150,7 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
                                + (f" - pick {other} on the Training tab." if other else "."))
         with init_empty_weights():
             dit = Anima(**{**DIT_CONFIG, "num_blocks": n})
-        sd = {_strip(k): v.to(DTYPE) for k, v in load_file(path).items()}
+        sd = {_strip(k): v.to(self.execution_dtype(DTYPE)) for k, v in load_file(path).items()}
         missing, unexpected = dit.load_state_dict(sd, strict=False, assign=True)
         missing = [k for k in missing if not any(b in k for b in ("seq", "dim_spatial_range", "dim_temporal_range",
                                                                   "inv_freq"))]
@@ -165,10 +167,12 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
 
     def load_vae(self, path, device):
         from fizgig.krea2.vae_loader import load_vae
+        if self.execution_policy.needs_loss_scaling:
+            return load_vae(path, input_channels=3, device="cpu", disable_mmap=True).to(device=device, dtype=torch.float32)
         return load_vae(path, input_channels=3, device=device, disable_mmap=True).to(device)
 
     def load_text_encoder(self, path, device):
-        return _TextEncoder(path, device)
+        return _TextEncoder(path, device, self.execution_dtype(DTYPE))
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -193,21 +197,32 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
 
     # ---- the model call -------------------------------------------------------------------------
     @staticmethod
-    def _context(dit, cond, device):
-        qwen = _batched("qwen", cond["qwen"]).to(device, DTYPE)
+    def _context(dit, cond, device, dtype=None):
+        qwen = _batched("qwen", cond["qwen"]).to(device, DTYPE if dtype is None else dtype)
         ids = _batched("t5_ids", cond["t5_ids"]).to(device).long()
         ctx = dit.llm_adapter(qwen, ids)
         if ctx.shape[1] < CONTEXT_LEN:
             ctx = F.pad(ctx, (0, 0, 0, CONTEXT_LEN - ctx.shape[1]))
         return ctx
 
+    def _context_for_execution(self, dit, cond, device):
+        if self.execution_policy.needs_loss_scaling:
+            return self._context(dit, cond, device, torch.float16)
+        return self._context(dit, cond, device)
+
+    def _anima_forward(self, dit, x, t, ctx, **kwargs):
+        if self.execution_policy.needs_loss_scaling:
+            with torch.autocast(x.device.type, dtype=torch.float16):
+                return dit.forward_mini_train_dit(x, t, ctx, **kwargs)
+        return dit.forward_mini_train_dit(x, t, ctx, **kwargs)
+
     def _velocity(self, dit, x, t, cond):
         """x (B, 16, 1, h, w), t (B,) in [0, 1] -> the predicted velocity (noise - x0), (B, 16, 1, h, w)."""
-        ctx = self._context(dit, cond, x.device)
+        ctx = self._context_for_execution(dit, cond, x.device)
         if ctx.shape[0] != x.shape[0]:
             ctx = ctx.expand(x.shape[0], -1, -1)
-        mask = torch.zeros(x.shape[0], 1, x.shape[-2], x.shape[-1], device=x.device, dtype=DTYPE)
-        return dit.forward_mini_train_dit(x.to(DTYPE), t.to(x.device, DTYPE)[:, None], ctx, padding_mask=mask)
+        mask = torch.zeros(x.shape[0], 1, x.shape[-2], x.shape[-1], device=x.device, dtype=self.execution_dtype(DTYPE))
+        return self._anima_forward(dit, x.to(self.execution_dtype(DTYPE)), t.to(x.device, self.execution_dtype(DTYPE))[:, None], ctx, padding_mask=mask)
 
     @staticmethod
     def _rows(x, p):
@@ -228,10 +243,10 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
             return None
         tgt = self._rows(target, p).index_select(0, keep)
         w = self._rows(loss_mask.float().to(xt.device)[:, :, None], p).index_select(0, keep)[..., 0].reshape(1, -1)
-        pad = torch.zeros(1, 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=DTYPE)
+        pad = torch.zeros(1, 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=self.execution_dtype(DTYPE))
         def run():
-            ctx = self._context(dit, cond, xt.device)
-            rows = dit.forward_mini_train_dit(xt.to(DTYPE), t.to(xt.device, DTYPE)[:, None], ctx,
+            ctx = self._context_for_execution(dit, cond, xt.device)
+            rows = self._anima_forward(dit, xt.to(self.execution_dtype(DTYPE)), t.to(xt.device, self.execution_dtype(DTYPE))[:, None], ctx,
                                               padding_mask=pad, token_keep=keep)
             return rows.float().reshape_as(tgt)
         base = prior_base(prior, loss_mask, run)
@@ -310,9 +325,9 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         t, noise = torch.cat(ts).to(x0.device), torch.cat(noises).to(x0.device)
         tb = t.view(-1, 1, 1, 1, 1)
         xt = (1 - tb) * x0 + tb * noise
-        ctx = torch.cat([self._context(dit, c, x0.device) for c in cond["items"]])
-        mask = torch.zeros(xt.shape[0], 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=DTYPE)
-        pred = dit.forward_mini_train_dit(xt.to(DTYPE), t.to(xt.device, DTYPE)[:, None], ctx,
+        ctx = torch.cat([self._context_for_execution(dit, c, x0.device) for c in cond["items"]])
+        mask = torch.zeros(xt.shape[0], 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=self.execution_dtype(DTYPE))
+        pred = self._anima_forward(dit, xt.to(self.execution_dtype(DTYPE)), t.to(xt.device, self.execution_dtype(DTYPE))[:, None], ctx,
                                           padding_mask=mask).float()
         mw = None if loss_mask is None else loss_mask.float().to(x0.device).flatten(1)
         per = picture_losses((pred - (noise - x0)).pow(2).mean(dim=1).flatten(1), mw)
@@ -390,7 +405,7 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         dev = next(vae.parameters()).device
         if latents.dim() == 4:
             latents = latents.unsqueeze(2)
-        pixels = vae.decode_to_pixels(latents.to(dev, torch.bfloat16))                # [0, 1], (B, C, H, W)
+        pixels = vae.decode_to_pixels(latents.to(dev, torch.float32 if self.execution_policy.needs_loss_scaling else torch.bfloat16))                # [0, 1], (B, C, H, W)
         arr = (pixels[0].float().permute(1, 2, 0).clamp(0, 1) * 255.0).round().byte().cpu().numpy()
         return Image.fromarray(arr)
 

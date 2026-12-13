@@ -291,12 +291,21 @@ def test_zimage_fp16_miniature_training_graph():
     x = torch.randn(1,16,8,8)
     cond = {"cap": torch.randn(5,24)}
     opt = torch.optim.AdamW(model.parameters(), lr=.001)
-    with torch.autocast("cpu", dtype=torch.float16):
-        loss, _ = driver.training_loss(model, x, cond, torch.Generator().manual_seed(12))
-    assert torch.isfinite(loss)
-    driver.backward_loss(loss)
     tx = driver._loss_scale_transaction
-    assert tx.prepare(opt)
-    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
-    opt.step()
-    tx.finish()
+    initial = [p.detach().clone() for p in model.parameters()]
+    # An overflow at a large initial scale is legitimate. Verify recovery
+    # without parameter mutation or an optimizer update during rejected steps.
+    for attempt in range(16):
+        with torch.autocast("cpu", dtype=torch.float16):
+            loss, _ = driver.training_loss(model, x, cond, torch.Generator().manual_seed(12))
+        assert torch.isfinite(loss)
+        driver.backward_loss(loss)
+        if tx.prepare(opt):
+            assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
+            opt.step()
+            tx.finish()
+            break
+        assert not opt.state
+        assert all(torch.equal(p, q) for p, q in zip(model.parameters(), initial))
+    else:
+        pytest.fail("FP16 Z-Image did not recover after dynamic scaling backoff")
