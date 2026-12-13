@@ -187,3 +187,14 @@ Inspect these files under the pilot's new Combined-* directory.
 - **images.zip** compares the two original dataset-tag probes at epoch 8 and all six arms at 10, 12 and 16. **rare/images.zip** compares epoch 8 and each final export on two rare-tag probes. If only one qualifying caption is available, two seeds use that caption. Score before opening each directory's unblind-key.json.
 - **crop-audit.json** gives source names, pilot frequencies, thresholds, boxes in pixels, scores, dropped tags and selected captions. Check that targeted crops actually changed and inspect uncertain tags. Cached latents and text tensors live in views. The source images and sidecars stay unchanged.
 - Each arm's **work/steps.jsonl** records source, view, loss, dimensions, swap count and timings. Compare fixed-noise validation and blind samples for retention. Training losses across different resolutions alone cannot establish retention.
+
+## Follow-up experiments after Combined
+
+Keep the current six-arm queue as the fixed baseline. Test each change independently from the same epoch 8 checkpoint. The aim is to identify what still needs work, locate the relevant region and use the cheapest resolution that preserves learned detail.
+
+1. **Identify underlearned features.** Track per-image loss trends on repeated fixed-noise probes at comparable timesteps and resolutions. Cross-check persistent errors against visible tags and matched samples. A rare tag may already be learned, and high loss can reflect a poor caption or mask.
+2. **Select crops using learning progress.** Compare rarity alone with rarity plus persistent loss. Use Crop Tool confidence to verify the target inside each candidate. Keep image exposure and crop counts matched, and log which regions change.
+3. **Adapt 1 MP reinforcement.** Compare fixed bursts with bursts triggered by sustained deterioration on the original retention probes. First match the full-resolution budget to isolate timing, then test changing the frequency.
+4. **Adapt resolution transitions.** Try stepping down when progress plateaus and retention is stable. Test a return to higher resolution when detail deteriorates. Log each decision, placement cost and time saved.
+
+Reserve independent images and seeds for final scoring so the controller cannot tune itself to the evaluation set. Compare blind detail and rare-feature scores, validation loss, elapsed training time and peak VRAM before combining successful changes.
