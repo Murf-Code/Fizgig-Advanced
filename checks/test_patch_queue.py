@@ -269,3 +269,76 @@ def test_caption_selection(tmp_path):
     (tmp_path / "2.caption").unlink()
     (tmp_path / "3.caption").unlink()
     assert dataset_prompts(tmp_path, cfg, tmp_path, [1, 2]) == [[texts[0], 1]]
+
+
+def test_swap_selection_and_reinforcement():
+    from fizgig.krea2 import swap_calibration as swap
+    def time_row(count, seconds, free=2**30, loss=.1):
+        return dict(swap=count, seconds=seconds, min_free=free, samples=[dict(loss=loss, norm=1.)])
+    rows = {"26": {g: time_row(26, 1.) for g in swap.GRIDS},
+            "20": {"100": time_row(20, .5, free=1), "75": time_row(20, .99),
+                   "50": time_row(20, .9), "25": time_row(20, .8)},
+            "14": {"25": time_row(14, .5, loss=2.)}}
+    profile = dict(swaps=swap.choose(rows))
+    assert profile["swaps"] == {"100": 26, "75": 26, "50": 20, "25": 20}
+    assert swap.count_for(profile, "Crops", 11) == 20
+    assert swap.count_for(profile, "Reinforced", 14) == 26
+
+
+def test_swap_round_trip_preserves_updates():
+    from fizgig.krea2.swap_calibration import change_swap
+    from fizgig.families.lora import FamilyLoRA
+    from fizgig.training.muon_me import MuonME
+
+    def run(counts):
+        torch.manual_seed(100)
+        driver = KREA2.load_driver()
+        driver.set_options({"training_method": "global_replay"})
+        model = _tiny_dit(layers=6).requires_grad_(False).train()
+        device = torch.device("cpu")
+        driver.enable_block_swap(model, 4, device, send_only=True)
+        net = FamilyLoRA(model, driver, device=device)
+        net.add_trainable(2, 2, blocks={b.id for b in driver.block_map(model)[0].blocks})
+        params = net.parameters()
+        opt = MuonME(params, lr=.00045)
+        cond = dict(hidden_states=torch.randn(3, 1, 16), attention_mask=torch.ones(3, dtype=torch.bool))
+        for count in counts:
+            opt.zero_grad(set_to_none=True)
+            change_swap(driver, model, params, count, device)
+            driver.training_loss(model, torch.randn(1, 2, 4, 4), cond, torch.Generator().manual_seed(123))
+            driver.backward_training_loss()
+            opt.step()
+        return [p.detach().clone() for p in params]
+    expected = run([4, 4, 4, 4])
+    actual = run([4, 3, 2, 4])
+    for left, right in zip(expected, actual):
+        torch.testing.assert_close(left, right, atol=0, rtol=0)
+
+
+def test_swap_benchmark_queue(setup, monkeypatch, tmp_path):
+    from fizgig.krea2 import swap_calibration as swap
+    source = tmp_path / "FaPS-20261212-test"
+    source.mkdir()
+    (source / "experiment.json").write_text(json.dumps(dict(folder=str(tmp_path))))
+    (source / "images.zip").touch()
+    (source / "cache").mkdir()
+    (source / "cache/ready.json").touch()
+    (source / "comparison.json").write_text(json.dumps(dict(arms={a: {"updates": 8} for a in "ABMCD"})))
+    work = source / "A/work"
+    work.mkdir(parents=True)
+    (work / "step-8.safetensors").touch()
+    with pytest.raises(ValueError, match="resume.pt"):
+        server._start_patch_queue({**setup, "swap_benchmark": True})
+    (work / "resume.pt").touch()
+    commands = []
+
+    def start(*args, pilot):
+        _, _, plan = patch_queue.launch_plan(pilot, server.BASE_DIR)
+        commands.extend(stage.cmd for stage in plan.stages)
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "_start_one", start)
+    response = server._start_patch_queue({**setup, "swap_benchmark": True})
+    assert response["ok"] and commands[0][3] == "swap-prepare"
+    assert [c[-1] for c in commands[1:]] == [str(n) for n in swap.COUNTS] + ["verify"]
+    assert Path(response["output"]).parent == source

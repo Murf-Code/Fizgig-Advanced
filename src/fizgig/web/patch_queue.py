@@ -54,6 +54,8 @@ def batch(folder, output, models, values, trigger):
 
 def launch_plan(item, repo):
     pilot = item["pilot"]
+    if pilot.get("experiment") == "swap-benchmark":
+        return swap_plan(item, repo)
     if pilot.get("experiment") == "staged":
         return staged_plan(item, repo)
     if pilot.get("experiment") == "patch-ratios":
@@ -221,3 +223,30 @@ def tagged_review(source):
     if review is None:
         raise ValueError("Run Compare FaPS exports with dataset tags first. Keep its complete Review folder.")
     return review
+
+
+def swap_batch(folder, output):
+    source, _ = _completed_pilot(folder, output, "A")
+    if not (source / "A/work/resume.pt").is_file():
+        raise ValueError("Choose a pilot with its epoch 8 A/work/resume.pt checkpoint.")
+    name = time.strftime("Swap-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    out = str(source / name)
+    return [dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=out,
+                 image_folder=folder, queued_at=time.strftime("%Y-%m-%d %H:%M"),
+                 values=dict(LORA_NAME=name, LORA_OUTPUT_DIR=out, FAMILY_PRECISION="INT8",
+                             KREA2_TRAINING_METHOD="Global replay", OPTIMIZER_TYPE="muon_me", BATCH_SIZE=1),
+                 pilot=dict(experiment="swap-benchmark", root=out))]
+
+
+def swap_plan(item, repo):
+    root = Path(item["pilot"]["root"])
+    if str(root) != item["output_dir"] or root.exists() or not root.name.startswith("Swap-"):
+        raise ValueError("Invalid or already used swap benchmark folder.")
+    base = [sys.executable, "-u", str(Path(repo) / "scripts/krea2_patch_pilot.py")]
+    plan = LaunchPlan(dirs=[str(root)])
+    plan.stages.append(Stage("FaPS swap calibration", base + ["swap-prepare", str(root)]))
+    for count in range(26, 13, -2):
+        plan.stages.append(Stage(f"Benchmark {count} swapped blocks", base + ["swap-test", str(root), str(count)]))
+    plan.stages.append(Stage("Verify adaptive swapping", base + ["swap-test", str(root), "verify"]))
+    plan.console.append(f"Krea 2 swap calibration · four resolutions · disposable updates · {root}")
+    return None, item["values"], plan

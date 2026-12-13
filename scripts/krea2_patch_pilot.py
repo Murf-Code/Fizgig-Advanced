@@ -17,7 +17,7 @@ import torch
 
 from fizgig.families.krea2 import KREA2
 from fizgig.families.lora import FamilyLoRA
-from fizgig.krea2 import staged_resolution as staged
+from fizgig.krea2 import staged_resolution as staged, swap_calibration
 from fizgig.krea2.patch_sampling import Visit, pixel_views, ratio_view, schedule, seed_for, visit_loss
 from fizgig.training.muon_me import MuonME
 
@@ -207,6 +207,9 @@ def train(args, driver):
         torch.cuda.set_rng_state(state["cuda"])
         del state
     torch.cuda.synchronize()
+    profile = stage_info.get("swap_profile") if continuing else None
+    if profile and profile["hardware"] != swap_calibration.hardware():
+        raise ValueError("GPU changed since staged preparation. Start a new staged comparison.")
     train_start = perf_counter()
     with (args.output / "steps.jsonl").open("x", encoding="utf8") as log:
         for step, visit in enumerate(visits[offset:limit], offset + 1):
@@ -214,6 +217,13 @@ def train(args, driver):
             if (step - 1) % per_epoch == 0:
                 print(f"[training-progress] epoch {visit.epoch+1}/{cycles*8} start step "
                       f"{step-1}/{limit}, 0/{per_epoch} in epoch", flush=True)
+            switch_seconds = 0.
+            if profile and (step - 1) % per_epoch == 0:
+                target = swap_calibration.count_for(profile, args.arm, visit.epoch)
+                if target != model.blocks_to_swap:
+                    opt.zero_grad(set_to_none=True)
+                    switch_seconds = swap_calibration.change_swap(driver, model, params, target, device)
+                    print(f"Epoch {visit.epoch+1}: {target} blocks swapped in {switch_seconds:.2f}s", flush=True)
             t0 = perf_counter()
             source = plan["sources"][visit.source]
             folder = args.cache / str(source["index"])
@@ -257,7 +267,7 @@ def train(args, driver):
                           forward_ms=phases[0], backward_ms=phases[1], optimizer_ms=phases[2],
                           allocated=torch.cuda.max_memory_allocated(), reserved=torch.cuda.max_memory_reserved())
             if continuing:
-                record.update(epoch=visit.epoch+1, width=latent.shape[-1]*8, height=latent.shape[-2]*8)
+                record.update(epoch=visit.epoch+1, swap=model.blocks_to_swap, switch_seconds=switch_seconds, width=latent.shape[-1]*8, height=latent.shape[-2]*8)
             boundary = continuing and step == 10 * per_epoch
             if boundary or step % (4 * per_epoch) == 0 or step == limit:
                 net.save(str(args.output / f"step-{step}.safetensors"), {"ss_steps": step})
@@ -279,6 +289,9 @@ def train(args, driver):
         del opt, loss, latent, cond
         torch.cuda.empty_cache()
         if continuing:
+            if profile:
+                restore = swap_calibration.change_swap(driver, model, params, args.swap, device)
+                write(args.output / "restore.json", dict(seconds=restore))
             return staged.evaluate(driver, model, net, args, per_epoch, stage_info, stage_data, device)
         if ratio:
             plan["prompts"] = [pair[1:] for pair in ratio_data["pairs"]]
@@ -390,6 +403,10 @@ def main():
     run.add_argument("--steps", type=int)
     run.add_argument("--resume", type=Path)
     run.add_argument("--queue-name")
+    sub.add_parser("swap-prepare").add_argument("root", type=Path)
+    bench = sub.add_parser("swap-test")
+    bench.add_argument("root", type=Path)
+    bench.add_argument("trial", choices=[str(n) for n in swap_calibration.COUNTS] + ["verify"])
     prep_stages = sub.add_parser("stage-prepare")
     prep_stages.add_argument("root", type=Path)
     prep_stages.add_argument("review")
@@ -406,6 +423,10 @@ def main():
     for command in ("review", "review-report"):
         sub.add_parser(command).add_argument("root", type=Path)
     args = parser.parse_args()
+    if args.command == "swap-prepare":
+        return swap_calibration.prepare(args.root, KREA2.load_driver())
+    if args.command == "swap-test":
+        return swap_calibration.run(args.root, args.trial, KREA2.load_driver())
     if args.command == "stage-prepare":
         return staged.prepare(args.root, args.review, KREA2.load_driver())
     if args.command == "stage-report":

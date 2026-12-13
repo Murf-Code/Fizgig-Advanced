@@ -2376,7 +2376,9 @@ def _start_patch_queue(body):
                 or (_run["proc"] is not None and _run["proc"].poll() is None)):
             raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
     output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
-    if body.get("staged"):
+    if body.get("swap_benchmark"):
+        jobs = patch_queue.swap_batch(folder, output)
+    elif body.get("staged"):
         jobs = patch_queue.staged_batch(folder, output)
     elif body.get("ratios"):
         jobs = patch_queue.ratio_batch(folder, output)
@@ -2511,7 +2513,7 @@ def _resume_failed_before_training(out_dir):
 def _run_stages(stages, out_dir):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
-    pilot_run = any(stage.name in ("FaPS training", "FaPS matched previews") for stage in stages)
+    pilot_run = any(stage.name in ("FaPS training", "FaPS matched previews", "FaPS swap calibration") for stage in stages)
 
     def failed():
         if pilot_run:

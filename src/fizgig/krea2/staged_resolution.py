@@ -58,6 +58,11 @@ def prepare(root, review, driver):
     if checksum(Path(path)) != plan["vae"]:
         raise ValueError("Pilot VAE changed")
     info = dict(resume=checksum(source / "A/work/resume.pt"), offsets={}, validation=[])
+    from fizgig.krea2.swap_calibration import profile_for
+    config = json.loads(read(source / "A/work/config.json"))
+    info["swap_profile"] = profile_for(source, config, info["resume"])
+    if info["swap_profile"]:
+        print(f"Using calibrated block swap {info['swap_profile']['swaps']}", flush=True)
     vae = driver.load_vae(path, "cuda")
     torch.manual_seed(plan["seed"])
     dest = root / "views"
@@ -186,7 +191,8 @@ def report(out, driver):
     previous = 0
     for epoch in EPOCHS:
         rows = [r for r in steps if previous < r["epoch"] <= epoch]
-        times[epoch] = dict(seconds=sum(r["seconds"] for r in rows), updates=len(rows),
+        times[epoch] = dict(seconds=sum(r["seconds"] + r["switch_seconds"] for r in rows), updates=len(rows),
+                            swap=rows[0]["swap"], switch_seconds=sum(r["switch_seconds"] for r in rows),
                             crops=sum(r["view"].startswith(("detail", "crop")) for r in rows),
                             full=sum(r["view"] == "native" for r in rows))
         previous = epoch
@@ -194,6 +200,8 @@ def report(out, driver):
             z = load_file(str(work / f"{epoch}-{n}.safetensors"))["z"]
             driver.decode(vae, z, 1024, 1024).save(samples / f"{epoch}-{n}.png")
     elapsed = steps[-1]["training_elapsed"]
+    if (work / "restore.json").exists():
+        elapsed += json.loads(read(work / "restore.json"))["seconds"]
     shared = data["arms"]["A"]["training_elapsed"]
     save(out / "result.json", dict(stages=times, continuation_seconds=elapsed, total_seconds=shared+elapsed,
          peak_allocated=max(r["allocated"] for r in steps), peak_reserved=max(r["reserved"] for r in steps),
@@ -203,7 +211,7 @@ def report(out, driver):
         for field in ("continuation", "total"):
             result[field+"_savings_pct"] = 100*(1-result[field+"_seconds"]/results["Full"][field+"_seconds"])
     save(root / "comparison.json", dict(source=data["source"], checkpoint=info["resume"], shared_seconds=shared,
-         prepare_seconds=info["prepare_seconds"], validation_images=info["validation"], arms=results,
+         prepare_seconds=info["prepare_seconds"], validation_images=info["validation"], swap_profile=info.get("swap_profile"), arms=results,
          pairs=[data["pairs"][n-1] for n in PAIRS]))
     if len(results) < len(ARMS):
         return
