@@ -75,7 +75,7 @@ def _direction_option_on(value):
 
 def _prepare_krea2_direction_edit(desc, family_options, network_type, slider, finetune, share_worker,
                                   group, val_held, dit_path, te_path, output_dir, output_name, seed, device,
-                                  resume_state_dir=None):
+                                  resume_state_dir=None, driver=None):
     """Prepare a new calibration, or restore the exact one belonging to a saved run."""
     if desc.key != "krea2":
         return None
@@ -152,7 +152,8 @@ def _prepare_krea2_direction_edit(desc, family_options, network_type, slider, fi
         temp_dir = tempfile.mkdtemp(prefix="fizgig-krea2-calibration-")
         result = direction_edit.run_direction_edit(
             cfg, dit_path=dit_path, te_path=te_path, output_dir=temp_dir,
-            output_name="candidate", device=device)
+            output_name="candidate", device=device,
+            **({"driver": driver} if driver is not None else {}))
         candidate = result.get("lora")
         verify = result.get("verify") or {}
         if (result.get("status") == "skipped" or not candidate
@@ -2613,6 +2614,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # checkpoint where it fits at the largest bucket.
     do_compile = False
     cb = str(compile_blocks or "off").lower()
+    if (desc.key == "krea2" and driver.execution_policy.resolved == "fp16" and cb != "off"
+            and torch.cuda.get_device_capability(device) < (8, 0)):
+        logger.warning("[compile] Krea 2 FP16 on pre-Ampere CUDA uses eager blocks; compiler kernels are not qualified.")
+        cb = "off"
     # Auto must continue to reject swapping. On can opt a frozen Krea 2 base into
     # compiling only block.forward, and the driver then verifies the actual offloader.
     compile_stream_swap = (desc.compiles and cb == "on" and blocks_to_swap > 0 and send_only_swap
@@ -2749,7 +2754,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # ---- optional Krea 2 calibration: before the full DiT/VAE occupy VRAM -----------------------------
     calibration_info = _prepare_krea2_direction_edit(
         desc, family_options, network_type, slider, finetune, share_worker, group, val_held,
-        dit_path, te_path, output_dir, output_name, seed, device, resume_state_dir=resume_state_dir)
+        dit_path, te_path, output_dir, output_name, seed, device, resume_state_dir=resume_state_dir,
+        **({"driver": driver} if driver.execution_policy.resolved == "fp16" else {}))
     calibration_active = False
     calibration_file = None
 
