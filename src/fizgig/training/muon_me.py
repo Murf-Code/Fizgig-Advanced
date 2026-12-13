@@ -8,9 +8,10 @@ import torch
 
 def ns(x, coeff, steps, eps):
     a,b,c=coeff
-    x=x.bfloat16(); tall=x.size(-2)>x.size(-1)
+    from .muon import _normalize_for_ns
+    tall=x.size(-2)>x.size(-1)
     if tall: x=x.transpose(-2,-1)
-    x=x/x.norm(dim=(-2,-1),keepdim=True).clamp(min=eps)
+    x=_normalize_for_ns(x,eps,batched=True)
     for _ in range(steps):
         gram=x@x.transpose(-2,-1)
         upd=torch.baddbmm(gram,gram,gram,beta=b,alpha=c)
