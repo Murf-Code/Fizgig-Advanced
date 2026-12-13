@@ -475,7 +475,7 @@ def spread_problems(desc, inputs):
     return [f"Timestep focus: pick one of {', '.join(TS.LABELS[k] for k in desc.timestep_spread)}."]
 
 
-def uncached_pictures(toml_text, held_paths=None):
+def uncached_pictures(toml_text, held_paths=None, execution_precision="bf16"):
     """How many pictures in the dataset TOML's folders have no latent or no text cache in their cache folder (a
     resume skips caching, so a cache deleted by hand would leave it nothing to train on). held_paths: the run's
     validation hold-out as Start picked it - the TOML's holdout_file on disk is still the list the paused run gave
@@ -502,6 +502,8 @@ def uncached_pictures(toml_text, held_paths=None):
         img, cdir = ds.get("image_directory"), ds.get("cache_directory")
         if not img or not cdir or not os.path.isdir(img):
             continue
+        from fizgig.execution_preferences import execution_cache_directory
+        cdir = execution_cache_directory(cdir, img, execution_precision)
         held = held_stems(hfile, img, held_paths)
         validation = held_stems(hfile, img, held_paths, holdout_only=True) if held else set()
         have, have_held = stems(cdir), (stems(os.path.join(cdir, HOLDOUT_CACHE)) if validation else set())
@@ -2957,8 +2959,11 @@ def plan(desc, inputs):
             and not multi_person_on(desc, inputs) and not edit_on(desc, inputs)
             and not slider_on(desc, inputs) and not option_tokens(desc, inputs)[1]):
         from fizgig.families.cache_preflight import scan as scan_caches
+        # Auto still resolves to BF16 on this branch; forced FP16 remains guarded.
+        execution = inputs.get("execution_precision") or "auto"
         source = dict(held_paths=holdout_paths, vae_model=_model(inputs, desc, "vae"),
-                      text_model=_model(inputs, desc, "text_encoder"))
+                      text_model=_model(inputs, desc, "text_encoder"),
+                      execution_precision="fp16" if execution == "fp16" else "bf16")
         cache_checked = scan_caches(desc, p.dataset_toml, **source)
         if stage_cfg:
             stage_toml = next((body for path, body in p.files if path == stage_cfg), "")
@@ -2984,7 +2989,8 @@ def plan(desc, inputs):
         # recheck when something is missing, instead of scanning every video/paired
         # image again on every resume. The strict fast path above covers plain photos.
         # Hold-outs are taken from this Start, not the returned list on disk.
-        n = uncached_pictures(p.dataset_toml, held_paths=holdout_paths)
+        n = uncached_pictures(p.dataset_toml, held_paths=holdout_paths,
+                              execution_precision="fp16" if inputs.get("execution_precision") == "fp16" else "bf16")
         if desc.key == "krea2":
             # Complex layouts (notably shuffled captions) have no fast provenance scan.
             # An incremental cache pass validates fingerprint and variants, even on resume.
