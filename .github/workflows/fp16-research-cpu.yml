@@ -34,4 +34,4 @@ jobs:
           PYTHONPATH: src
           OMP_NUM_THREADS: 1
           MKL_NUM_THREADS: 1
-        run: python -m pytest -q checks/test_krea2_global_replay.py
+        run: python -m pytest -q checks/test_krea2_global_replay.py checks/test_krea2_background_thinning.py checks/test_krea2_fp16_features.py
