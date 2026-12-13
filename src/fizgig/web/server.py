@@ -2376,9 +2376,12 @@ def _start_patch_queue(body):
                 or (_run["proc"] is not None and _run["proc"].poll() is None)):
             raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
     output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
-    if body.get("reinforcement"):
+    if "progressive" in body or body.get("reinforcement"):
         paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
-        jobs = patch_queue.reinforcement_batch(folder, output, paths, values)
+        if "progressive" in body:
+            jobs = patch_queue.progressive_batch(folder, output, paths, values, body["progressive"])
+        else:
+            jobs = patch_queue.reinforcement_batch(folder, output, paths, values)
     elif body.get("combined"):
         jobs = patch_queue.staged_batch(folder, output, combined=True)
     elif body.get("swap_benchmark"):
@@ -4078,7 +4081,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/app.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
+        if path in ("/app.js", "/progressive.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
                     "/caption_studio_learning.js",
                     "/caption_studio_selection.js", "/caption_studio_training_picks.js",
                     "/caption_theme.js", "/caption_image_perf.js", "/caption_thumb_rail.js", "/caption_remove_bridge.js", "/mask_stroke_worker.js",

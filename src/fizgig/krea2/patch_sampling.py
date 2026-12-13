@@ -33,6 +33,12 @@ class Visit:
                 "D": "detail" if self.dynamic_detail else "small"}[arm]
 
 
+def shuffle_epoch(rows, seed, epoch):
+    """Keep cache selection and actual visit order identical without sampling noise twice."""
+    cycle, i = divmod(epoch, 8)
+    random.Random(seed_for(seed, cycle, "order", i)).shuffle(rows)
+
+
 def schedule(sources, seed, cycles=1, tokens=4096):
     """One exposure per source per epoch. Indexing a saved plan needs no RNG replay."""
     ids = sorted(sources)
@@ -59,7 +65,7 @@ def schedule(sources, seed, cycles=1, tokens=4096):
                                      seed_for(seed, cycle, source, "noise", i),
                                      i in mixed, i in static, i in detail))
         for i, row in enumerate(rows):
-            random.Random(seed_for(seed, cycle, "order", i)).shuffle(row)
+            shuffle_epoch(row, seed, cycle * 8 + i)
             yield from row
 
 

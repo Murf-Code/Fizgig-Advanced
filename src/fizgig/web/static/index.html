@@ -1084,6 +1084,7 @@
               <div class="field-row training-live-actions">
                 <button class="btn btn-primary" id="btnStart">Start Training</button>
                 <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
+                <button class="btn btn-lilac" id="btnProgressive" style="display:none">Progressive resolution</button>
                 <button class="btn btn-lilac" id="btnFaps" style="display:none" title="Queue five Krea 2 runs using up to 24 images, eight epochs each, INT8, Global Replay and Muon-ME. Previews use tags from selected dataset images.">Start FaPS test</button>
                 <button class="btn btn-lilac" id="btnFapsReview" style="display:none" title="Use the latest completed FaPS run for this dataset and output folder. Compare base, full, small, static and dynamic with three new seeds per dataset caption. No training.">Compare FaPS exports</button>
                 <button class="btn btn-lilac" id="btnFapsRatios" style="display:none" title="Train 25%, 75% and 100% fixed detail crops. Reuse A, B and C50 from the latest dataset-tag comparison.">Test patch ratios</button>
@@ -2646,6 +2647,37 @@
   <script src="/caption_thumb_rail.js" onerror="fizgigRetry(this)"></script>
   <script src="/caption_remove_bridge.js" onerror="fizgigRetry(this)"></script>
   <script src="/sample_blur.js" onerror="fizgigRetry(this)"></script>
+  <dialog id="progressiveDialog" aria-labelledby="progressiveTitle">
+    <form novalidate>
+      <div class="modal-header"><span id="progressiveTitle">Progressive resolution</span><span class="field-hint">Krea 2 · FaPS</span></div>
+      <div class="modal-body">
+        <div class="pr-summary"><strong id="prTotal"></strong><span id="prSavings"></span></div>
+        <div id="prTimeline" aria-label="Epoch timeline"></div>
+        <div class="pr-grid pr-labels"><span>Epoch range</span><span>MP</span><span>Epochs</span><span>Reinforce %</span><span></span></div>
+        <div id="prStages"></div>
+        <button class="btn btn-sm" id="prAdd" type="button">+ Add stage</button>
+        <div class="pr-options">
+          <label>Reinforcement MP<input id="prMP" type="number" min="0.1" max="4" step="0.01" placeholder="Auto · highest"></label>
+          <label>Detail crops %<input id="prCrop" type="number" min="0" max="100" step="0.01" placeholder="Auto · 50"></label>
+          <label>Block swap<select id="prSwap"><option value="auto">Adaptive</option><option value="fixed">Fixed · 26</option></select></label>
+        </div>
+        <p class="field-hint">Auto reinforces at 10% below the selected reinforcement MP. The timeline marks bursts every two epochs and at stage ends. The Crop Tool filters tags for detail crops.</p>
+        <div class="pr-info">
+          <strong id="prCache"></strong>
+          <div id="prVram"></div>
+          <div class="field-hint">Time projection uses RTX 4070 Ti pilot timings, extrapolated above 1 MP. Excludes preparation and previews. VRAM estimates use 26 swapped blocks.</div>
+        </div>
+        <p class="field-hint">One new run · All eligible tagged images · INT8 · Global Replay · Muon-ME · LR 0.00045 · Rank 32 · Batch 1 · EMA off</p>
+        <div id="prError" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" type="button" id="prReset">Reset</button>
+        <button class="btn" type="button" id="prClose">Cancel</button>
+        <button class="btn btn-primary" type="submit" id="prStart">Start progressive run</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="/progressive.js" onerror="fizgigRetry(this)"></script>
   <script src="/app.js" onerror="fizgigRetry(this)"></script>
   <script src="/push_notifications.js" onerror="fizgigRetry(this)"></script>
 </body>

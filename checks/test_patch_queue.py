@@ -551,3 +551,66 @@ def test_reinforcement_matched_bursts():
                 assert all(a == b or b == "native" for a, b in zip(previous, schedule))
             previous = schedule
     assert [views(a, 24, 42).count("native") for a in list(RATES)[1:]] == [0, 8, 14, 28]
+
+
+def test_progressive_one_run(setup, cpu_pilot, fake_tagger, monkeypatch):
+    runner, driver, seen, folder = cpu_pilot
+    from fizgig.krea2.progressive import normalize
+    raw = dict(stages=[dict(mp=1.5, epochs=1), dict(mp=.25, epochs=4, rate=25),
+                       dict(mp=.5, epochs=2)], reinforce=1, crops=50)
+    assert normalize(raw)["epochs"] == 7
+    result = server._start_patch_queue(dict(**setup, progressive=raw))
+    assert result.get("ok"), result
+    root = Path(result["output"])
+    assert seen == ["Progressive"]
+    work = root / "Progressive/work"
+    rows = [json.loads(line) for line in (work / "steps.jsonl").read_text().splitlines()]
+    assert len(rows) == 14
+    assert [r["mp"] for r in rows] == [1.5]*2 + ([.25]*3+[1])*2 + [.5]*4
+    for r in rows:
+        assert r["width"] * r["height"] / 1024**2 == pytest.approx(r["mp"], rel=.1)
+    assert all((work / f"step-{n}.safetensors").exists() for n in (2, 10, 14))
+    report = json.loads((root / "result.json").read_text())
+    assert [r["crops"] for r in report["stages"]] == [0, 3, 2]
+    assert [r["corrections"] for r in report["stages"]] == [0, 2, 0]
+    assert len(list((root / "Progressive/sample").glob("*_e000007_*.png"))) == 2
+    assert "ferwildir" not in (root / "cache/ready.json").read_text().lower()
+
+
+def test_progressive_validation_and_placement():
+    from fizgig.krea2.progressive import assignments, normalize, Placement
+    for bad in (None, [], {}, {"stages": [None, {}]},
+                {"stages": [dict(mp=1, epochs=2), dict(mp=.5, epochs=0)]},
+                {"stages": [dict(mp=1, epochs=2), dict(mp=.5, epochs=2, rate=10)], "reinforce": .5}):
+        with pytest.raises(ValueError):
+            normalize(bad)
+    plan = normalize(dict(stages=[dict(mp=1.5, epochs=10), dict(mp=.25, epochs=6, rate=10)], crops=0))
+    steps = assignments(plan, 24, 42)
+    assert len(steps) == 384
+    assert steps.count((2, "whole150")) == 14
+    assert steps.count((2, "whole25")) == 130
+    tuner = Placement()
+    for _ in range(8):
+        assert tuner.target(.25, 26, 2**31) == 26
+    assert tuner.target(.25, 26, 2**31) == 25
+    assert tuner.target(.25, 25, 2**29) == 26
+    assert tuner.target(1.5, 21, 2**31) == 26
+
+
+def test_progressive_full_dataset_without_tagger(setup, cpu_pilot, monkeypatch):
+    from fizgig.dataset import taggers
+    runner, driver, seen, folder = cpu_pilot
+    monkeypatch.setattr(taggers, "research_tagger", lambda: pytest.fail("no crops requested"))
+    monkeypatch.setattr(driver, "encode_images", lambda _, imgs: [torch.randn(2, 8, 8)])
+    setup["values"]["MASKED_TRAINING"] = False
+    for n in range(23):
+        Image.new("RGB", (320, 320), (n+1, 128, 0)).save(folder / f"extra{n}.png")
+        (folder / f"extra{n}.txt").write_text(f"Ferwildir, fox, tag{n}")
+    raw = dict(stages=[dict(mp=.25, epochs=1), dict(mp=.5, epochs=1)], crops=0, adaptive=False)
+    response = server._start_patch_queue(dict(**setup, progressive=raw))
+    assert response.get("ok"), response
+    root = Path(response["output"])
+    cache = json.loads((root / "cache/ready.json").read_text())
+    assert len(cache["sources"]) == 25
+    assert all(set(item["views"]) == {"whole25", "whole50"} for item in cache["sources"].values())
+    assert json.loads((root / "result.json").read_text())["updates"] == 50

@@ -59,6 +59,8 @@ def batch(folder, output, models, values, trigger, *, reinforcement=False):
 
 def launch_plan(item, repo):
     pilot = item["pilot"]
+    if pilot.get("experiment") == "progressive":
+        return progressive_plan(item, repo)
     if pilot.get("experiment") == "reinforcement":
         return reinforcement_plan(item, repo)
     if pilot.get("experiment") == "swap-benchmark":
@@ -318,4 +320,43 @@ def reinforcement_plan(item, repo):
     plan.stages.extend([Stage("FaPS training", train),
                         Stage("Reinforcement report", base + ["reinforcement-report", str(out)])])
     plan.console.append(f"{arm} · {label} · {root}")
+    return None, item["values"], plan
+
+
+def progressive_batch(folder, output, models, values, raw):
+    from fizgig.krea2.progressive import normalize
+    settings = normalize(raw)
+    job = batch(folder, output, models, values, "")[0]
+    if settings["crops"] and any(s["mp"] < settings["peak"] and s["rate"] < 100 for s in settings["stages"]):
+        from fizgig.dataset.taggers import research_tagger
+        research_tagger()
+    pilot = job["pilot"]
+    parent = Path(pilot["root"])
+    root = parent.with_name(parent.name.replace("FaPS-", "Progressive-", 1))
+    out = str(root / "Progressive")
+    pilot["config"]["progressive"] = settings
+    pilot.update(root=str(root), experiment="progressive", arm="Progressive")
+    job.update(lora=root.name, output_dir=out)
+    job["values"].update(LORA_NAME=root.name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=settings["epochs"],
+                         DATASET_MEGAPIXELS=settings["peak"])
+    return [job]
+
+
+def progressive_plan(item, repo):
+    from fizgig.krea2.progressive import normalize
+    pilot = item["pilot"]
+    root, cfg = Path(pilot["root"]), pilot["config"]
+    out = root / "Progressive"
+    if str(out) != item["output_dir"] or root.exists() or cfg["trigger"] or root.name != item["lora"]:
+        raise ValueError("Invalid or already used progressive output directory.")
+    settings = normalize(cfg["progressive"])
+    base = [sys.executable, "-u", str(Path(repo) / "scripts" / "krea2_patch_pilot.py")]
+    plan = LaunchPlan(dirs=[str(out)], files=[(str(root / "experiment.json"), json.dumps(cfg, indent=2))])
+    plan.stages.extend([
+        Stage("Prepare progressive views", base + ["progressive-prepare", str(root)]),
+        Stage("FaPS training", base + ["train", str(root / "cache"), cfg["models"]["krea2_raw_dit"],
+                                      "Progressive", str(out / "work"), "--queue-name", root.name]),
+        Stage("Progressive report", base + ["progressive-report", str(root), root.name])])
+    plan.console.append(" → ".join(f"{s['epochs']} epochs at {s['mp']} MP" for s in settings["stages"]))
+    plan.console.append(str(root))
     return None, item["values"], plan

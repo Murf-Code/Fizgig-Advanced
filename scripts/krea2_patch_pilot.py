@@ -132,8 +132,21 @@ def train(args, driver):
     plan = json.loads(ready.read_text(encoding="utf8"))
     if plan["version"] != 1 or not plan.get("sources"):
         raise ValueError("unknown pilot version")
+    custom = args.arm == "Progressive"
     expected = {f"{i}/{view}.safetensors" for i in range(len(plan["sources"]))
                 for view in ("native", "small", "detail", "cond")}
+    if custom:
+        from fizgig.krea2 import progressive, progressive_cache
+        if args.resume or args.steps or not args.queue_name:
+            raise ValueError("Progressive resolution requires a complete queued schedule")
+        expected = set()
+        for item in plan["sources"].values():
+            prefix = str(item["index"]) + "/"
+            expected.add(prefix + "cond.safetensors")
+            for view in item["views"]:
+                expected.add(prefix + view + ".safetensors")
+                if view.startswith("detail"):
+                    expected.add(prefix + view + "-cond.safetensors")
     if plan.get("prompts"):
         expected.update(f"prompt-{i}.safetensors" for i in range(len(plan["prompts"])+1))
     if set(plan["files"]) != expected or sorted(s["index"] for s in plan["sources"].values()) != list(range(len(plan["sources"]))):
@@ -146,10 +159,19 @@ def train(args, driver):
             continue  # Replaced by the verified dataset-tag review embeddings.
         if digest(args.cache / name) != checksum:
             raise ValueError(f"cache changed: {name}")
-    visits = [Visit(**r) for r in plan["visits"]]
-    cycles, remainder = divmod(len(visits), 8 * len(plan["sources"]))
-    if remainder or visits != list(schedule(plan["sources"], plan["seed"], cycles, plan.get("tokens", 4096))):
-        raise ValueError("schedule does not reproduce from cache manifest")
+    if custom:
+        visits, custom_steps = progressive_cache.visits_for(plan)
+        placement = progressive.Placement()
+        boundaries = set()
+        end = 0
+        for spec in plan["progressive"]["stages"]:
+            end += spec["epochs"] * len(plan["sources"])
+            boundaries.add(end)
+    else:
+        visits = [Visit(**r) for r in plan["visits"]]
+        cycles, remainder = divmod(len(visits), 8 * len(plan["sources"]))
+        if remainder or visits != list(schedule(plan["sources"], plan["seed"], cycles, plan.get("tokens", 4096))):
+            raise ValueError("schedule does not reproduce from cache manifest")
     if sweep:
         if cycles != 2 or args.steps or not args.queue_name or bool(args.resume) != (args.arm != "Full16"):
             raise ValueError("Expected full control or matched epoch 10 continuation")
@@ -178,7 +200,7 @@ def train(args, driver):
             control = json.loads((stage_root / "Full16/result.json").read_text(encoding="utf8"))
             if digest(args.resume) != control["checkpoint"]:
                 raise ValueError("Changed epoch 10 fork")
-    elif getattr(args, "queue_name", None) and args.arm != "A":
+    elif getattr(args, "queue_name", None) and args.arm not in ("A", "Progressive"):
         reference = json.loads((args.cache.parent / "A/work/config.json").read_text(encoding="utf8"))
         if {**config, "arm": "A"} != reference:
             raise ValueError("Base model, cache or training configuration changed since A")
@@ -236,14 +258,26 @@ def train(args, driver):
     if sweep:
         views = reinforcement.views(args.arm, len(plan["sources"]), plan["seed"])
         print(f"{args.arm} · {views.count('native')}/{len(views)} updates at 1 MP · {views.count('detail')} crops", flush=True)
+    total_epochs = len(visits)//len(plan["sources"])
     train_start = perf_counter()
     with (args.output / "steps.jsonl").open("x", encoding="utf8") as log:
         for step, visit in enumerate(visits[offset:limit], offset + 1):
             per_epoch = len(plan["sources"])
             if (step - 1) % per_epoch == 0:
-                print(f"[training-progress] epoch {visit.epoch+1}/{cycles*8} start step "
+                print(f"[training-progress] epoch {visit.epoch+1}/{total_epochs} start step "
                       f"{step-1}/{limit}, 0/{per_epoch} in epoch", flush=True)
             switch_seconds = 0.
+            if custom:
+                stage, view = custom_steps[step-1]
+                mp = int(view.removeprefix("detail").removeprefix("whole"))/100
+                if step == 1 or custom_steps[step-2][0] != stage:
+                    print(f"Stage {stage} · {plan['progressive']['stages'][stage-1]} · {per_epoch} steps per epoch", flush=True)
+                if args.swap and plan["progressive"]["adaptive"]:
+                    target = placement.target(mp, model.blocks_to_swap, torch.cuda.mem_get_info()[0])
+                    if target != model.blocks_to_swap:
+                        opt.zero_grad(set_to_none=True)
+                        switch_seconds = swap_calibration.change_swap(driver, model, params, target, device)
+                        print(f"{mp:g} MP · {target} swapped blocks · {switch_seconds:.2f}s", flush=True)
             if combined:
                 view = views[step-offset-1]
             if profile and (combined or (step - 1) % per_epoch == 0):
@@ -263,9 +297,11 @@ def train(args, driver):
                     view = staged.stage_view(args.arm, visit, step-offset, plan["seed"])
             elif ratio:
                 view = ratio_view(visit, plan["seed"], args.arm)
-            else:
+            elif not custom:
                 view = visit.view(args.arm)
             conditioning = folder / "cond.safetensors"
+            if custom and view.startswith("detail"):
+                conditioning = folder / f"{view}-cond.safetensors"
             if combined and view.startswith(("crop", "detail")):
                 conditioning = stage_root / "views" / str(source["index"]) / f"{view}-cond.safetensors"
             if sweep and view == "detail":
@@ -279,7 +315,7 @@ def train(args, driver):
             latent = batch["latent"].unsqueeze(0).to(device)
             marks = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
             marks[0].record()
-            if continuing or sweep:
+            if continuing or sweep or custom:
                 loss = staged.step_loss(driver, model, visit, latent, cond, batch.get("mask"))
             else:
                 loss = visit_loss(driver, model, visit, args.arm, latent, cond, source["origin"], batch.get("mask"),
@@ -303,10 +339,12 @@ def train(args, driver):
                           loss=loss.item(), grad_norm=norm.item(), seconds=perf_counter() - t0,
                           forward_ms=phases[0], backward_ms=phases[1], optimizer_ms=phases[2],
                           allocated=torch.cuda.max_memory_allocated(), reserved=torch.cuda.max_memory_reserved())
-            if continuing or sweep:
+            if continuing or sweep or custom:
                 record.update(epoch=visit.epoch+1, swap=model.blocks_to_swap, switch_seconds=switch_seconds, width=latent.shape[-1]*8, height=latent.shape[-2]*8)
+            if custom:
+                record.update(stage=stage, mp=mp)
             fork = sweep and step == reinforcement.FORK * per_epoch
-            boundary = fork or (continuing and step == 10 * per_epoch)
+            boundary = (custom and step in boundaries) or fork or (continuing and step == 10 * per_epoch)
             if boundary or step % (4 * per_epoch) == 0 or step == limit:
                 net.save(str(args.output / f"step-{step}.safetensors"), {"ss_steps": step})
                 tmp = args.output / "pending.pt"
@@ -328,6 +366,8 @@ def train(args, driver):
         opt.zero_grad(set_to_none=True)
         del opt, loss, latent, cond
         torch.cuda.empty_cache()
+        if custom and args.swap and model.blocks_to_swap != args.swap:
+            swap_calibration.change_swap(driver, model, params, args.swap, device)
         if continuing or sweep:
             if profile:
                 restore = swap_calibration.change_swap(driver, model, params, args.swap, device)
@@ -434,7 +474,7 @@ def main():
     run = sub.add_parser("train")
     run.add_argument("cache", type=Path)
     run.add_argument("dit", type=Path)
-    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS, *staged.COMBINED[1:], *reinforcement.RATES])
+    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS, *staged.COMBINED[1:], *reinforcement.RATES, "Progressive"])
     run.add_argument("output", type=Path)
     run.add_argument("--method", choices=("global_replay", "standard"), default="global_replay")
     run.add_argument("--swap", type=int, choices=range(27), default=26)
@@ -458,6 +498,10 @@ def main():
     rp = sub.add_parser("ratio-prepare")
     rp.add_argument("root", type=Path)
     rp.add_argument("review")
+    sub.add_parser("progressive-prepare").add_argument("root", type=Path)
+    custom_report = sub.add_parser("progressive-report")
+    custom_report.add_argument("root", type=Path)
+    custom_report.add_argument("name")
     sub.add_parser("reinforcement-prepare").add_argument("root", type=Path)
     sub.add_parser("reinforcement-report").add_argument("out", type=Path)
     qp = sub.add_parser("queue-prepare")
@@ -500,6 +544,11 @@ def main():
     if args.command == "queue-report":
         from fizgig.krea2.patch_experiment import report
         return report(args.root, args.arm, args.name, KREA2.load_driver())
+    if args.command in ("progressive-prepare", "progressive-report"):
+        from fizgig.krea2 import progressive_cache
+        if args.command == "progressive-prepare":
+            return progressive_cache.prepare(args.root, KREA2.load_driver())
+        return progressive_cache.report(args.root, args.name, KREA2.load_driver())
     if args.command == "reinforcement-report":
         from fizgig.krea2 import reinforcement_report
         return reinforcement_report.report(args.out, KREA2.load_driver())

@@ -35,11 +35,13 @@ def make_sources(root, cfg):
     paths = list(cfg["images"])
     random.Random(42).shuffle(paths)
     selected, seen, skipped = [], set(), []
-    buckets = BucketSelector((1024, 1024), reso_steps=32)
+    schedule = cfg.get("progressive")
+    side = round(32 * schedule["peak"]**.5)*32 if schedule else 1024
+    buckets = BucketSelector((side, side), reso_steps=32)
     dest = root / "inputs"
     dest.mkdir()
     for name in paths:
-        if len(selected) == 24:
+        if not schedule and len(selected) == 24:
             break
         path = folder / name
         sidecar = path.with_suffix(cfg["ext"])
@@ -50,7 +52,7 @@ def make_sources(root, cfg):
         with Image.open(path) as im:
             picture = ImageOps.exif_transpose(im).convert("RGB")
         size = tuple(map(int, buckets.get_bucket_resolution(picture.size)))
-        if any(a < b // 2 for a, b in zip(picture.size, size)) or max(picture.size) > 4 * min(picture.size):
+        if not schedule and (any(a < b // 2 for a, b in zip(picture.size, size)) or max(picture.size) > 4 * min(picture.size)):
             skipped.append([name, "insufficient source detail or extreme aspect ratio"])
             continue
         frame = ImageOps.fit(picture, size, method=Image.Resampling.LANCZOS)
@@ -72,24 +74,26 @@ def make_sources(root, cfg):
             mask = ImageOps.fit(mask, size, method=Image.Resampling.BILINEAR)
             row["mask"] = f"inputs/{i}-mask.png"
             mask.save(root / row["mask"])
-        rng = random.Random(seed_for(42, name, "detail"))
-        w, h = size
-        # Limit background-only crops without using a texture score.
-        for _ in range(32):
-            x, y = [16 * rng.randint(0, n // 32) for n in size]
-            if mask is None or mask.crop((x, y, x+w//2, y+h//2)).getbbox():
-                break
-        else:
-            raise ValueError(f"No valid masked crop for {name}")
-        row["origin"] = [x, y]
+        if not schedule:
+            rng = random.Random(seed_for(42, name, "detail"))
+            w, h = size
+            # Limit background-only crops without using a texture score.
+            for _ in range(32):
+                x, y = [16 * rng.randint(0, n // 32) for n in size]
+                if mask is None or mask.crop((x, y, x+w//2, y+h//2)).getbbox():
+                    break
+            else:
+                raise ValueError(f"No valid masked crop for {name}")
+            row["origin"] = [x, y]
         frame.save(root / row["image"])
         selected.append(row)
     if not selected:
         raise ValueError("No usable sources. Check the image sizes, captions and trigger word.")
     save(root / "sources.json", selected)
     save(root / "selection.json", dict(skipped=skipped, unused=paths[len(selected)+len(skipped):]))
+    epochs = schedule["epochs"] if schedule else 8
     print(f"FaPS selected {len(selected)} images. {sum(s['upscaled'] for s in selected)} upscaled. "
-          f"{len(skipped)} skipped. {len(selected)*8} updates per arm.", flush=True)
+          f"{len(skipped)} skipped. {len(selected)*epochs} updates per arm.", flush=True)
 
 
 def dataset_prompts(source, cfg, destination, seeds):
