@@ -267,7 +267,7 @@ def cache_text(args, datasets, device):
                 + (f" (with the vision tower — {_refs} reference(s) per image)" if _refs else ""))
     from fizgig.minimax.embedder import load_minimax_h3_te_planned
     encoder = load_minimax_h3_te_planned(args.text_encoder, device=device,
-                                         compute_dtype=torch.bfloat16,
+                                         compute_dtype=getattr(args, "compute_dtype", torch.bfloat16),
                                          quantize=not args.no_quantize, with_vision=bool(_refs))
 
     args.batch_size = _report_headroom(device, args.batch_size or 16, with_vision=bool(_refs))

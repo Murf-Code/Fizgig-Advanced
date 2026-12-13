@@ -3,10 +3,10 @@ import pytest
 import torch
 
 from fizgig.training.execution_precision import ExecutionPolicy
-from fizgig.families.registry import get
+from fizgig.families.registry import FAMILIES, get
 
 
-@pytest.mark.parametrize("key", ["anima", "anima_29b", "klein", "flux3", "moss_image", "qwen_image21", "fibo2"])
+@pytest.mark.parametrize("key", list(FAMILIES))
 def test_explicit_family_precision(key):
     driver = get(key).load_driver()
     driver.configure_execution(ExecutionPolicy("fp16", "fp16"))
@@ -72,3 +72,16 @@ def test_miniature_fp16_forward_backward(key):
     loss.backward()
     grads = [p.grad for p in model.parameters() if p.grad is not None]
     assert grads and all(torch.isfinite(g).all() for g in grads)
+
+
+@pytest.mark.parametrize("magnitude", [4096., 0.0001])
+def test_zimage_half_rmsnorm_finite(magnitude):
+    from fizgig.zimage.model import RMSNorm
+    norm = RMSNorm(8).half()
+    x = (torch.arange(1, 9).float() * magnitude).half().requires_grad_()
+    y = norm(x)
+    ref = x.detach().float()
+    ref = ref * torch.rsqrt(ref.square().mean() + norm.eps)
+    assert torch.isfinite(y).all() and torch.allclose(y.float(), ref, rtol=.002, atol=.001)
+    y.float().sum().backward()
+    assert torch.isfinite(x.grad).all() and torch.isfinite(norm.weight.grad).all()

@@ -77,7 +77,7 @@ def _from_blocked(blocked, rows, cols):
     return x[:rows, :cols].contiguous()
 
 
-def _nvfp4_dequant(packed, block_scale_fp8, global_scale):
+def _nvfp4_dequant(packed, block_scale_fp8, global_scale, dtype=torch.bfloat16):
     """packed U8 [out, in/2] -> bf16 [out, in].  W = e2m1(code) * block_scale * global_scale.
 
     Written for CPU throughput — this runs once per Linear across ~350 layers of a 32B model,
@@ -105,7 +105,7 @@ def _nvfp4_dequant(packed, block_scale_fp8, global_scale):
     # it on WDDM paging — the issue-#71 freeze). Same ops per element in the same order, so
     # still bit-identical — the transients are just bounded to a chunk. The scalar multiply
     # is in-place for the same reason.
-    w_out = torch.empty(out, inp, dtype=torch.bfloat16, device=dev)
+    w_out = torch.empty(out, inp, dtype=dtype, device=dev)
     chunk = max(1, (32 << 20) // max(inp, 1))                     # ~32M elements per chunk
     for r0 in range(0, out, chunk):
         r1 = min(out, r0 + chunk)
@@ -114,11 +114,11 @@ def _nvfp4_dequant(packed, block_scale_fp8, global_scale):
         codes[:, 1::2] = packed[r0:r1] & 0x0F
         vals = table[codes.long()]                                # one signed gather
         w = (vals.view(r1 - r0, inp // 16, 16) * bs[r0:r1].unsqueeze(-1)).mul_(gs)
-        w_out[r0:r1] = w.view(r1 - r0, inp).to(torch.bfloat16)
+        w_out[r0:r1] = w.view(r1 - r0, inp).to(dtype)
     return w_out
 
 
-def _dequant_comfy_weight(f, file_mod, ckpt):
+def _dequant_comfy_weight(f, file_mod, ckpt, dtype=torch.bfloat16):
     """Dequantize one comfy-quant Linear weight (nvfp4 or int8_tensorwise) back to bf16 [out, in].
 
     The `.comfy_quant` blob names the scheme — checked explicitly, because e.g. the
@@ -141,16 +141,16 @@ def _dequant_comfy_weight(f, file_mod, ckpt):
         packed = f.get_tensor(file_mod + ".weight")
         bscale = f.get_tensor(file_mod + ".weight_scale")
         gscale = f.get_tensor(file_mod + ".weight_scale_2")
-        w = _nvfp4_dequant(packed, bscale, gscale)
+        w = _nvfp4_dequant(packed, bscale, gscale, dtype)
         pqs_key = file_mod + ".pre_quant_scale"
         if pqs_key in ckpt:                               # AWQ: fold s into the weight columns
             pqs = f.get_tensor(pqs_key).to(torch.float32)
-            w = (w.to(torch.float32) * pqs.unsqueeze(0)).to(torch.bfloat16)
+            w = (w.to(torch.float32) * pqs.unsqueeze(0)).to(dtype)
         return w
     # int8_tensorwise: W = int8 * weight_scale (per-tensor scalar)
     w = f.get_tensor(file_mod + ".weight").to(torch.float32)
     s = f.get_tensor(file_mod + ".weight_scale").to(torch.float32)
-    return (w * s).to(torch.bfloat16)
+    return (w * s).to(dtype)
 
 
 def _bundled_tokenizer_dir():
@@ -608,7 +608,7 @@ class MiniMaxH3TextEncoder:
         kw = {}
         if pixel_values is not None:
             # the vision tower is bf16 in the checkpoint; feed it its own dtype
-            kw["pixel_values"] = pixel_values.to(self.device, torch.bfloat16)
+            kw["pixel_values"] = pixel_values.to(self.device, self.compute_dtype)
             kw["image_grid_thw"] = grid.to(self.device)
         out = self.model(input_ids=ids.to(self.device),
                          attention_mask=torch.ones_like(ids).to(self.device), **kw)
@@ -628,7 +628,7 @@ class MiniMaxH3TextEncoder:
         ids, tags, pixel_values, grid = build_numbered_reference_tokens(self.tokenizer, caption, items, max_length)
         kw = {}
         if pixel_values is not None:
-            kw["pixel_values"] = pixel_values.to(self.device, torch.bfloat16)
+            kw["pixel_values"] = pixel_values.to(self.device, self.compute_dtype)
             kw["image_grid_thw"] = grid.to(self.device)
         out = self.model(input_ids=ids.to(self.device),
                          attention_mask=torch.ones_like(ids).to(self.device), **kw)
@@ -737,7 +737,7 @@ class Nvfp4Linear(nn.Linear):
         weight the reference produces; the forward applies it to the activation instead, which
         is algebraically identical and one rounding step shorter."""
         bs, gs = self._scales()
-        w = _nvfp4_dequant(self.packed, bs, gs).to(self.compute_dtype)
+        w = _nvfp4_dequant(self.packed, bs, gs, self.compute_dtype)
         if self.pre_quant_scale is not None:
             w = w * self.pre_quant_scale.to(w.dtype).reshape(1, -1)
         return w
@@ -747,7 +747,7 @@ class Nvfp4Linear(nn.Linear):
         if self.pre_quant_scale is not None:
             x = x * self.pre_quant_scale.to(x.dtype)      # AWQ acts on the input
         bs, gs = self._scales()
-        return torch.nn.functional.linear(x.to(dt), _nvfp4_dequant(self.packed, bs, gs).to(dt),
+        return torch.nn.functional.linear(x.to(dt), _nvfp4_dequant(self.packed, bs, gs, dt),
                                           self.bias)
 
 
@@ -865,7 +865,7 @@ def load_minimax_h3_te(path: str, device="cuda", compute_dtype=torch.bfloat16,
             file_mod = src.rsplit(".", 1)[0]
             leaf = name.rsplit(".", 1)[1]
             if is_comfy_quant and leaf == "weight" and (file_mod + ".comfy_quant") in ckpt:
-                w = _dequant_comfy_weight(f, file_mod, ckpt)   # -> bf16 [out, in]
+                w = _dequant_comfy_weight(f, file_mod, ckpt, compute_dtype)
             elif src in ckpt:
                 w = f.get_tensor(src)
             else:

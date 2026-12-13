@@ -67,7 +67,7 @@ def boost_steps(n_eval, asked):
 
 @torch.no_grad()
 def sample(dit, text, width, height, *, steps=6, seed=0, sigmas=None, noise=None, on_step=None, refs=None,
-           text_token_tags=None, forward=None, sampler="euler", s_noise=LCM_NOISE, boost=0):
+           text_token_tags=None, forward=None, sampler="euler", s_noise=LCM_NOISE, boost=0, dtype=torch.bfloat16):
     """One picture -> its normalised latent [1, 24, 1, h, w] (fp32, on the DiT's device). `forward(x, t, txt, **kw)`
     replaces the DiT call (Reuse unchanged blocks); refs are normalised reference latents [1, 24, 1, h, w].
     sampler "lcm" is ComfyUI's sample_lcm: each step goes to the head's clean picture (x + sigma * out), then back to
@@ -82,7 +82,7 @@ def sample(dit, text, width, height, *, steps=6, seed=0, sigmas=None, noise=None
         sig = sig + [0.0]
     x = (noise if noise is not None else initial_noise(seed, width, height)).to(device, torch.float32)
     x = x * sig[0]                              # CONST noise scaling of an empty latent: sigma * noise
-    txt = text.to(device, torch.bfloat16)
+    txt = text.to(device, dtype)
     txt = txt[None] if txt.dim() == 2 else txt
     kw = {"seed": int(seed)}
     if refs:
@@ -111,7 +111,7 @@ def sample(dit, text, width, height, *, steps=6, seed=0, sigmas=None, noise=None
         fl.span_override = step_span(grid, s, s_next)
         try:
             t = torch.tensor([1.0 - s], device=device, dtype=torch.float32)
-            out = call(x.to(torch.bfloat16), t, txt, **kw).float()
+            out = call(x.to(dtype), t, txt, **kw).float()
         finally:
             fl.span_override = None
         if not lcm:

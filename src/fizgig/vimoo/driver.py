@@ -48,6 +48,7 @@ def rescale_cfg(cfg_pred, pos, rescale):
 
 
 class VimooDriver(FamilyDriver):
+    fp16_reference = True
     keep_vae_resident = False
     # INT8 is weight-only for Vimoo: per-token activation rounding (the shared W8A8 path) mottled plain backgrounds,
     # flickering frame to frame (6 Nov 2026); weight-only keeps INT8's memory with bf16 activations
@@ -79,6 +80,8 @@ class VimooDriver(FamilyDriver):
         sd = load_file(str(path), device=str(device) if str(device) != "meta" else "cpu")
         sd = {k[len("model.diffusion_model."):] if k.startswith("model.diffusion_model.") else k: v
               for k, v in sd.items()}
+        if self.compute_dtype == torch.float16:
+            sd = {k: v.half() if v.dtype == torch.bfloat16 else v for k, v in sd.items()}
         missing, unexpected = model.load_state_dict(sd, strict=False, assign=True)
         if missing or unexpected:
             raise ValueError(f"{path} isn't Vimoo 1.0 Lite: {len(missing)} missing, {len(unexpected)} unexpected "
@@ -111,7 +114,7 @@ class VimooDriver(FamilyDriver):
     # ---- the VAE ----------------------------------------------------------------------------------------------------
     def load_vae(self, path, device):
         from fizgig.vimoo import vae as V
-        return V.load_vae(path, device, torch.bfloat16)
+        return V.load_vae(path, device, torch.float32 if self.compute_dtype == torch.float16 else torch.bfloat16)
 
     @staticmethod
     def _pixels(item):
@@ -307,7 +310,7 @@ class VimooDriver(FamilyDriver):
         return out
 
     @staticmethod
-    def _cond(cond, device):
+    def _cond(cond, device, dtype=torch.bfloat16):
         """A cached / encoded dict -> the model's text and vision arguments, batched."""
         def hard(m):
             # a travel blend's mask is a weight per token (0..1): a token either side has stays in - its states are
@@ -331,15 +334,15 @@ class VimooDriver(FamilyDriver):
         if vision is not None and not torch.is_tensor(vision):
             vision = None
         if vision is not None:
-            vision = (vision.unsqueeze(0) if vision.dim() == 2 else vision).to(device, torch.bfloat16)
+            vision = (vision.unsqueeze(0) if vision.dim() == 2 else vision).to(device, dtype)
         return dict(text=text.to(device), text_mask=None if mask is None else mask.to(device), glyph=glyph,
                     glyph_mask=gmask, vision=vision)
 
     # ---- image-to-video: the first frame --------------------------------------------------------------------------
     @staticmethod
-    def _ref5(ref, device):
+    def _ref5(ref, device, dtype=torch.bfloat16):
         r = ref if ref.dim() == 5 else ref.unsqueeze(2)                    # (1, 48, 1, h, w)
-        return r[:, :, :1].to(device, torch.bfloat16)
+        return r[:, :, :1].to(device, dtype)
 
     @staticmethod
     def _condition(ref, frames):
@@ -373,8 +376,8 @@ class VimooDriver(FamilyDriver):
 
     def predict(self, dit, state, cond):
         device = state["hidden_states"].device
-        x = self._model_input(state["hidden_states"].to(torch.bfloat16))
-        return dit(x, state["timestep"].float() * 1000.0, fps=FPS, **self._cond(cond, device))
+        x = self._model_input(state["hidden_states"].to(self.compute_dtype))
+        return dit(x, state["timestep"].float() * 1000.0, fps=FPS, **self._cond(cond, device, self.compute_dtype))
 
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         lat = self._as5(latents)
@@ -399,12 +402,12 @@ class VimooDriver(FamilyDriver):
             # read through the conditioning channels and SigLIP, modulated at its own near-zero time; the loss is the
             # frames after it (the pipeline holds the first frame's flow at zero)
             device = lat.device
-            ref = self._ref5(refs[0], device)
-            x = state["hidden_states"].to(torch.bfloat16)
-            x[:, :, :1] = self._anchor(ref, state["noise"][:, :, :1].to(torch.bfloat16))
+            ref = self._ref5(refs[0], device, self.compute_dtype)
+            x = state["hidden_states"].to(self.compute_dtype)
+            x[:, :, :1] = self._anchor(ref, state["noise"][:, :, :1].to(self.compute_dtype))
             xin = self._model_input(x, self._condition(ref, lat.shape[2]))
             pred = dit(xin, state["timestep"].float() * 1000.0, fps=FPS, observed_t=torch.tensor([ANCHOR_TAU * 1000.0]),
-                       **self._cond(cond, device)).float()
+                       **self._cond(cond, device, self.compute_dtype)).float()
             target = (state["noise"] - lat).float()
             return F.mse_loss(pred[:, :, 1:], target[:, :, 1:]), {"t": state["t"]}
         from fizgig.families.driver import prior_base, weighted_loss, with_prior
@@ -466,19 +469,19 @@ class VimooDriver(FamilyDriver):
         device = dit.img_in.proj.weight.device          # the input layers stay resident under block swap
         frames = int(frames or self._frames)
         x = (noise if noise is not None else self.initial_noise(seed, width, height, frames)).to(device,
-                                                                                                 torch.bfloat16)
+                                                                                                 self.compute_dtype)
         # a schedule made for another step count (the distilled LoRA's 12 timesteps, asked for 15) gives way to Lite's own
         # grid at the steps asked for - before, the steps were silently ignored while the LoRA was on
         if sigmas is not None and len(sigmas) != int(steps) + 1:
             sigmas = None
         sched = torch.tensor(sigmas, dtype=torch.float32) if sigmas is not None else lognorm_sigmas(steps)
-        pos = self._cond(cond, device)
+        pos = self._cond(cond, device, self.compute_dtype)
         guided = cfg > 1.0 and neg_cond is not None
-        neg = self._cond(neg_cond, device) if guided else None
+        neg = self._cond(neg_cond, device, self.compute_dtype) if guided else None
         i2v = bool(refs) and x.shape[2] > 1
         extra, cond_ch, anchor = {}, None, None
         if i2v:
-            ref = self._ref5(refs[0], device)
+            ref = self._ref5(refs[0], device, self.compute_dtype)
             first_noise = x[:, :, :1].clone()
             anchor = self._anchor(ref, first_noise)
             cond_ch = self._condition(ref, x.shape[2])
@@ -517,7 +520,7 @@ class VimooDriver(FamilyDriver):
                 v = g
             if i2v:
                 v[:, :, :1] = 0
-            x = (x.float() + v * (s_next - s)).to(torch.bfloat16)
+            x = (x.float() + v * (s_next - s)).to(self.compute_dtype)
         return {"latent": x.float()}
 
     # ---- memory plan: a clip counts as its token load ---------------------------------------------------------

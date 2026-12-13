@@ -63,6 +63,13 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x):
+        # Half precision overflows on the square and can overflow the rsqrt
+        # derivative even when the normalized activation is finite.
+        if x.dtype == torch.float16:
+            with torch.autocast(device_type=x.device.type, enabled=False):
+                xf = x.float()
+                y = xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + self.eps)
+                return (y * self.weight.float()).to(x.dtype)
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
 
 

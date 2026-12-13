@@ -52,6 +52,7 @@ class _Mult:
 
 
 class MiniMaxDriver(FamilyDriver):
+    fp16_reference = True
 
     _allowed = {}
     _uncond = None
@@ -246,7 +247,7 @@ class MiniMaxDriver(FamilyDriver):
         from fizgig.minimax.loader import load_minimax_h3_dit
         mode = precision if precision in ("int8", "nf4", "hqq") else "int8"
         n = max(0, int(blocks_to_swap or 0))
-        dit = load_minimax_h3_dit(path, device=device, compute_dtype=DTYPE, quantize=True, blocks_to_swap=n,
+        dit = load_minimax_h3_dit(path, device=device, compute_dtype=self.execution_dtype(DTYPE), quantize=True, blocks_to_swap=n,
                                   base_quant=mode, adaln_fp32=True).requires_grad_(False)
         if n > 0:
             ring = mode == "int8" or os.environ.get("FIZGIG_NO_NF4_H2D") != "1"
@@ -283,7 +284,7 @@ class MiniMaxDriver(FamilyDriver):
             # --aux reference_count=K directly, or the GUI's pair: distill_refs=K counted only with distill=1
             refs = int(aux.get("reference_count") or (aux.get("distill_refs", 0) if aux.get("distill") == "1" else 0))
             cache_text(argparse.Namespace(text_encoder=args.model, reference_count=refs,
-                                          no_quantize=aux.get("no_quantize") == "1",
+                                          no_quantize=aux.get("no_quantize") == "1", compute_dtype=self.execution_dtype(DTYPE),
                                           batch_size=args.batch_size or 16, **common), datasets, device)
         return True
 
@@ -528,14 +529,14 @@ class MiniMaxDriver(FamilyDriver):
                 and not cond.get("audio_only")):
             # the old distillation step: teacher = base + frozen adapters WITH the reference, trainable LoRA off;
             # student = the LoRA from text alone (a voice has no face to distill - it takes the plain path)
-            rz = cond["ref_latent"].to(latents.device, DTYPE)
+            rz = cond["ref_latent"].to(latents.device, self.execution_dtype(DTYPE))
             rz = rz.unsqueeze(2) if rz.dim() == 4 else rz
             # a picture's latent is (1, 24, H, W): without its frame axis the 5-D sigma broadcast read the 24
             # channels as frames (mat1 and mat2 shapes cannot be multiplied (22200x4 and 96x5376), #264)
             lat = latents if latents.dim() == 5 else latents.unsqueeze(2)
             self._mask_step_note(loss_mask, prior)
-            loss, s = compute_distill_loss(dit, _TrainableOff(self._net), lat, cond["hidden_states"].to(DTYPE),
-                                           text_ref=cond["ref_hidden_states"].to(DTYPE), ref_latents=[rz],
+            loss, s = compute_distill_loss(dit, _TrainableOff(self._net), lat, cond["hidden_states"].to(self.execution_dtype(DTYPE)),
+                                           text_ref=cond["ref_hidden_states"].to(self.execution_dtype(DTYPE)), ref_latents=[rz],
                                            text_token_tags=cond["ref_token_tags"],
                                            distill_weight=1.0 if teacher else self._dw, shift=self._shift(),
                                            loss_mask=loss_mask, prior=prior)
@@ -554,7 +555,7 @@ class MiniMaxDriver(FamilyDriver):
         self._mask_step_note(loss_mask, prior)
         # audio_weight (CLI only, default 1.0 = parity): the weight on the sound term for clips that carry it - audio is
         # ~4% of the packed sequence, so parity may teach a voice too quietly. Stills and muted clips have no sound term.
-        loss, s = compute_loss(dit, lat.to(DTYPE), cond["hidden_states"].to(DTYPE), sigma=sigma.to(lat.device),
+        loss, s = compute_loss(dit, lat.to(self.execution_dtype(DTYPE)), cond["hidden_states"].to(self.execution_dtype(DTYPE)), sigma=sigma.to(lat.device),
                                noise=noise, audio_latent=audio,
                                audio_weight=float(self.options.get("audio_weight") or 1.0),
                                video_weight=0.0 if cond.get("audio_only") else 1.0,
@@ -603,12 +604,12 @@ class MiniMaxDriver(FamilyDriver):
             noise = torch.randn(lat.shape, generator=generator, dtype=torch.float32)
             # compute_loss's step: the latent cropped to the patch grid, noised at sigma
             hc, wc = (lat.shape[-2] // ph) * ph, (lat.shape[-1] // pw) * pw
-            x0 = lat.to(DTYPE).float()[..., :hc, :wc].contiguous()
+            x0 = lat.to(self.execution_dtype(DTYPE)).float()[..., :hc, :wc].contiguous()
             noise = noise.to(device=x0.device)[..., :hc, :wc]
             sigma = sigma.to(x0.device)
             s = sigma.reshape(1, 1, 1, 1, 1).to(torch.float32)
-            items.append((((1.0 - s) * x0 + s * noise).to(DTYPE), (1.0 - sigma).to(x0.device),
-                          c["hidden_states"].to(DTYPE)))
+            items.append((((1.0 - s) * x0 + s * noise).to(self.execution_dtype(DTYPE)), (1.0 - sigma).to(x0.device),
+                          c["hidden_states"].to(self.execution_dtype(DTYPE))))
             mw = None if loss_mask is None else loss_mask[i:i + 1].float().to(x0.device)[..., :hc, :wc]
             parts.append((x0, noise, mw, float(sigma.reshape(-1)[0])))
         preds = dit.forward_packed(items)
@@ -654,13 +655,13 @@ class MiniMaxDriver(FamilyDriver):
         s = float(sigma.reshape(-1)[0])
         noised = (1.0 - s) * x0 + s * noise
         txt = cond["hidden_states"]
-        txt = (txt[None] if txt.dim() == 2 else txt).to(x0.device, DTYPE)
+        txt = (txt[None] if txt.dim() == 2 else txt).to(x0.device, self.execution_dtype(DTYPE))
         tt = (1.0 - sigma).to(x0.device)
         # the mask is on the uncropped latent grid (_noised cropped x0 to the patch multiple): crop it the same way
         mw = None if loss_mask is None else loss_mask.float().to(x0.device)[..., :x0.shape[-2], :x0.shape[-1]]
         self._mask_step_note(loss_mask, prior)
-        base = prior_base(prior, loss_mask, lambda: dit(noised.to(DTYPE), tt, txt))
-        pred = dit(noised.to(DTYPE), tt, txt).float()
+        base = prior_base(prior, loss_mask, lambda: dit(noised.to(self.execution_dtype(DTYPE)), tt, txt))
+        pred = dit(noised.to(self.execution_dtype(DTYPE)), tt, txt).float()
         ref = diff_ref if diff_ref.dim() == 5 else diff_ref.unsqueeze(2)
         ref = ref[..., :x0.shape[-2], :x0.shape[-1]].to(x0.device).float()
         if ref.shape != x0.shape:            # poles of different lengths (an edit that drops frames): even weights
@@ -688,11 +689,11 @@ class MiniMaxDriver(FamilyDriver):
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         x0, noise, sigma = self._noised(latents, generator, min_t, max_t)
         s = float(sigma.reshape(-1)[0])
-        return {"x": ((1.0 - s) * x0 + s * noise).to(DTYPE), "tt": (1.0 - sigma).to(x0.device), "t": s}
+        return {"x": ((1.0 - s) * x0 + s * noise).to(self.execution_dtype(DTYPE)), "tt": (1.0 - sigma).to(x0.device), "t": s}
 
     def predict(self, dit, state, cond):
         txt = cond["hidden_states"]
-        txt = (txt[None] if txt.dim() == 2 else txt).to(state["x"].device, DTYPE)
+        txt = (txt[None] if txt.dim() == 2 else txt).to(state["x"].device, self.execution_dtype(DTYPE))
         return dit(state["x"], state["tt"], txt)
 
     def encode_images(self, vae, images):
@@ -765,7 +766,7 @@ class MiniMaxDriver(FamilyDriver):
     #            audio_vae=PATH (the decoder for that sound)
     def load_text_encoder(self, path, device):
         from fizgig.minimax.embedder import load_minimax_h3_te_planned
-        return load_minimax_h3_te_planned(path, device=device, compute_dtype=DTYPE, quantize=True)
+        return load_minimax_h3_te_planned(path, device=device, compute_dtype=self.execution_dtype(DTYPE), quantize=True)
 
     def unload_text_encoder(self, te):
         import gc
@@ -847,7 +848,7 @@ class MiniMaxDriver(FamilyDriver):
         pairs = [p for r in roles for p in held.get(r, [])] + list(extra)
         if pairs:
             device = next(p for p in dit.parameters() if p.device.type == "cuda").device
-            turbo_adaln_patch(dit, pairs, device, DTYPE)
+            turbo_adaln_patch(dit, pairs, device, self.execution_dtype(DTYPE))
 
     @torch.no_grad()
     def generate(self, dit, cond, width, height, *, steps, seed, cfg=1.0, neg_cond=None, sigmas=None, options=(),
@@ -869,11 +870,11 @@ class MiniMaxDriver(FamilyDriver):
         frames = int(self.options.get("preview_frames", 1) if frames is None else frames)
         want_audio = (self.options.get("preview_audio") == "1" if audio is None else bool(audio)) and frames > 1
         txt = cond["hidden_states"]
-        txt = (txt[None] if txt.dim() == 2 else txt).to(device, DTYPE)
+        txt = (txt[None] if txt.dim() == 2 else txt).to(device, self.execution_dtype(DTYPE))
         unc = None
         if cfg > 1.0 and neg_cond is not None:
             unc = neg_cond["hidden_states"]
-            unc = (unc[None] if unc.dim() == 2 else unc).to(device, DTYPE)
+            unc = (unc[None] if unc.dim() == 2 else unc).to(device, self.execution_dtype(DTYPE))
         lat, arows, width, height, frames = self._ladder(sampling, dit, txt, unc, width, height, steps, cfg, seed,
                                                          device, frames, on_step=on_step)
         want_audio = want_audio and frames > 1
@@ -925,7 +926,7 @@ class MiniMaxDriver(FamilyDriver):
             state["wh"], state["frames"] = (width, height), frames
             try:
                 lat, arows = sampling.sample_image(dit, txt, width=width, height=height, steps=steps, cfg_scale=cfg,
-                                                   uncond_embeds=unc, seed=seed, device=device, dtype=DTYPE,
+                                                   uncond_embeds=unc, seed=seed, device=device, dtype=self.execution_dtype(DTYPE),
                                                    num_frames=frames, return_audio=True, on_slow_step=slow,
                                                    **({"slow_step_s": 0.0} if on_step is not None else {}))
                 return lat, arows, width, height, frames

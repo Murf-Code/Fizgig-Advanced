@@ -149,7 +149,8 @@ def silence_latent():
 class _TextEncoder:
     """Qwen3-Embedding-0.6B from ComfyUI's single file, with its tokenizer from the ACE-Step repository."""
 
-    def __init__(self, path, device):
+    def __init__(self, path, device, dtype=DTYPE):
+        self.dtype = dtype
         from safetensors.torch import load_file
         from transformers import Qwen3Config, Qwen3Model
         self.tok = _tokenizer()
@@ -161,13 +162,13 @@ class _TextEncoder:
         missing, unexpected = model.load_state_dict(sd, strict=False)
         if missing or unexpected:
             raise RuntimeError(f"not ACE-Step's Qwen3 0.6B file: missing {missing[:5]}, unexpected {unexpected[:5]}")
-        self.model = model.to(device, DTYPE).eval().requires_grad_(False)
+        self.model = model.to(device, self.dtype).eval().requires_grad_(False)
         self.device = device
 
     @torch.no_grad()
     def _text(self, caption_text):
         c = self.tok(caption_text, truncation=True, max_length=TEXT_TOKENS, return_tensors="pt").input_ids
-        return self.model(input_ids=c.to(self.device)).last_hidden_state[0].to(DTYPE).cpu()
+        return self.model(input_ids=c.to(self.device)).last_hidden_state[0].to(self.dtype).cpu()
 
     @torch.no_grad()
     def encode(self, caption_text, lyric_text, cover_text=None, repaint_text=None):
@@ -175,7 +176,7 @@ class _TextEncoder:
         instruction, when given)."""
         ly = self.tok(lyric_text, truncation=True, max_length=LYRIC_TOKENS, return_tensors="pt").input_ids
         lyrics = self.model.embed_tokens(ly.to(self.device))[0]
-        out = {"text": self._text(caption_text), "lyrics": lyrics.to(DTYPE).cpu()}
+        out = {"text": self._text(caption_text), "lyrics": lyrics.to(self.dtype).cpu()}
         if cover_text is not None:
             out["text_cover"] = self._text(cover_text)
         if repaint_text is not None:
@@ -190,6 +191,7 @@ class _TextEncoder:
 
 
 class AceStepDriver(FamilyDriver):
+    fp16_reference = True
     _silence = None
 
     @property
@@ -205,7 +207,7 @@ class AceStepDriver(FamilyDriver):
         from fizgig.acestep.model import AceConfig, AceStep15
         with init_empty_weights():
             dit = AceStep15(AceConfig())
-        missing, unexpected = dit.load_checkpoint({k: v.to(DTYPE) for k, v in load_file(path).items()}, assign=True)
+        missing, unexpected = dit.load_checkpoint({k: v.to(self.execution_dtype(DTYPE)) for k, v in load_file(path).items()}, assign=True)
         if missing or unexpected:
             raise RuntimeError(f"not an ACE-Step 1.5 file: missing {missing[:5]}, unexpected {unexpected[:5]}")
         self._dit_file = path
@@ -218,9 +220,10 @@ class AceStepDriver(FamilyDriver):
         path = getattr(self, "_dit_file", None)
         if path is None:
             raise RuntimeError("load the DiT first: the cover guide is read from its file")
-        if AceStepDriver._guide is None or AceStepDriver._guide[0] != path:
+        if (AceStepDriver._guide is None or AceStepDriver._guide[0] != path
+                or len(AceStepDriver._guide) < 3 or AceStepDriver._guide[2] != self.execution_dtype(DTYPE)):
             AceStepDriver._guide = None
-            AceStepDriver._guide = (path, CoverGuide.from_checkpoint(path, device, DTYPE))
+            AceStepDriver._guide = (path, CoverGuide.from_checkpoint(path, device, self.execution_dtype(DTYPE)), self.execution_dtype(DTYPE))
         g = AceStepDriver._guide[1]
         if next(g.parameters()).device != torch.device(device):
             g.to(device)
@@ -231,7 +234,7 @@ class AceStepDriver(FamilyDriver):
         return load_vae(path, device)
 
     def load_text_encoder(self, path, device):
-        return _TextEncoder(path, device)
+        return _TextEncoder(path, device, self.execution_dtype(DTYPE))
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -330,11 +333,11 @@ class AceStepDriver(FamilyDriver):
         """The condition encoder's sequence for one item (no grad: the encoder is never trained). refer: a reference
         song's latents (1, 750, 64) for the timbre encoder, the silence latent without one; text_key "text_cover":
         the caption under the cover instruction (a cover render's guided steps)."""
-        text = cond.get(text_key, cond["text"]).to(device, DTYPE)
-        lyrics = cond["lyrics"].to(device, DTYPE)
+        text = cond.get(text_key, cond["text"]).to(device, self.execution_dtype(DTYPE))
+        lyrics = cond["lyrics"].to(device, self.execution_dtype(DTYPE))
         text = text if text.dim() == 3 else text[None]
         lyrics = lyrics if lyrics.dim() == 3 else lyrics[None]
-        refer = (self.silence[:, :REFER_FRAMES] if refer is None else refer).to(device, DTYPE)
+        refer = (self.silence[:, :REFER_FRAMES] if refer is None else refer).to(device, self.execution_dtype(DTYPE))
         with torch.no_grad():
             enc, _ = dit.condition(text, torch.ones(text.shape[:2], device=device), lyrics,
                                    torch.ones(lyrics.shape[:2], device=device), refer)
@@ -342,7 +345,7 @@ class AceStepDriver(FamilyDriver):
 
     def _context(self, frames, device):
         from fizgig.acestep.model import context_latents
-        return context_latents(self.silence, frames).to(device, DTYPE)
+        return context_latents(self.silence, frames).to(device, self.execution_dtype(DTYPE))
 
     # ---- training -------------------------------------------------------------------------------
     @staticmethod
@@ -376,7 +379,7 @@ class AceStepDriver(FamilyDriver):
         enc = self._condition(dit, cond, x0.shape[1], dev)
         if self.sft and float(torch.rand(1, generator=generator)) < CFG_DROPOUT:
             enc = dit.null_condition_emb.to(enc).expand_as(enc)      # the guidance's null condition, learned too
-        pred = dit(xt.to(DTYPE), t.to(DTYPE), enc, self._context(x0.shape[1], dev)).float()
+        pred = dit(xt.to(self.execution_dtype(DTYPE)), t.to(self.execution_dtype(DTYPE)), enc, self._context(x0.shape[1], dev)).float()
         return F.mse_loss(pred, noise - x0), {"t": float(t.mean())}
 
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
@@ -388,7 +391,7 @@ class AceStepDriver(FamilyDriver):
     def predict(self, dit, state, cond):
         xt = state["xt"]
         enc = self._condition(dit, cond, xt.shape[1], xt.device)
-        return dit(xt.to(DTYPE), state["t"].to(DTYPE), enc, self._context(xt.shape[1], xt.device))
+        return dit(xt.to(self.execution_dtype(DTYPE)), state["t"].to(self.execution_dtype(DTYPE)), enc, self._context(xt.shape[1], xt.device))
 
     # ---- sampling -------------------------------------------------------------------------------
     def _frames(self, seconds=None):
@@ -529,7 +532,7 @@ class AceStepDriver(FamilyDriver):
             src = clean.clone()
             src[:, a:b] = self._context(clean.shape[1], device)[:, a:b, :64].float()   # the tiled silence latent
             inj, cf, _ = self.repaint_config(repaint_strength)
-            rp = (clean, mask, torch.cat([src, mask[None, :, None].float().expand_as(src)], -1).to(DTYPE),
+            rp = (clean, mask, torch.cat([src, mask[None, :, None].float().expand_as(src)], -1).to(self.execution_dtype(DTYPE)),
                   round(inj * len(ts)), cf, mask[None, :, None].expand_as(clean), x.clone())
             denoise, follow = 1.0, 0.0
         if source is not None and float(denoise) < 1.0:
@@ -547,7 +550,7 @@ class AceStepDriver(FamilyDriver):
             if rp is not None:
                 ctx = rp[2]
             elif cover:
-                hint = self.cover_guide(device)(source.to(device, DTYPE), self.silence.to(device, DTYPE))
+                hint = self.cover_guide(device)(source.to(device, self.execution_dtype(DTYPE)), self.silence.to(device, self.execution_dtype(DTYPE)))
                 ctx = torch.cat([hint, torch.ones_like(hint)], dim=-1)
             else:
                 ctx = self._context(x.shape[1], device)
@@ -569,10 +572,10 @@ class AceStepDriver(FamilyDriver):
             if i == cover_steps and i > 0:
                 ctx, prompts = stage(False)         # the rest of the steps: text to music
             xin = torch.cat([x, x]) if guided else x
-            t = torch.full((xin.shape[0],), ts[i], device=device, dtype=DTYPE)
+            t = torch.full((xin.shape[0],), ts[i], device=device, dtype=self.execution_dtype(DTYPE))
             vs = []
             for k, enc in enumerate(prompts):
-                v = dit(xin.to(DTYPE), t, enc, ctx).float()
+                v = dit(xin.to(self.execution_dtype(DTYPE)), t, enc, ctx).float()
                 vs.append(apg(v[:1], v[1:], SFT_GUIDANCE, momenta[k]) if guided else v)
             v = vs[0] if len(vs) == 1 else (1.0 - w) * vs[0] + w * vs[1]
             x = x + (ts[i + 1] - ts[i]) * v

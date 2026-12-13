@@ -58,6 +58,7 @@ class _VAEBox(torch.nn.Module):
 
 
 class MiniMaxH3ImageDriver(FamilyDriver):
+    fp16_reference = True
 
     _grid = M.PDD_SIGMAS
 
@@ -84,7 +85,7 @@ class MiniMaxH3ImageDriver(FamilyDriver):
             logger.warning(f"[precision] {os.path.basename(path)} is the full unpruned checkpoint: 4-bit, not int8")
             mode = "nf4"
         n = max(0, min(int(blocks_to_swap or 0), self.max_blocks_to_swap()))
-        dit = M.load_dit(path, device, base_quant=mode, blocks_to_swap=n, compute_dtype=DTYPE)
+        dit = M.load_dit(path, device, base_quant=mode, blocks_to_swap=n, compute_dtype=self.execution_dtype(DTYPE))
         if n > 0:
             ring = mode == "int8" or os.environ.get("FIZGIG_NO_NF4_H2D") != "1"
             n = dit.enable_block_swap(n, h2d_only=ring, ring_size=2)
@@ -140,7 +141,7 @@ class MiniMaxH3ImageDriver(FamilyDriver):
     # ---- text encoder: H3's ----------------------------------------------------------------------
     def load_text_encoder(self, path, device):
         from fizgig.minimax.embedder import load_minimax_h3_te_planned
-        return load_minimax_h3_te_planned(path, device=device, compute_dtype=DTYPE, quantize=True)
+        return load_minimax_h3_te_planned(path, device=device, compute_dtype=self.execution_dtype(DTYPE), quantize=True)
 
     supports_references = True
     # training previews render with comfy-kitchen's INT8 attention, as the checkpoint asks (every block's
@@ -150,7 +151,7 @@ class MiniMaxH3ImageDriver(FamilyDriver):
     def load_reference_text_encoder(self, path, device):
         """With its vision tower: an edit's pictures are encoded with the caption."""
         from fizgig.minimax.embedder import load_minimax_h3_te_planned
-        return load_minimax_h3_te_planned(path, device=device, compute_dtype=DTYPE, quantize=True, with_vision=True)
+        return load_minimax_h3_te_planned(path, device=device, compute_dtype=self.execution_dtype(DTYPE), quantize=True, with_vision=True)
 
     def unload_text_encoder(self, te):
         del te
@@ -202,14 +203,14 @@ class MiniMaxH3ImageDriver(FamilyDriver):
                 # can't be called whole; its own forward brings each layer over in turn (#334)
                 h = te._reference_forward(input_ids=ids, attention_mask=torch.ones_like(ids),
                                           pixel_values=torch.cat(pix) if pix else None,
-                                          image_grid_thw=torch.cat(grids) if pix else None).to(DTYPE)
+                                          image_grid_thw=torch.cat(grids) if pix else None).to(self.execution_dtype(DTYPE))
             else:
                 kw = {}
                 if pix:
-                    kw = {"pixel_values": torch.cat(pix).to(te.device, torch.bfloat16),
+                    kw = {"pixel_values": torch.cat(pix).to(te.device, self.execution_dtype(torch.bfloat16)),
                           "image_grid_thw": torch.cat(grids).to(te.device)}
                 h = te.model(input_ids=ids.to(te.device), attention_mask=torch.ones_like(ids).to(te.device),
-                             **kw).last_hidden_state.to(DTYPE)
+                             **kw).last_hidden_state.to(self.execution_dtype(DTYPE))
             out.append({"hidden_states": h[0].cpu(), "token_tags": torch.tensor(tags, dtype=torch.long)})
         return out
 
@@ -320,9 +321,9 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         return x0, noise, s
 
     @staticmethod
-    def _txt(cond, device):
+    def _txt(cond, device, dtype=DTYPE):
         h = cond["hidden_states"]
-        return (h[None] if h.dim() == 2 else h).to(device, DTYPE)
+        return (h[None] if h.dim() == 2 else h).to(device, dtype)
 
     def _forward(self, dit, x, s, cond, refs=None, seed=0, keep=None):
         kw = {"token_keep": keep} if keep is not None else {}
@@ -333,7 +334,7 @@ class MiniMaxH3ImageDriver(FamilyDriver):
             tt = cond["token_tags"]
             kw["text_token_tags"] = tt[0] if tt.dim() == 2 else tt
         t = torch.tensor([1.0 - s], device=x.device, dtype=torch.float32)
-        return dit(x.to(DTYPE), t, self._txt(cond, x.device), **kw).float()
+        return dit(x.to(self.execution_dtype(DTYPE)), t, self._txt(cond, x.device, self.execution_dtype(DTYPE)), **kw).float()
 
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
                       diff_weight=0.0, loss_mask=None, prior=None, thinning_mask=None):
@@ -408,8 +409,8 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         items, parts = [], []
         for i, c in enumerate(cond["items"]):
             x0, noise, s = self._noised(latents[i:i + 1], generator, min_t, max_t)
-            items.append((((1.0 - s) * x0 + s * noise).to(DTYPE),
-                          torch.tensor([1.0 - s], device=x0.device, dtype=torch.float32), self._txt(c, x0.device)))
+            items.append((((1.0 - s) * x0 + s * noise).to(self.execution_dtype(DTYPE)),
+                          torch.tensor([1.0 - s], device=x0.device, dtype=torch.float32), self._txt(c, x0.device, self.execution_dtype(DTYPE))))
             mw = None if loss_mask is None else \
                 loss_mask[i:i + 1].float().to(x0.device)[..., :x0.shape[-2], :x0.shape[-1]]
             parts.append((x0, noise, mw, s))
@@ -518,7 +519,7 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         z = S.sample(dit, self._real_tokens(cond), width, height, steps=steps, seed=seed, sigmas=sigmas,
                      noise=None if noise is None else _lat5(noise), on_step=on_step,
                      refs=[_lat5(r) for r in refs] if refs else None, text_token_tags=tags, sampler=sampler,
-                     boost=opts.get("boost_steps") or 0)       # Speed boost (Samples tab / Studio's own pick)
+                     boost=opts.get("boost_steps") or 0, dtype=self.execution_dtype(DTYPE))       # Speed boost (Samples tab / Studio's own pick)
         return z[:, :, 0]
 
     def pad_conditioning(self, conds):
