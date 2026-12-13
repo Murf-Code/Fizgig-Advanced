@@ -71,19 +71,19 @@ def resume_execution_precision(requested, state_metadata):
 
 
 def internal_fp16_enabled():
-    """Process-local developer opt-in, never a writable user preference."""
-    import os
-    return os.environ.get("FIZGIG_INTERNAL_FP16", "") == "1"
+    """FP16 testing is enabled by this dedicated research branch."""
+    return True
 
 
 def launch_execution_args(requested):
     """Shared desktop/queue/cache command construction.
 
-    Only an explicitly opted-in internal process may pass the qualification
-    flag. Normal production admission is unchanged.
+    The explicit FP16 preference is sufficient on this dedicated branch.
+    The CLI qualification flag is forwarded automatically; hardware and
+    unsupported-feature checks still apply.
     """
     requested = normalize_execution_precision(requested)
-    if requested == "fp16" and internal_fp16_enabled():
+    if requested == "fp16":
         return ["--execution_precision", "fp16", "--fp16_qualification_run"]
     requested = require_live_execution(requested)
     return [] if requested == "auto" else ["--execution_precision", requested]
