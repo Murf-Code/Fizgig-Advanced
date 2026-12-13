@@ -3,7 +3,10 @@
   const el = id => document.getElementById(id);
   const dialog = el("progressiveDialog"), list = el("prStages");
   const key = "fizgig.progressive.v1";
-  const defaults = {stages:[{mp:1,epochs:10},{mp:.25,epochs:6}], adaptive:true};
+  const defaults = {
+    stages:[{mp:1,epochs:10,rate:0},{mp:.25,epochs:6,rate:0}],
+    crops:50, adaptive:true
+  };
   let generation = 0, timer, pending = false;
   const rows = () => Array.from(list.children);
   const number = (field, fallback) => {
@@ -36,7 +39,7 @@
     }));
     const draft = {stages, reinforce:number(el("prMP"),null), crops:number(el("prCrop"),null), adaptive:el("prSwap").value==="auto"};
     const reinforce = draft.reinforce ?? Math.max(...stages.map(s=>s.mp));
-    const resolved = stages.map(s=>({...s,rate:s.rate ?? (s.mp < reinforce ? 10 : 0)}));
+    const resolved = stages.map(s=>({...s,rate:s.rate ?? 0}));
     if (resolved.some(s=>s.rate && s.mp >= reinforce))
       throw Error("Set reinforcement to 0% for stages at or above the reinforcement MP.");
     if (stages.reduce((n,s)=>n+s.epochs,0)>10000) throw Error("Choose at most 10000 total epochs.");
@@ -129,6 +132,7 @@
   }
   el("btnProgressive").onclick = () => {
     if (S.starting || dialog.open) return;
+    el("prExperiments").open = false;
     dialog.showModal();
     dialog.querySelector(".modal-body").scrollTop=0;
     try {
@@ -137,6 +141,9 @@
     } catch { load(defaults); }
     list.firstChild.children[1].focus();
   };
+  el("prExperiments").addEventListener("click", event => {
+    if (event.target.closest("button") && !pending) dialog.close();
+  });
   el("prAdd").onclick = () => { add({mp:.25,epochs:1}); refresh(); list.lastChild.children[1].focus(); };
   el("prReset").onclick = () => load(defaults);
   el("prClose").onclick = () => dialog.close();
