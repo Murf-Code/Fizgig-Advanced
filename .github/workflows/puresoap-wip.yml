@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [fizgig-wip]
   push:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, FP16-Test-Branch]
     paths:
       - 'src/fizgig/training/soap.py'
       - 'src/fizgig/training/optimizers.py'

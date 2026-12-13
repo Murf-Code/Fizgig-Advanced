@@ -14,6 +14,12 @@ class ExecutionPolicy:
     requested: str
     resolved: str
 
+    def __post_init__(self):
+        if self.requested not in EXECUTION_CHOICES or self.resolved not in ("bf16", "fp16"):
+            raise ValueError("Invalid execution precision policy")
+        if self.requested != "auto" and self.requested != self.resolved:
+            raise ValueError("Forced execution precision cannot change")
+
     @property
     def dtype(self):
         return torch.float16 if self.resolved == "fp16" else torch.bfloat16
@@ -87,3 +93,77 @@ def rescale_int_accumulator(acc, a_scale, w_scale, dtype):
     if dtype == torch.float16:
         return (acc.float() * a_scale.float() * w_scale.float()).to(dtype)
     return acc.to(dtype) * a_scale.to(dtype) * w_scale.to(dtype)
+
+
+DEFAULT_EXECUTION_POLICY = ExecutionPolicy("auto", "bf16")
+
+
+class LossScaleTransaction:
+    """One accumulation window, with an explicit finite-gradient commit boundary.
+
+    Uses public torch.amp.GradScaler APIs. Ordinary and manual/replay backward
+    share the same scale. The caller performs any clipping/scoring/optimizer
+    step only after prepare() returns True, and calls finish() after the step.
+    No optimizer/EMA/scheduler mutation on an overflow. Do not use with
+    optimizer-in-backward hooks, which cannot provide atomic overflow handling.
+    """
+    def __init__(self, device, *, init_scale=4096., growth_interval=2000):
+        self.scaler = torch.amp.GradScaler(torch.device(device).type,
+            init_scale=init_scale, growth_interval=growth_interval)
+        self._phase = "idle"
+
+    def scale_loss(self, loss):
+        if self._phase not in ("idle", "accumulating"):
+            raise RuntimeError("Previous scaled update has not been settled")
+        scaled = self.scaler.scale(loss)
+        self._phase = "accumulating"
+        return scaled
+
+    def replay_scale(self, detached_loss):
+        # Initialize GradScaler on the actual loss device without adding a
+        # second backward or applying the scale to per-image coefficients.
+        self.scale_loss(detached_loss.detach())
+        return self.scaler.get_scale()
+
+    def prepare(self, optimizer):
+        if self._phase != "accumulating":
+            raise RuntimeError("No accumulated scaled loss")
+        params = [p for g in optimizer.param_groups for p in g["params"]
+                  if p.grad is not None]
+        if not params:
+            raise RuntimeError("No gradients for scaled optimizer update")
+        if any(p.dtype != torch.float32 or p.grad.dtype != torch.float32 for p in params):
+            raise ValueError("FP16 compatibility requires FP32 master gradients")
+        self.scaler.unscale_(optimizer)
+        # Group flags by device. GradScaler has recorded nonfinite flags in
+        # unscale_(), but its internals are deliberately not used here.
+        flags = {}
+        for p in params:
+            g = p.grad.coalesce().values() if p.grad.is_sparse else p.grad
+            flags.setdefault(g.device, []).append(torch.isfinite(g).all())
+        finite = all(bool(torch.stack(v).all()) for v in flags.values())
+        if not finite:
+            self.scaler.update()
+            optimizer.zero_grad(set_to_none=True)
+            self._phase = "idle"
+            return False
+        self._phase = "prepared"
+        return True
+
+    def finish(self):
+        if self._phase != "prepared":
+            raise RuntimeError("No prepared optimizer update")
+        self.scaler.update()
+        self._phase = "idle"
+
+    def state_dict(self):
+        if self._phase != "idle":
+            raise RuntimeError("Cannot checkpoint an unsettled loss-scale window")
+        return self.scaler.state_dict()
+
+    def load_state_dict(self, state):
+        if self._phase != "idle":
+            raise RuntimeError("Cannot restore an unsettled loss-scale window")
+        if not state:
+            raise ValueError("Missing FP16 scaler state")
+        self.scaler.load_state_dict(state)

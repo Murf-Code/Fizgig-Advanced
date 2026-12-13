@@ -181,7 +181,10 @@ class _Int8FrozenLinear(torch.autograd.Function):
             return grad_x.reshape(*ctx.orig_shape), None, None, grad_bias, None, None
         # bf16 backward: exact gradients. Dequantise in the COMPUTE dtype - an fp32 (K,N) copy of a 6144x6144 weight
         # is 150 MB and made this path slower than dense bf16.
-        w = w_i8_nk.to(grad_out.dtype) * w_scale_1n.reshape(-1, 1).to(grad_out.dtype)  # (N,K)
+        if grad_out.dtype == torch.float16:
+            w = (w_i8_nk.float() * w_scale_1n.reshape(-1, 1).float()).half()
+        else:
+            w = w_i8_nk.to(grad_out.dtype) * w_scale_1n.reshape(-1, 1).to(grad_out.dtype)  # (N,K)
         grad_x = g2d @ w
         return grad_x.reshape(*ctx.orig_shape), None, None, grad_bias, None, None
 
@@ -190,7 +193,10 @@ def int8_weight_only_forward(self: nn.Linear, x: torch.Tensor) -> torch.Tensor:
     """Weight-only INT8: the int8 weight (and its per-channel scale) back to the activations' dtype for a plain matmul -
     the activations are never quantised. The memory of INT8 without its per-token activation rounding, for a model whose
     activations carry outliers that rounding crushes (Vimoo: mottled, flickering backgrounds). Slower than _int_mm."""
-    w = self.weight.data.to(x.dtype) * self._int8_wscale.reshape(-1, 1).to(x.dtype)
+    if x.dtype == torch.float16:
+        w = (self.weight.data.float() * self._int8_wscale.reshape(-1, 1).float()).half()
+    else:
+        w = self.weight.data.to(x.dtype) * self._int8_wscale.reshape(-1, 1).to(x.dtype)
     return F.linear(x, w, None if self.bias is None else self.bias.to(x.dtype))
 
 

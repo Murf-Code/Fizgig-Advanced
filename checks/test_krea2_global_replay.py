@@ -1137,3 +1137,40 @@ def test_unequal_microbatch_window_uses_actual_retained_image_count():
             torch.testing.assert_close(actual.grad, reference.grad, rtol=2e-2, atol=2e-3)
         else:
             assert actual.grad is None
+
+
+@pytest.mark.parametrize("layers", [2, 28])
+@pytest.mark.parametrize("masked", [False, True])
+def test_fp16_reference_replay_matches_standard(layers, masked):
+    import copy
+    from fizgig.training.execution_precision import ExecutionPolicy, LossScaleTransaction
+    torch.manual_seed(89)
+    a = _tiny_dit(layers=layers)
+    b = copy.deepcopy(a)
+    direct, replay = Krea2Driver(), Krea2Driver()
+    direct.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    replay.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    replay.set_options({"training_method": "global_replay"})
+    pa = [p for p in a.parameters() if p.requires_grad]
+    pb = [p for p in b.parameters() if p.requires_grad]
+    oa, ob = torch.optim.AdamW(pa, lr=.001), torch.optim.AdamW(pb, lr=.001)
+    ta, tb = LossScaleTransaction("cpu", init_scale=32.), LossScaleTransaction("cpu", init_scale=32.)
+    latents = torch.randn(1, 2, 4, 4)
+    cond = {"hidden_states": torch.randn(1, 3, 1, 16),
+            "attention_mask": torch.tensor([[True, True, False]])}
+    mask = torch.ones(1, 1, 4, 4) if masked else None
+    if masked:
+        mask[..., :2] = 0
+    for seed in (11, 12):
+        da, _ = direct.training_loss(a, latents, cond, torch.Generator().manual_seed(seed), loss_mask=mask)
+        db, _ = replay.training_loss(b, latents, cond, torch.Generator().manual_seed(seed), loss_mask=mask)
+        assert torch.isfinite(da) and torch.isfinite(db)
+        assert torch.allclose(da, db, atol=2e-3, rtol=2e-3)
+        ta.scale_loss(da/2).backward()
+        replay.backward_training_loss(tb.replay_scale(db)/2)
+    assert ta.prepare(oa) and tb.prepare(ob)
+    for p, q in zip(pa, pb):
+        assert torch.isfinite(p.grad).all() and torch.isfinite(q.grad).all()
+        assert torch.allclose(p.grad, q.grad, atol=2e-3, rtol=2e-2)
+    oa.step(); ob.step(); ta.finish(); tb.finish()
+    assert all(torch.allclose(p, q, atol=2e-3, rtol=2e-2) for p, q in zip(pa, pb))

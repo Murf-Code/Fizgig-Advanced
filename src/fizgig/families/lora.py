@@ -164,7 +164,7 @@ class LoRALinear(nn.Module):
             nn.init.kaiming_uniform_(a.weight, a=math.sqrt(5))
             nn.init.zeros_(b.weight)
         dev = getattr(self, "home", None) or self._base_device()   # a swapped block's base may sit on CPU
-        dt = trainable_dtype if trainable else torch.bfloat16
+        dt = trainable_dtype if trainable else getattr(self, "frozen_dtype", torch.bfloat16)
         a.to(dev, dt).requires_grad_(trainable)
         b.to(dev, dt).requires_grad_(trainable)
         self.adapters[name] = nn.Sequential(a, b)
@@ -173,14 +173,14 @@ class LoRALinear(nn.Module):
     def add_lokr(self, name, trainable, factor=8, w1=None, w2=None, scale=1.0, trainable_dtype=torch.float32):
         ad = LoKR(self.base.in_features, self.base.out_features, factor, w1, w2)
         dev = getattr(self, "home", None) or self._base_device()
-        ad.to(dev, trainable_dtype if trainable else torch.bfloat16).requires_grad_(trainable)
+        ad.to(dev, trainable_dtype if trainable else getattr(self, "frozen_dtype", torch.bfloat16)).requires_grad_(trainable)
         self.adapters[name] = ad
         self.scales[name] = scale
 
     def add_loha(self, name, w1a, w1b, w2a, w2b):
         ad = LoHa(w1a, w1b, w2a, w2b)
         dev = getattr(self, "home", None) or self._base_device()
-        ad.to(dev, torch.bfloat16).requires_grad_(False)
+        ad.to(dev, getattr(self, "frozen_dtype", torch.bfloat16)).requires_grad_(False)
         self.adapters[name] = ad
         self.scales[name] = 1.0
 
@@ -262,7 +262,7 @@ class LoRAConv(nn.Module):
         down.weight.data.copy_(A.reshape(down.weight.shape))
         up.weight.data.copy_(B.reshape(up.weight.shape))
         dev = getattr(self, "home", None) or bc.weight.device
-        ad = nn.Sequential(down, up).to(dev, torch.bfloat16).requires_grad_(False)
+        ad = nn.Sequential(down, up).to(dev, getattr(self, "frozen_dtype", torch.bfloat16)).requires_grad_(False)
         self.adapters[name] = ad
         self.scales[name] = alpha / rank * strength
 
@@ -366,6 +366,9 @@ class FamilyLoRA:
             w = LoRALinear(child)
         else:
             return None
+        policy = getattr(self.driver, "execution_policy", None)
+        if getattr(policy, "resolved", None) == "fp16":
+            w.frozen_dtype = torch.float16
         if self.device is not None:
             w.home = self.device
         setattr(parent, leaf, w)
@@ -378,6 +381,8 @@ class FamilyLoRA:
         Linear (w1 about factor x factor, full w2); rank / alpha do not apply to it. The adapter is fp32 unless the
         description's trainable_dtype says otherwise (H3's old trainer trained its LoRA in bf16)."""
         tdt = {"bf16": torch.bfloat16}.get(getattr(self.desc, "trainable_dtype", "fp32"), torch.float32)
+        if getattr(getattr(self.driver, "execution_policy", None), "resolved", None) == "fp16":
+            tdt = torch.float32
         for full, w in self.wrapped.items():
             if full not in self.targets:
                 continue                    # extra Linears wrapped for a frozen file are never trained

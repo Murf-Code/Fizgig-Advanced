@@ -35,6 +35,7 @@ def _mu(num_img_tokens):
 
 
 class Krea2Driver(FamilyDriver):
+    fp16_reference = True
 
     # INT8 scales computed in bf16, exactly as the original trainer's apply_int8_training quantises Krea 2 - so a
     # driver run starts from the same INT8 weights as a Krea 2 run.
@@ -107,7 +108,7 @@ class Krea2Driver(FamilyDriver):
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from fizgig.krea2.utils import load_krea2_dit
-        dit = load_krea2_dit(path, device=device, dtype=DTYPE, fp8_scaled=False, loading_device=device)
+        dit = load_krea2_dit(path, device=device, dtype=self.compute_dtype, fp8_scaled=False, loading_device=device)
         return dit.eval().requires_grad_(False)
 
     def stream_dit(self, path):
@@ -122,7 +123,7 @@ class Krea2Driver(FamilyDriver):
         warm_file_cache(path)
         with torch.device("meta"):
             dit = SingleStreamDiT(single_mmdit_large_wide, attn_mode="torch", split_attn=False)
-        return dit, ComfyDecodeReader(path, dit.state_dict().keys()), DTYPE
+        return dit, ComfyDecodeReader(path, dit.state_dict().keys()), self.compute_dtype
 
     def dit_gb(self, path):
         """An int8 / older fp8 ComfyUI build is decoded to bf16 at load: about twice its file."""
@@ -150,12 +151,15 @@ class Krea2Driver(FamilyDriver):
 
     def load_vae(self, path, device):
         from fizgig.krea2.vae_loader import load_vae
+        if self.execution_policy.resolved == "fp16":
+            vae = load_vae(path, input_channels=3, device="cpu", disable_mmap=True)
+            return vae.to(device=device, dtype=torch.float32)
         vae = load_vae(path, input_channels=3, device=device, disable_mmap=True)
         return vae.to(device)
 
     def load_text_encoder(self, path, device):
         from fizgig.krea2.utils import load_krea2_text_encoder
-        return load_krea2_text_encoder(path, dtype=DTYPE, device=device)
+        return load_krea2_text_encoder(path, dtype=self.compute_dtype, device=device)
 
     def unload_text_encoder(self, te):
         # Upstream #380 (@xGnome): free encoder weights in-place instead of copying
@@ -222,27 +226,27 @@ class Krea2Driver(FamilyDriver):
         return t
 
     @staticmethod
-    def _text(cond, device):
+    def _text(cond, device, dtype=DTYPE):
         from fizgig.krea2.sampling import gather_valid_text
         h, m = cond["hidden_states"], cond["attention_mask"]
         if h.dim() == 3:                      # one caption as encoded (previews); training batches carry a batch dim
             h, m = h[None], m[None]
-        return gather_valid_text(h.to(device=device, dtype=DTYPE), m.to(device).bool())
+        return gather_valid_text(h.to(device=device, dtype=dtype), m.to(device).bool())
 
     def _forward(self, dit, noised, t, cond, *, keep=None, gathered=None):
         """The DiT's velocity for a noised latent (B, 16, h, w) at t (B,), image tokens only."""
         from fizgig.krea2.sampling import prepare
         from fizgig.families.thinning import gather_tokens
         device = noised.device
-        txt, txtmask = self._text(cond, device) if gathered is None else gathered
+        txt, txtmask = self._text(cond, device, self.compute_dtype) if gathered is None else gathered
         img, pos, mask = prepare(noised, txt.shape[1], dit.config.patch, txtmask)
         if keep is not None:
             n = img.shape[1]
             img = gather_tokens(img, keep)
             pos = torch.cat((gather_tokens(pos[:, :n], keep), pos[:, n:]), dim=1)
             mask = torch.cat((gather_tokens(mask[:, :n], keep), mask[:, n:]), dim=1)
-        with torch.autocast(device_type=device.type, dtype=DTYPE):
-            return dit(img=img, context=txt, t=t.to(DTYPE), pos=pos, mask=mask)
+        with torch.autocast(device_type=device.type, dtype=self.compute_dtype):
+            return dit(img=img, context=txt, t=t.to(self.compute_dtype), pos=pos, mask=mask)
 
     @property
     def global_replay(self):
@@ -616,17 +620,17 @@ class Krea2Driver(FamilyDriver):
 
         device = latents.device
         patch = dit.config.patch
-        latent = latents.to(dtype=DTYPE)
-        noise = noise.to(device=device, dtype=DTYPE)
+        latent = latents.to(dtype=self.compute_dtype)
+        noise = noise.to(device=device, dtype=self.compute_dtype)
         t = t.to(device)
-        t_ = t.view(-1, 1, 1, 1).to(DTYPE)
+        t_ = t.view(-1, 1, 1, 1).to(self.compute_dtype)
         noised = (1.0 - t_) * latent + t_ * noise
         target, _, _ = patchify_block(noise - latent, patch)
         mask_weight = (None if loss_mask is None else
                        patchify_block(loss_mask.to(device=device).float(), patch)[0].mean(dim=-1))
         extra = {"keep": keep, "gathered": gathered} if keep is not None or gathered is not None else {}
         base = prior_base(prior, loss_mask, lambda: self._forward(dit, noised, t, cond, **extra))
-        txt, txtmask = self._text(cond, device) if gathered is None else gathered
+        txt, txtmask = self._text(cond, device, self.compute_dtype) if gathered is None else gathered
         img, pos, mask = prepare(noised, txt.shape[1], patch, txtmask)
         if keep is not None:
             # Preserve original positions and text; backward reuses compact boundaries.
@@ -639,11 +643,11 @@ class Krea2Driver(FamilyDriver):
                 mask_weight = gather_tokens(mask_weight, keep)
 
         block_inputs = []
-        with torch.no_grad(), torch.autocast(device_type=device.type, dtype=DTYPE):
+        with torch.no_grad(), torch.autocast(device_type=device.type, dtype=self.compute_dtype):
             img = dit.first(img)
             # Match _forward / SingleStreamDiT.forward exactly: Krea 2 casts t to BF16 before temb.
             # Building temb from the FP32 sampler value changes t_emb/tvec and every block's activations.
-            t_emb = dit.tmlp(temb(t.to(DTYPE), dit.config.tdim, device=img.device, dtype=img.dtype))
+            t_emb = dit.tmlp(temb(t.to(self.compute_dtype), dit.config.tdim, device=img.device, dtype=img.dtype))
             tvec = dit.tproj(t_emb)
             imglen = img.shape[1]
             txtmask = mask[:, imglen:]
@@ -715,7 +719,7 @@ class Krea2Driver(FamilyDriver):
             # Start at the actual frozen Krea 2 readout. Its input requires grad, so autograd computes the exact
             # gradient that must enter the final transformer block, without retaining the model's full graph.
             final_hidden = state["final_hidden"].to(state["device"], non_blocking=True).detach().requires_grad_(True)
-            with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
+            with torch.autocast(device_type=state["device"].type, dtype=self.compute_dtype):
                 pred = dit.last(final_hidden, state["t_emb"])[:, :state["imglen"], :]
                 if state.get("per"):
                     per = picture_losses((pred.float() - state["target"].float()).pow(2).mean(dim=-1), state["mask_weight"])
@@ -749,7 +753,7 @@ class Krea2Driver(FamilyDriver):
                 x = inputs[index].to(state["device"], non_blocking=True).detach().requires_grad_(True)
                 # A fresh bounded cache for this block only, spanning forward and backward.
                 with scope():
-                    with torch.autocast(device_type=state["device"].type, dtype=DTYPE):
+                    with torch.autocast(device_type=state["device"].type, dtype=self.compute_dtype):
                         hidden = dit.blocks[index](x, state["tvec"], state["freqs"], state["attn_params"])
                     torch.autograd.backward(hidden, grad)
                 grad = x.grad
@@ -766,10 +770,10 @@ class Krea2Driver(FamilyDriver):
         from fizgig.krea2.sampling import patchify_block
         from fizgig.families.thinning import gather_tokens
         patch = dit.config.patch
-        latent = latents.to(dtype=DTYPE)
-        noise = noise.to(device=latent.device, dtype=DTYPE)
+        latent = latents.to(dtype=self.compute_dtype)
+        noise = noise.to(device=latent.device, dtype=self.compute_dtype)
         t = t.to(latent.device)
-        t_ = t.view(-1, 1, 1, 1).to(DTYPE)
+        t_ = t.view(-1, 1, 1, 1).to(self.compute_dtype)
         noised = (1.0 - t_) * latent + t_ * noise
         target, _, _ = patchify_block(noise - latent, patch)
         if keep is not None:
@@ -781,7 +785,7 @@ class Krea2Driver(FamilyDriver):
         pred = self._forward(dit, noised, t, cond, **extra)
         w = None
         if diff_ref is not None and diff_weight > 0.0:
-            d, _, _ = patchify_block((latent - diff_ref.to(device=latent.device, dtype=DTYPE)).abs(), patch)
+            d, _, _ = patchify_block((latent - diff_ref.to(device=latent.device, dtype=self.compute_dtype)).abs(), patch)
             d = d.float().mean(dim=-1)
             dm = d.mean(dim=1, keepdim=True)
             r = (d / dm.clamp_min(1e-8)).clamp(max=8.0)
@@ -822,7 +826,7 @@ class Krea2Driver(FamilyDriver):
             if loss_mask is not None:
                 from fizgig.families.thinning import select_tokens
 
-                gathered = self._text(cond, latents.device)
+                gathered = self._text(cond, latents.device, self.compute_dtype)
                 # The training loss floor can flatten faint positive mask
                 # pixels down to the background. Use original mask coverage
                 # to select tokens, while the loss keeps its adjusted weights.
@@ -857,7 +861,7 @@ class Krea2Driver(FamilyDriver):
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
         from fizgig.families.thinning import select_tokens, equalize_token_counts
         thin = getattr(self, "_background_kept", 1.0) < 1 and torch.is_grad_enabled() and loss_mask is not None
-        gathered = self._text(cond, latents.device) if thin else None
+        gathered = self._text(cond, latents.device, self.compute_dtype) if thin else None
         selection = loss_mask if thinning_mask is None else thinning_mask
         if thin and selection.shape[0] != latents.shape[0]:
             raise ValueError("Background masks must match the training batch.")
@@ -881,10 +885,10 @@ class Krea2Driver(FamilyDriver):
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         patch = 2
         n_tokens = (latents.shape[-2] // patch) * (latents.shape[-1] // patch)
-        noise = torch.randn(latents.shape, generator=generator).to(latents.device, DTYPE)
+        noise = torch.randn(latents.shape, generator=generator).to(latents.device, self.compute_dtype)
         t = self._sample_t(n_tokens, generator, min_t, max_t, self.timestep_spread).to(latents.device)
-        t_ = t.view(-1, 1, 1, 1).to(DTYPE)
-        return {"xt": (1.0 - t_) * latents.to(DTYPE) + t_ * noise, "t": t}
+        t_ = t.view(-1, 1, 1, 1).to(self.compute_dtype)
+        return {"xt": (1.0 - t_) * latents.to(self.compute_dtype) + t_ * noise, "t": t}
 
     def map_target(self, latents, state):
         """The target in predict()'s layout (training maps): noise - x0, patchified as loss_at does."""
@@ -919,7 +923,7 @@ class Krea2Driver(FamilyDriver):
         width, height = self._grid(width, height)
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         g = torch.Generator(device=dev).manual_seed(int(seed))
-        return torch.randn(1, 16, height // 8, width // 8, device=dev, dtype=DTYPE, generator=g).float().cpu()
+        return torch.randn(1, 16, height // 8, width // 8, device=dev, dtype=self.compute_dtype, generator=g).float().cpu()
 
     @torch.no_grad()
     @configured_generation
@@ -932,11 +936,11 @@ class Krea2Driver(FamilyDriver):
         width, height = self._grid(width, height)
         opts = dict(options)
         patch = dit.config.patch
-        txt, txtmask = self._text(cond, device)
+        txt, txtmask = self._text(cond, device, self.compute_dtype)
         guided = cfg > 1.0 and neg_cond is not None
         if guided:
-            untxt, untxtmask = self._text(neg_cond, device)
-        x0 = (noise if noise is not None else self.initial_noise(seed, width, height)).to(device, DTYPE)
+            untxt, untxtmask = self._text(neg_cond, device, self.compute_dtype)
+        x0 = (noise if noise is not None else self.initial_noise(seed, width, height)).to(device, self.compute_dtype)
         img, pos, mask = prepare(x0, txt.shape[1], patch, txtmask)
         # Report the first packed preview's actual denoising rather than
         # assuming that finite RGB pixels imply a working base model.
@@ -948,7 +952,7 @@ class Krea2Driver(FamilyDriver):
         x1, x2 = (256 // 16) ** 2, (1280 // 16) ** 2
         ts = list(sigmas) + [0.0] if sigmas is not None and len(sigmas) == steps else \
             timesteps(img.shape[1], steps, x1, x2, mu=opts.get("mu"))
-        with torch.autocast(device_type=device.type, dtype=DTYPE):
+        with torch.autocast(device_type=device.type, dtype=self.compute_dtype):
             for i, (tc, tp) in enumerate(zip(ts[:-1], ts[1:])):
                 if on_step is not None:
                     on_step(i, len(ts) - 1)
@@ -978,7 +982,7 @@ class Krea2Driver(FamilyDriver):
     def decode(self, vae, latents, width, height):
         from PIL import Image
         dev = next(vae.parameters()).device
-        pixels = vae.decode_to_pixels(latents.to(dev, torch.bfloat16))                # [0, 1], (B, C, H, W)
+        pixels = vae.decode_to_pixels(latents.to(dev, torch.float32 if self.execution_policy.resolved == "fp16" else torch.bfloat16))                # [0, 1], (B, C, H, W)
         arr = (pixels[0].float().permute(1, 2, 0).clamp(0, 1) * 255.0).byte().cpu().numpy()
         return Image.fromarray(arr)
 

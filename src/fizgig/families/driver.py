@@ -85,6 +85,31 @@ class FamilyDriver:
     """Subclass per family. `description` is the family's FamilyDescription."""
 
     description = None
+    fp16_reference = False  # family opts in only after its dtype-sensitive code is adapted
+
+    @property
+    def execution_policy(self):
+        from fizgig.training.execution_precision import DEFAULT_EXECUTION_POLICY
+        return getattr(self, "_execution_policy", DEFAULT_EXECUTION_POLICY)
+
+    @property
+    def compute_dtype(self):
+        return self.execution_policy.dtype
+
+    def configure_execution(self, policy):
+        """Set the per-driver policy before loading any model or cache.
+
+        Reference support is not a production hardware qualification. The
+        common training launcher must enforce that separately.
+        """
+        from fizgig.training.execution_precision import ExecutionPolicy
+        if not isinstance(policy, ExecutionPolicy):
+            raise TypeError("Expected an ExecutionPolicy")
+        if policy.resolved == "fp16" and not self.fp16_reference:
+            raise RuntimeError("This family has not been adapted to FP16 execution")
+        if hasattr(self, "_execution_policy") and self._execution_policy != policy:
+            raise RuntimeError("Execution precision cannot change on a live driver")
+        self._execution_policy = policy
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path: str, device):

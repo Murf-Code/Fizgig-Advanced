@@ -60,3 +60,26 @@ https://github.com/Dao-AILab/fast-hadamard-transform
 
 No GPU results or full trainer support are asserted here. Do not merge until
 the qualification matrix is complete and maintenance review is satisfied.
+
+
+## Phase 2 — CPU reference integration
+
+The shared family driver now accepts an immutable per-instance execution policy;
+Krea 2 opts into the reference policy and routes its forward, loss, replay, text
+and sampling precision through it. FP16 VAE uses FP32. Other families still
+retain their previous default behavior and reject unadapted FP16; a reference
+opt-in is not production qualification. The common training entry is not yet
+enabled. Shared adapter creation chooses FP32 master weights and compatible
+frozen adapter dtypes in FP16. INT8 scale creation and reconstruction avoid
+premature FP16 scale rounding.
+
+A shared GradScaler transaction supports ordinary and replay loss scaling,
+accumulation, overflow skipping before optimizer mutation and checkpointing only
+at settled boundaries. CPU checks exercise real optimizers, interrupted/resumed
+trajectories and miniature Krea 2 Standard/Global Replay with masks. Tests are
+not a substitute for integration into every live trainer path. Full existing
+CPU CI, optimizer and PureSOAP regressions are additionally triggered on this
+branch. Initial phase-1 CI: 12 passed (run 49101414299).
+
+Do not enable the live preference until trainer transaction integration, cache
+identity, queue snapshot/resume and the remaining family policies are qualified.
