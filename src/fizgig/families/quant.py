@@ -69,9 +69,10 @@ def _int8_kind(driver, precision):
 def _quantize_one(m, driver, precision, compute_device, store_device=None):
     """One block-map Linear to `precision` ("int8" or "nf4"), in place - the step quantize() takes for each."""
     from fizgig.modules.nf4 import _dequantize_source_weight
+    dtype = getattr(driver, "compute_dtype", torch.bfloat16)
     if precision == "int8":
         from fizgig.modules.int8_train import int8_train_forward
-        w = _dequantize_source_weight(m).to(compute_device)
+        w = _dequantize_source_weight(m, dtype).to(compute_device)
         # a driver may keep its original trainer's bf16 scales
         w = w.float() if (w.dtype == torch.float16 or getattr(driver, "int8_fp32_scales", True)) else w.contiguous()
         scale = w.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / 127.0
@@ -89,7 +90,7 @@ def _quantize_one(m, driver, precision, compute_device, store_device=None):
     else:
         from bitsandbytes.functional import quantize_nf4
         from fizgig.modules.nf4 import nf4_linear_forward_patch
-        packed, state = quantize_nf4(_dequantize_source_weight(m).to(compute_device).contiguous())
+        packed, state = quantize_nf4(_dequantize_source_weight(m, dtype).to(compute_device).contiguous())
         m._nf4_packed, m._nf4_state, m._is_nf4 = packed, state, True
         m.weight.data = torch.empty(0, device=compute_device, dtype=getattr(driver, "compute_dtype", torch.bfloat16))
         m.weight.requires_grad_(False)

@@ -6,7 +6,7 @@ qualified. Do not infer training support solely from the GPU capability.
 from dataclasses import dataclass
 import torch
 
-EXECUTION_CHOICES = ("auto", "bf16", "fp16")
+from fizgig.execution_preferences import EXECUTION_CHOICES, normalize_execution_precision
 
 
 @dataclass(frozen=True)
@@ -34,13 +34,6 @@ class ExecutionPolicy:
 
     def autocast(self, device):
         return torch.autocast(torch.device(device).type, dtype=self.dtype)
-
-
-def normalize_execution_precision(value):
-    value = str(value or "auto").strip().lower()
-    if value not in EXECUTION_CHOICES:
-        raise ValueError(f"Unknown execution precision: {value!r}")
-    return value
 
 
 def resolve_execution_precision(requested, *, native_bf16, fp16_available,

@@ -46,7 +46,10 @@ def _text_encoder_config(config_path=None) -> dict:
 
 
 def _w8_forward(self, x):
-    w = (self.weight.view(self.weight.shape[0], -1, _W8_GROUP).to(x.dtype) * self._w8_scale.to(x.dtype))
+    if x.dtype == torch.float16:
+        w = (self.weight.view(self.weight.shape[0], -1, _W8_GROUP).float() * self._w8_scale.float()).half()
+    else:
+        w = (self.weight.view(self.weight.shape[0], -1, _W8_GROUP).to(x.dtype) * self._w8_scale.to(x.dtype))
     return torch.nn.functional.linear(x, w.view(self.weight.shape), self.bias)
 
 
@@ -66,7 +69,8 @@ def _int8_weights(model, prefix, device):
         scale = w.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / 127.0
         m.weight.requires_grad_(False)
         m.weight.data = (w / scale).round_().clamp_(-127, 127).to(torch.int8).view(m.out_features, m.in_features)
-        m.register_buffer("_w8_scale", scale.to(torch.bfloat16), persistent=False)
+        scale_dtype = torch.float32 if getattr(m, "bias", None) is not None and m.bias.dtype == torch.float16 else torch.bfloat16
+        m.register_buffer("_w8_scale", scale.to(scale_dtype), persistent=False)
         m.forward = _w8_forward.__get__(m, type(m))
         n += 1
     return n

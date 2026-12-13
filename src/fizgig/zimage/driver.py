@@ -41,11 +41,12 @@ def _cap(cond, i=0):
 
 
 class ZImageDriver(FamilyDriver):
+    fp16_reference = True
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from fizgig.zimage.model import load_zimage_dit
-        return load_zimage_dit(path, device, DTYPE).eval().requires_grad_(False)
+        return load_zimage_dit(path, device, self.execution_dtype(DTYPE)).eval().requires_grad_(False)
 
     # ---- Z-Image Base: training previews on the Turbo checkpoint (train_preview_checkpoint), as MOSS-Image's SFT ------
     def park_for_preview(self, dit, device):
@@ -119,7 +120,7 @@ class ZImageDriver(FamilyDriver):
         """Qwen3-4B in bf16 (about 8 GB) when it fits the free VRAM with room to run, else 8-bit weights (about 4.5 GB),
         as Flux 3's Qwen3-VL-4B."""
         from fizgig.families.quant import free_vram_gb
-        return P.TextEncoder(path, device, int8=free_vram_gb() < 11.0)
+        return P.TextEncoder(path, device, dtype=self.execution_dtype(DTYPE), int8=free_vram_gb() < 11.0)
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -135,21 +136,25 @@ class ZImageDriver(FamilyDriver):
     def encode_images(self, vae, images):
         x = torch.stack([torch.from_numpy(np.ascontiguousarray(a[..., :3])) for a in images])
         x = x.permute(0, 3, 1, 2).float().div(127.5).sub(1.0)
-        return [z.to(DTYPE).cpu() for z in P.encode_image(vae, x)]
+        return [z.to(self.execution_dtype(DTYPE)).cpu() for z in P.encode_image(vae, x)]
 
     @torch.no_grad()
     def encode_text(self, te, captions):
-        return [{"cap": h.to(DTYPE).cpu()} for h in te.encode(captions)]
+        return [{"cap": h.to(self.execution_dtype(DTYPE)).cpu()} for h in te.encode(captions)]
 
     # ---- the model call -------------------------------------------------------------------------
     @staticmethod
-    def _velocity(dit, x, sigma, caps):
+    def _velocity(dit, x, sigma, caps, dtype=None):
         """x (B, 16, h, w) at noise level sigma (B,), caps: list of _cap() pairs -> velocity noise - x0, (B, 16, h, w)."""
         t = (1.0 - sigma).to(x.device, torch.float32)
         weights = [w for _c, w in caps]
-        out = dit([xi.unsqueeze(1).to(DTYPE) for xi in x], t, [c.to(x.device, DTYPE) for c, _w in caps],
+        dtype = DTYPE if dtype is None else dtype
+        out = dit([xi.unsqueeze(1).to(dtype) for xi in x], t, [c.to(x.device, dtype) for c, _w in caps],
                   cap_weights=weights if any(w is not None for w in weights) else None)
         return -torch.stack([o.float() for o in out]).squeeze(2)
+
+    def _velocity_for_execution(self, dit, x, sigma, caps):
+        return self._velocity(dit, x, sigma, caps, self.execution_dtype(DTYPE))
 
     @staticmethod
     def _sample_sigma(n, generator, min_t, max_t, spread="default"):
@@ -182,7 +187,7 @@ class ZImageDriver(FamilyDriver):
         t = (1.0 - sig).to(xt.device, torch.float32)
 
         def run():
-            rows = dit([xt[0].unsqueeze(1).to(DTYPE)], t, [cap.to(xt.device, DTYPE)], token_keep=keep)
+            rows = dit([xt[0].unsqueeze(1).to(self.execution_dtype(DTYPE))], t, [cap.to(xt.device, self.execution_dtype(DTYPE))], token_keep=keep)
             # Z-Image predicts x0 - noise, unlike the training target.
             return -rows.float().reshape_as(tgt)
 
@@ -215,8 +220,8 @@ class ZImageDriver(FamilyDriver):
                                      selection, prior, frac, generator)
             if result is not None:
                 return result
-        base = prior_base(prior, loss_mask, lambda: self._velocity(dit, xt, sig, [_cap(cond, i) for i in range(n)]))
-        pred = self._velocity(dit, xt, sig, [_cap(cond, i) for i in range(n)])
+        base = prior_base(prior, loss_mask, lambda: self._velocity_for_execution(dit, xt, sig, [_cap(cond, i) for i in range(n)]))
+        pred = self._velocity_for_execution(dit, xt, sig, [_cap(cond, i) for i in range(n)])
         target = noise - x0
         w = None
         if diff_ref is not None and diff_weight > 0.0:
@@ -256,7 +261,7 @@ class ZImageDriver(FamilyDriver):
         sig, noise = torch.cat(sigs).to(x0.device), torch.cat(noises).to(x0.device)
         sb = sig.view(-1, 1, 1, 1)
         xt = (1 - sb) * x0 + sb * noise
-        pred = self._velocity(dit, xt, sig, [_cap(c, 0) for c in cond["items"]])
+        pred = self._velocity_for_execution(dit, xt, sig, [_cap(c, 0) for c in cond["items"]])
         target = noise - x0
         mw = None if loss_mask is None else loss_mask.float().to(x0.device).flatten(1)
         per = picture_losses((pred - target).pow(2).mean(dim=1).flatten(1), mw)
@@ -276,7 +281,7 @@ class ZImageDriver(FamilyDriver):
 
     def predict(self, dit, state, cond):
         n = state["xt"].shape[0]
-        return self._velocity(dit, state["xt"], state["t"], [_cap(cond, i) for i in range(n)])
+        return self._velocity_for_execution(dit, state["xt"], state["t"], [_cap(cond, i) for i in range(n)])
 
     # ---- sampling -------------------------------------------------------------------------------
     @torch.no_grad()
@@ -300,9 +305,9 @@ class ZImageDriver(FamilyDriver):
             if on_step is not None:
                 on_step(i, len(sig) - 1)
             s = torch.full((1,), float(sig[i]))
-            v = self._velocity(dit, x, s, cap)
+            v = self._velocity_for_execution(dit, x, s, cap)
             if neg is not None:
-                u = self._velocity(dit, x, s, neg)
+                u = self._velocity_for_execution(dit, x, s, neg)
                 v = u + cfg * (v - u)
             x = x + (float(sig[i + 1]) - float(sig[i])) * v
         return x

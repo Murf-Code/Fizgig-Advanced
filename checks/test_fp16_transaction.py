@@ -155,3 +155,56 @@ def test_overflow_leaves_ema_and_scheduler_at_last_committed_update(on_cpu):
         assert scheduler.last_epoch == before_scheduler["last_epoch"] + 1
     finally:
         ema.close()
+
+
+def test_fp16_preference_contract():
+    from fizgig.execution_preferences import PIN_KEY, pin_execution, require_live_execution
+    assert pin_execution({PIN_KEY: "fp16"}, "auto")[PIN_KEY] == "auto"
+    assert pin_execution({}, "fp16", previous={PIN_KEY: "bf16"})[PIN_KEY] == "bf16"
+    assert pin_execution({}, "fp16", resume=True)[PIN_KEY] == "bf16"
+    assert require_live_execution("auto") == "auto"
+    with pytest.raises(RuntimeError, match="qualification"):
+        require_live_execution("fp16")
+
+
+@pytest.mark.parametrize("kind", ["sdxl", "zimage", "zimage_base"])
+def test_family_reference_policy(kind):
+    from fizgig.families.registry import get
+    drv = get(kind).load_driver()
+    drv.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    assert drv.compute_dtype == torch.float16
+    assert drv.execution_dtype(torch.bfloat16) == torch.float16
+    drv.enable_loss_scaling("cpu")
+    p = torch.nn.Parameter(torch.ones(2))
+    opt = torch.optim.SGD([p], lr=.1)
+    drv.backward_loss(p.sum())
+    tx = drv._loss_scale_transaction
+    assert tx.prepare(opt)
+    assert torch.equal(p.grad, torch.ones(2))
+    opt.step()
+    tx.finish()
+
+
+def test_fp16_fp8_dequant_reference():
+    from fizgig.modules.fp8 import _FP8DequantLinear, _dequant_fp8_weight
+    w = torch.tensor([[1., -2., 3., 4.], [2., 1., -1., .5]]).to(torch.float8_e4m3fn)
+    for scale in (torch.tensor(.25, dtype=torch.bfloat16),
+                  torch.tensor([[[.25], [.5]], [[.5], [.25]]], dtype=torch.bfloat16)):
+        got = _dequant_fp8_weight(w, scale, "cpu", torch.float16)
+        ref = (w.float() * scale.float()).half() if scale.ndim < 3 else (
+            w.float().reshape(2, 2, 2) * scale.float()).reshape(2, 4).half()
+        assert torch.equal(got, ref)
+        x = torch.ones(3, 4, dtype=torch.float16, requires_grad=True)
+        y = _FP8DequantLinear.apply(x, w, scale)
+        assert torch.equal(y, torch.nn.functional.linear(x, ref))
+        y.sum().backward()
+        assert torch.equal(x.grad, torch.ones_like(y) @ ref)
+
+
+def test_fp16_nf4_source_preserves_fp16():
+    from fizgig.modules.nf4 import _dequantize_source_weight
+    m = torch.nn.Linear(4, 2, bias=False, dtype=torch.float16)
+    with torch.no_grad():
+        m.weight.fill_(1.0009765625)
+    assert torch.equal(_dequantize_source_weight(m, torch.float16), m.weight)
+    assert not torch.equal(_dequantize_source_weight(m).half(), m.weight)

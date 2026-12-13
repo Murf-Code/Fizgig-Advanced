@@ -70,11 +70,12 @@ def _attention_modules(prefix):
 class _TextEncoders:
     """SDXL's two CLIPs and their tokenizers, read from the checkpoint."""
 
-    def __init__(self, path, device):
+    def __init__(self, path, device, dtype=None):
+        self.dtype = DTYPE if dtype is None else dtype
         from diffusers import StableDiffusionXLPipeline
         # the pipeline's single-file loader reads the CLIPs out of the checkpoint. It cannot be built without its UNet
         # and VAE, so those load on the CPU too and are dropped at once (about 10 s at the cache stage)
-        pipe = single_file_cache_first(StableDiffusionXLPipeline, path, CONFIG_REPO, torch_dtype=DTYPE)
+        pipe = single_file_cache_first(StableDiffusionXLPipeline, path, CONFIG_REPO, torch_dtype=self.dtype)
         pipe.unet = pipe.vae = None
         self.tok1, self.tok2 = pipe.tokenizer, pipe.tokenizer_2
         for t in (self.tok1, self.tok2):
@@ -98,8 +99,8 @@ class _TextEncoders:
         for cap in captions:
             if not cap.strip():
                 # an empty prompt is all zeros (SDXL base's force_zeros_for_empty_prompt): an empty negative = none
-                out.append({"hidden_states": torch.zeros(77, 2048, dtype=DTYPE),
-                            "pooled": torch.zeros(1280, dtype=DTYPE)})
+                out.append({"hidden_states": torch.zeros(77, 2048, dtype=self.dtype),
+                            "pooled": torch.zeros(1280, dtype=self.dtype)})
                 continue
             c1, c2 = self._chunks(self.tok1, cap), self._chunks(self.tok2, cap)
             n = max(len(c1), len(c2))
@@ -112,7 +113,7 @@ class _TextEncoders:
                 hs.append(torch.cat([o1.hidden_states[-2], o2.hidden_states[-2]], dim=-1)[0])   # (77, 2048)
                 if pooled is None:
                     pooled = o2.text_embeds[0]                     # the first chunk's, as ComfyUI
-            out.append({"hidden_states": torch.cat(hs).to(DTYPE).cpu(), "pooled": pooled.to(DTYPE).cpu()})
+            out.append({"hidden_states": torch.cat(hs).to(self.dtype).cpu(), "pooled": pooled.to(self.dtype).cpu()})
         return out
 
     def unload(self):
@@ -144,11 +145,12 @@ from fizgig.training.frozen_block_stream import FrozenBlockStreamDriver
 
 
 class SDXLDriver(FrozenBlockStreamDriver, FamilyDriver):
+    fp16_reference = True
 
     # ---- models ---------------------------------------------------------------------------------
     def load_dit(self, path, device):
         from diffusers import UNet2DConditionModel
-        unet = single_file_cache_first(UNet2DConditionModel, path, CONFIG_REPO, subfolder="unet", torch_dtype=DTYPE)
+        unet = single_file_cache_first(UNet2DConditionModel, path, CONFIG_REPO, subfolder="unet", torch_dtype=self.execution_dtype(DTYPE))
         return unet.to(device).eval().requires_grad_(False)
 
     def stream_blocks(self, dit):
@@ -173,7 +175,7 @@ class SDXLDriver(FrozenBlockStreamDriver, FamilyDriver):
         return vae.to(device).eval().requires_grad_(False)
 
     def load_text_encoder(self, path, device):
-        return _TextEncoders(path, device)
+        return _TextEncoders(path, device, self.execution_dtype(DTYPE))
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -190,7 +192,7 @@ class SDXLDriver(FrozenBlockStreamDriver, FamilyDriver):
         x = torch.stack([torch.from_numpy(np.ascontiguousarray(a[..., :3])) for a in images])
         x = x.permute(0, 3, 1, 2).float().div(127.5).sub(1.0).to(next(vae.parameters()).device)
         z = vae.encode(x).latent_dist.mode() * vae.config.scaling_factor
-        return [l.to(DTYPE).cpu() for l in z]
+        return [l.to(self.execution_dtype(DTYPE)).cpu() for l in z]
 
     @torch.no_grad()
     def encode_text(self, te, captions):
@@ -208,17 +210,17 @@ class SDXLDriver(FrozenBlockStreamDriver, FamilyDriver):
         return str(self.options.get("prediction", "epsilon")) == "v"
 
     @staticmethod
-    def _time_ids(height, width, device, n=1):
-        return torch.tensor([[height, width, 0, 0, height, width]] * n, device=device, dtype=DTYPE)
+    def _time_ids(height, width, device, n=1, dtype=None):
+        return torch.tensor([[height, width, 0, 0, height, width]] * n, device=device, dtype=DTYPE if dtype is None else dtype)
 
     def _unet(self, dit, x, t, cond, height, width):
         n = x.shape[0]
-        hs = _batched("hidden_states", cond["hidden_states"]).to(x.device, DTYPE)
-        pooled = _batched("pooled", cond["pooled"]).to(x.device, DTYPE)
+        hs = _batched("hidden_states", cond["hidden_states"]).to(x.device, self.execution_dtype(DTYPE))
+        pooled = _batched("pooled", cond["pooled"]).to(x.device, self.execution_dtype(DTYPE))
         if hs.shape[0] != n:
             hs, pooled = hs.expand(n, -1, -1), pooled.expand(n, -1)
-        return dit(x.to(DTYPE), t, encoder_hidden_states=hs,
-                   added_cond_kwargs={"text_embeds": pooled, "time_ids": self._time_ids(height, width, x.device, n)},
+        return dit(x.to(self.execution_dtype(DTYPE)), t, encoder_hidden_states=hs,
+                   added_cond_kwargs={"text_embeds": pooled, "time_ids": self._time_ids(height, width, x.device, n, self.execution_dtype(DTYPE))},
                    return_dict=False)[0]
 
     # ---- training -------------------------------------------------------------------------------

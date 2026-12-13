@@ -882,12 +882,12 @@ def _prompt_slider_step(driver, dit, net, latents, enc, gen, *, guidance, min_t,
             net.set_trainable_multiplier(m)
             loss = F.mse_loss(driver.predict(dit, state, n_c).float(), v_n + m * delta)
             require_finite(loss, "prompt slider loss")
-            (0.5 * loss).backward()
+            driver.backward_loss(0.5 * loss)
             total += 0.5 * loss.item()
             if v_a is not None:          # its own forward and backward, so the peak is one prediction's, as before
                 a_loss = F.mse_loss(driver.predict(dit, state, anchor).float(), v_a)
                 require_finite(a_loss, "prompt slider anchor loss")
-                (0.5 * float(anchor_weight) * a_loss).backward()
+                driver.backward_loss(0.5 * float(anchor_weight) * a_loss)
                 a_total = (a_total or 0.0) + 0.5 * a_loss.item()
     finally:
         net.set_trainable_multiplier(1.0)
@@ -1058,7 +1058,7 @@ def _dop_step(driver, dit, net, latents, cond, gen, *, weight, min_t, max_t, acc
     loss = F.mse_loss(driver.predict(dit, state, cond).float(), target)
     scaled = loss * weight / accum
     require_finite(scaled, "DOP loss")
-    scaled.backward()
+    driver.backward_loss(scaled)
     return loss.item()
 
 
@@ -1655,7 +1655,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
                  lr_boost=None, vram_margin_gb=0.3, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
-                 batch_size_auto=False):
+                 batch_size_auto=False, execution_precision="auto"):
     from fizgig.training.best_checkpoint import MODES as BEST_MODES
     best_checkpoint_mode = str(best_checkpoint_mode or "off").strip().lower()
     if best_checkpoint_mode not in BEST_MODES:
@@ -1724,6 +1724,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise RuntimeError(f"Background thinning needs masked {desc.display_name} {mode}, {batch_label}, "
                            "without Face Boost, DOP, shared training or slider data. Choose All to use these settings.")
     driver = desc.load_driver()
+    from fizgig.execution_preferences import require_live_execution
+    from fizgig.training.execution_precision import ExecutionPolicy
+    execution_precision = require_live_execution(execution_precision)
+    driver.configure_execution(ExecutionPolicy(execution_precision, "bf16"))
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
@@ -4457,6 +4461,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for p in params:
                 if p.grad is not None:
                     p.grad.mul_(scale)
+        _tx = getattr(driver, "_loss_scale_transaction", None)
+        if _tx is not None and not _tx.prepare(optimizer):
+            pending = 0
+            lr_acc.clear()
+            logger.warning("[execution] FP16 overflow: skipped optimizer, scheduler and EMA update")
+            return False
         pre = checked_clip_grad_norm(params, max_grad_norm, f"step {global_step + 1}")
         if max_grad_norm:
             _later(_gn_done, gn=pre, clip=bool(adaptive is not None and adaptive.clip_signal))   # read next step
@@ -4503,6 +4513,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _pf_seen[0] = _pn["step"]
                 steplog.add_polora(step_off + global_step, 0.5 * (_pn["sigma_A"] + _pn["sigma_B"]), _pn["magnitude"])
         driver.after_optimizer_step()
+        if _tx is not None:
+            _tx.finish()
         if ftr is None:
             require_finite_tensors(enumerate(params), f"adapter after optimizer at step {global_step + 1}")
         # Shared runs use the full dataset's logical accumulation clock, not
@@ -4512,6 +4524,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if ema is not None:
             ema.update()                   # after the clipped step, so the average tracks what was applied
         pending = 0
+        return True
 
     @training_activity(logger, "final-save")
     def _early_final(final, epoch):
@@ -5379,7 +5392,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                               diff_weight=slider_diff_weight,
                                                               **({"loss_mask": _lm} if _lm is not None else {}))
                             require_finite(_pl, f"image-pair slider loss ({_where})")
-                            (0.5 * _pl).backward()
+                            driver.backward_loss(0.5 * _pl)
                             _l += 0.5 * _pl.item()
                     finally:
                         net.set_trainable_multiplier(1.0)
@@ -5476,22 +5489,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         # multiplying and dividing around BF16 backward in that case.
                         _sum_scale = _count if accum > 1 else 1
                         if global_replay:
-                            driver.backward_training_loss(float(_fw) * _sum_scale, coefficients=_coeff)
+                            driver.backward_replay_loss(loss, float(_fw) * _sum_scale, coefficients=_coeff)
                         else:
-                            (_scaled * _sum_scale).backward()
+                            driver.backward_loss(_scaled * _sum_scale)
                         _window_images += _count
                     elif _image_accum:
                         _count = len(_kept) if _wb is not None else int(latents.shape[0])
                         if _count <= 0:
                             raise RuntimeError("Batched update has no retained images")
-                        (_scaled * _count).backward()
+                        driver.backward_loss(_scaled * _count)
                         _window_images += _count
                     elif getattr(driver, "manual_loss_backward", False):
                         if _wb is not None:
                             raise RuntimeError("Global replay does not support batched loss weighting.")
-                        driver.backward_training_loss(float(mult) / (accum if accum > 1 else 1))
+                        driver.backward_replay_loss(loss, float(mult) / (accum if accum > 1 else 1))
                     else:
-                        (_scaled / accum if accum > 1 else _scaled).backward()
+                        driver.backward_loss(_scaled / accum if accum > 1 else _scaled)
                     if _dc is not None and ftr is None:
                         dop_sum[0] += _dop_step(driver, dit, net, latents, _dc, gen, weight=dop_weight,
                                                 min_t=min_timestep, max_t=max_timestep, accum=accum,
@@ -5511,8 +5524,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if phase is not None:
                 phase.mark("backward_replay")
             pending += 1
+            _update_committed = False
             if pending >= accum:
-                _update()
+                _update_committed = _update() is not False
                 if phase is not None:
                     phase.mark("update")
             if _only is None:
@@ -5544,7 +5558,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _later(_rec, lv=loss.detach().float(), per=_per)
             if validator is not None:
                 validator.offer(batch)
-            if pending == 0:
+            if pending == 0 and _update_committed:
                 _completed_update(epoch + 1)
             if pending == 0 and ftr is None:   # the web UI's Sample now / Save now / Reclaim VRAM, between steps
                 if not step_clock["dirty"]:
@@ -5609,8 +5623,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             stop_mid[0] = True
             break
         if pending:                        # a partial group: settle the optimizer before the epoch-end work
-            _update()
-            _completed_update(epoch + 1)
+            if _update() is not False:
+                _completed_update(epoch + 1)
         if share_worker is None and share_now[0] is not None and epoch + 1 == share_now[0]["last"]:
             # _epoch_batches has combined the returned delta or finished all missed work.
             # Flush local records before making the combined weights observable.
@@ -5794,6 +5808,8 @@ def setup_parser():
     p.add_argument("--output_name", required=True)
     p.add_argument("--precision", default="bf16", choices=("auto",) + quant.PRECISIONS + ("refined_int4",),
                    help="base precision: bf16, int8 (8-bit, int8 matmuls), nf4 (4-bit) or auto (fits free VRAM)")
+    p.add_argument("--execution_precision", choices=("auto", "bf16", "fp16"), default="auto",
+                   help="Execution precision, independent of base weight storage. FP16 is not yet live-qualified.")
     p.add_argument("--refined_int4_archive", default=None, help="Locked local archive for fixed-recipe qualification")
     p.add_argument("--refined_int4_on_demand", action="store_true", help="Fetch the locked archive only if selected for training")
     p.add_argument("--legacy_krea2_auto_nf4", action="store_true",
@@ -6077,6 +6093,7 @@ def main():
         parser.error(str(exc))
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
+        execution_precision=a.execution_precision,
         refined_int4_archive=a.refined_int4_archive, refined_int4_on_demand=a.refined_int4_on_demand,
         legacy_krea2_auto_nf4=a.legacy_krea2_auto_nf4,
         blocks_to_swap=a.blocks_to_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,

@@ -40,13 +40,13 @@ def nf4_linear_forward_patch(self: nn.Linear, x: torch.Tensor) -> torch.Tensor:
     return F.linear(x, w, self.bias)
 
 
-def _dequantize_source_weight(module: nn.Linear) -> torch.Tensor:
+def _dequantize_source_weight(module: nn.Linear, dtype=torch.bfloat16) -> torch.Tensor:
     """Return the module's weight as bf16, dequantizing fp8 if needed."""
     w = module.weight.data
     if w.dtype == torch.float8_e4m3fn and getattr(module, "scale_weight", None) is not None:
         # fp8 base → bf16 (same math as fp8_linear_forward_patch's dequant)
-        return (w.to(torch.float32) * module.scale_weight.to(torch.float32)).to(torch.bfloat16)
-    return w.to(torch.bfloat16)
+        return (w.to(torch.float32) * module.scale_weight.to(torch.float32)).to(dtype)
+    return w.to(dtype)
 
 
 def apply_nf4_quantization(
@@ -55,6 +55,7 @@ def apply_nf4_quantization(
     exclude_keys=(),
     compute_device: torch.device = torch.device("cuda"),
     compress_statistics: bool = False,
+    compute_dtype: torch.dtype = torch.bfloat16,
 ) -> int:
     """Quantize the frozen base-block Linears to NF4 in place.
 
@@ -82,7 +83,7 @@ def apply_nf4_quantization(
         if any(e in name for e in exclude_keys):
             continue
 
-        w_bf16 = _dequantize_source_weight(module).to(compute_device).contiguous()
+        w_bf16 = _dequantize_source_weight(module, compute_dtype).to(compute_device).contiguous()
         packed, state = quantize_nf4(w_bf16, compress_statistics=compress_statistics)
 
         module._nf4_packed = packed
@@ -93,7 +94,7 @@ def apply_nf4_quantization(
         # in_features/out_features and the module identity stay intact for LoRA),
         # but drop its storage to a 0-element tensor.
         freed_bytes += module.weight.numel() * module.weight.element_size()
-        module.weight.data = torch.empty(0, device=packed.device, dtype=torch.bfloat16)
+        module.weight.data = torch.empty(0, device=packed.device, dtype=compute_dtype)
         module.weight.requires_grad_(False)
         packed_bytes += packed.numel() * packed.element_size()
 

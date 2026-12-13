@@ -416,12 +416,18 @@ class _FP8ScaledMMLinear(torch.autograd.Function):
         return gx.reshape(*ctx.orig_shape[:-1], -1), None, None
 
 
-def _dequant_fp8_weight(weight_fp8, scale, device):
+def _dequant_fp8_weight(weight_fp8, scale, device, compute_dtype=None):
     """fp8 -> bf16 dequant, identical math to the inference dequant path.
     Handles per-tensor (scale.ndim<3) and block-wise (ndim==3) scales, and a
     weight that may be CPU-resident under block swap (moved to `device`)."""
     weight = weight_fp8.to(device)
     scale = scale.to(device)
+    if compute_dtype == torch.float16:
+        # Reconstruct in FP32 before the cast; the stored scale can be BF16.
+        weight, scale = weight.float(), scale.float()
+        if scale.ndim < 3:
+            return (weight * scale).half()
+        return (weight.reshape(scale.shape[0], scale.shape[1], -1) * scale).reshape(weight_fp8.shape).half()
     out_dtype = scale.dtype
     if scale.ndim < 3:
         return weight.to(out_dtype) * scale
@@ -448,15 +454,16 @@ class _FP8DequantLinear(torch.autograd.Function):
     _FP8ScaledMMLinear. Numerically identical to the plain dequant path."""
     @staticmethod
     def forward(ctx, x, weight_fp8, scale_weight):
-        w = _dequant_fp8_weight(weight_fp8, scale_weight, x.device)
+        w = _dequant_fp8_weight(weight_fp8, scale_weight, x.device, x.dtype)
         out = F.linear(x, w)
+        ctx.compute_dtype = x.dtype
         ctx.weight_fp8 = weight_fp8
         ctx.scale_weight = scale_weight
         return out
 
     @staticmethod
     def backward(ctx, grad_out):
-        w = _dequant_fp8_weight(ctx.weight_fp8, ctx.scale_weight, grad_out.device)
+        w = _dequant_fp8_weight(ctx.weight_fp8, ctx.scale_weight, grad_out.device, ctx.compute_dtype)
         grad_x = grad_out.to(w.dtype) @ w  # F.linear(x,W) -> grad_x = grad_out @ W
         return grad_x.to(grad_out.dtype), None, None
 
@@ -587,6 +594,17 @@ def fp8_linear_forward_patch(self: nn.Linear, x, use_scaled_mm=False, max_value=
     # Training on fp8 base: run the frozen-base GEMM in fp8 (fwd+bwd) for ~1.3-1.5x
     # over dequant. Inference (no_grad) skips this and uses the bit-identical
     # dequant path below. Returns None (falls through) when not applicable.
+    fp16 = (x.dtype == torch.float16 or
+            (torch.is_autocast_enabled(x.device.type)
+             and torch.get_autocast_dtype(x.device.type) == torch.float16))
+    if fp16:
+        # Compatibility path never dispatches a native FP8/BF16-only GEMM.
+        x16 = x.to(torch.float16)
+        if torch.is_grad_enabled():
+            out = _FP8DequantLinear.apply(x16, self.weight, self.scale_weight)
+        else:
+            out = F.linear(x16, _dequant_fp8_weight(self.weight, self.scale_weight, x.device, torch.float16))
+        return out if self.bias is None else out + self.bias.to(out.device, out.dtype)
     _train_out = _try_fp8_scaled_mm_train(self, x)
     if _train_out is not None:
         return _train_out

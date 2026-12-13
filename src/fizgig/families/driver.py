@@ -96,6 +96,25 @@ class FamilyDriver:
     def compute_dtype(self):
         return self.execution_policy.dtype
 
+    def execution_dtype(self, native_dtype):
+        """Retain the family's native BF16 path; override only on explicit FP16."""
+        return self.compute_dtype if self.execution_policy.resolved == "fp16" else native_dtype
+
+    def enable_loss_scaling(self, device):
+        from fizgig.training.execution_precision import LossScaleTransaction
+        self._loss_scale_transaction = (LossScaleTransaction(device)
+                                        if self.execution_policy.needs_loss_scaling else None)
+
+    def backward_loss(self, loss):
+        tx = getattr(self, "_loss_scale_transaction", None)
+        (tx.scale_loss(loss) if tx is not None else loss).backward()
+
+    def backward_replay_loss(self, loss, scale=1., **kwargs):
+        tx = getattr(self, "_loss_scale_transaction", None)
+        if tx is not None:
+            scale *= tx.replay_scale(loss)
+        return self.backward_training_loss(scale, **kwargs)
+
     def configure_execution(self, policy):
         """Set the per-driver policy before loading any model or cache.
 

@@ -120,3 +120,15 @@ H2D ring simulations likewise exercise FP16. EMA and scheduler tests exercise
 the reference caller's overflow contract, not a claim that the live trainer
 already invokes that contract. Actual trainer integration, family adaptation,
 metadata/preferences and CUDA qualification remain open.
+
+## Phase 3 — shared live backward/update wiring (admission still disabled)
+
+All ordinary, replay, slider and DOP backwards in the common trainer now call the
+family driver's shared loss-scaling hooks. The actual update closure unscales
+before clipping/scoring, skips optimizer/EMA/scheduler on overflow and does
+not observe a skipped update as a completed update. The FP16 CLI selector is
+fail-closed for real runs pending cache identity, resume, distributed/fused
+updates and actual device qualification. BF16 execution remains the default.
+SDXL and Z-Image family entries now have reference precision policies; native
+FP8 and NF4 source dequantization have FP16 reference paths. CPU tests exercise
+these primitives, not full model training. Other models remain unqualified.
