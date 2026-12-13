@@ -203,5 +203,6 @@ def test_fp16_holdout_preflight_uses_nested_precision_namespace(cached_still):
     for p in (cached_still.latent, cached_still.txtcache):
         shutil.copyfile(p, fp16_held / p.name)
     assert cached_still.inspect(held=held, execution="fp16") == {"checked": 1, "latents": 0, "text": 0}
-    assert cached_still.inspect(held=held, execution="bf16") == {"checked": 1, "latents": 1, "text": 1}
+    # Missing BF16 hold-out entries plus orphaned ordinary BF16 entries.
+    assert cached_still.inspect(held=held, execution="bf16") == {"checked": 1, "latents": 2, "text": 2}
     assert uncached_pictures(cached_still.config, held_paths=held, execution_precision="fp16") == 0
