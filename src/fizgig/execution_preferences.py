@@ -52,3 +52,19 @@ def execution_cache_directory(cache_directory, image_directory, resolved):
     if not root:
         raise ValueError("FP16 cache identity requires a dataset directory")
     return os.path.join(root, "_fizgig_fp16_v1")
+
+
+def resume_execution_precision(requested, state_metadata):
+    """Resume the actual saved compute mode, not an unresolved preference.
+
+    Legacy checkpoints predate execution selection and used BF16. A forced
+    mismatch is an error rather than an automatic precision conversion.
+    """
+    requested = normalize_execution_precision(requested)
+    saved = state_metadata.get("execution_precision", "bf16")
+    if saved not in ("bf16", "fp16"):
+        raise ValueError("Resume checkpoint has invalid execution precision")
+    if requested not in ("auto", saved):
+        raise ValueError(f"Resume checkpoint uses {saved.upper()} execution, not {requested.upper()}. "
+                         "Restore its execution setting or start from LoRA weights.")
+    return saved
