@@ -1749,6 +1749,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if os.path.isfile(state_header):
             with open(state_header, encoding="utf-8") as f:
                 resume_header = json.load(f)
+            saved_execution = resume_header.get("execution_precision", "bf16")
+            if saved_execution != driver.execution_policy.resolved:
+                raise RuntimeError("[resume] Execution precision differs from the saved run.")
             saved_base = resume_header.get("refined_int4_base")
             saved_plan = resume_header.get("resolved_krea2_base")
             if desc.key == "krea2" and saved_plan is not None:
@@ -1887,6 +1890,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info("[preview] card under 20 GB: the DiT parks on CPU for the decode. FIZGIG_PREVIEW_LOWMEM=0 turns "
                     "this off.")
     device = torch.device("cuda")
+    driver.enable_loss_scaling(device)
+    logger.info("[execution] requested=%s resolved=%s", execution_precision, driver.execution_policy.resolved)
     quant.apply_vram_cap()          # FIZGIG_SIM_VRAM_GB: behave like a smaller card
     random.seed(seed)  # dataset blueprint uses Python RNG; saved mid-epoch seeds still override it
     torch.manual_seed(seed)
@@ -3294,6 +3299,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                                      already_resolved=True)
         if sf_weights is not None:
             sf_weights.assert_raw()
+        if driver._loss_scale_transaction is not None:
+            driver._loss_scale_transaction.load_state_dict(meta.get("loss_scaler"))
         saved_best_clock = meta.get("best_checkpoint_clock", global_step)
         if vesper_candidate:
             vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
@@ -4156,6 +4163,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             calibration_path=calibration_file, training_generator=gen, vesper_payload=vesper_payload,
                             early_best_path=best_path if es is not None and es.best_saved else None,
                             extra={"learning_rate": box_learning_rate,
+                                   "execution_precision": driver.execution_policy.resolved,
+                                   **({"loss_scaler": driver._loss_scale_transaction.state_dict()}
+                                      if driver._loss_scale_transaction is not None else {}),
                                    "best_run_id": best_run_id,
                                    "best_checkpoint_clock": global_step + step_off + best_clock_offset,
                                    "ema_schedule": "short" if _short_ema else "fixed",

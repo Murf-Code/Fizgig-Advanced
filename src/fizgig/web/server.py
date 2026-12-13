@@ -433,7 +433,7 @@ def _write_json(path, data):
 
 
 # the desktop's DEFAULT_PREFS that aren't empty: a web-only install starts where the desktop app would
-PREF_DEFAULTS = {"lora_output_dir": "output_loras", "profiles_dir": "user_data/profiles", "cache_dir": "user_data/cache",
+PREF_DEFAULTS = {"execution_precision": "auto", "lora_output_dir": "output_loras", "profiles_dir": "user_data/profiles", "cache_dir": "user_data/cache",
                  "runpod_stop_when_done": "0", "inference_blocks_to_swap": "Auto (detect from GPU)",
                  "inference_int8": "1", "inference_sageattention": "0", "lan_discovery": "1", "update_check": "1", "blur_nsfw_samples": "0", **launch.RECLAIM_PREF_DEFAULTS}
 
@@ -496,7 +496,7 @@ def set_folder_trigger(folder, word):
 
 
 # the Preferences settings Reset to defaults puts back (the model files are never reset)
-SETTING_PREFS = ("lora_output_dir", "profiles_dir", "cache_dir", "input_lora_dir", "input_ref_dir",
+SETTING_PREFS = ("execution_precision", "lora_output_dir", "profiles_dir", "cache_dir", "input_lora_dir", "input_ref_dir",
                  "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check", "blur_nsfw_samples") + tuple(launch.RECLAIM_PREF_DEFAULTS)
 
 
@@ -692,6 +692,7 @@ def _draft_values(values):
     from fizgig.krea2.refined_int4_archive import PIN_KEY
     out = dict(values or {})
     out.pop(PIN_KEY, None)
+    out.pop("__execution_precision", None)
     out.pop("__continue", None)
     return out
 
@@ -1322,6 +1323,9 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     prefs = load_prefs()
     values = dict(values or {})
     from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
+    from fizgig.execution_preferences import PIN_KEY as EXECUTION_PIN, pin_execution
+    if EXECUTION_PIN not in values:
+        values = pin_execution(values, prefs.get("execution_precision"), resume=bool(resume or ft_continue or values.get("RESUME_TRAINING")))
     models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
         values["RESUME_TRAINING"] = resume
@@ -1357,6 +1361,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         trig.update({f"s{i}:": str(values.get(f"DOP_FOLDER_TRIGGER{i}") or "")
                      for i, f in enumerate(inputs.get("extra_folders") or [], start=2) if f})
     inputs["recaption_triggers"] = trig
+    inputs["execution_precision"] = values[EXECUTION_PIN]
     if family_key == "krea2":
         pin = values.get(PIN_KEY)
         inputs["refined_on_demand"] = (pin.get("allow_download") is True if pin is not None else
@@ -2098,6 +2103,8 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
     saved_pin = (rec.get("values") or {}).get(PIN_KEY)
     if saved_pin is not None:
         values[PIN_KEY] = saved_pin
+    from fizgig.execution_preferences import pin_execution
+    values = pin_execution(values, previous=rec.get("values") or {}, resume=True)
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2297,6 +2304,8 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
+    if desc is not None and "execution_precision" in inputs:
+        values = {**values, "__execution_precision": inputs["execution_precision"]}
     from fizgig.krea2.refined_int4_archive import pin_launch
     if family_key == "krea2":
         values = pin_launch(values, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
@@ -5507,9 +5516,14 @@ class Handler(BaseHTTPRequestHandler):
                     vals = preserve_edit_pin(fam, vals, was, history_values=(rec or {}).get("values"))
                 except ValueError as exc:
                     return self.json({"error": str(exc)}, 400)
+                from fizgig.execution_preferences import pin_execution
+                if editing:
+                    vals = pin_execution(vals, previous=(rec or {}).get("values") if rec else was)
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
+                if "execution_precision" in inputs:
+                    vals["__execution_precision"] = inputs["execution_precision"]
                 if fam == "krea2":
                     vals = pin_launch(vals, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
                 out_dir, lora = inputs["LORA_OUTPUT_DIR"], inputs["LORA_NAME"]
@@ -5843,6 +5857,9 @@ class Handler(BaseHTTPRequestHandler):
                 if b.get("reset"):                      # Reset to defaults: the settings, never the model files
                     ch = {**{k: "" for k in SETTING_PREFS}, **{k: v for k, v in PREF_DEFAULTS.items()
                                                                   if k in SETTING_PREFS}}
+                if "execution_precision" in ch:
+                    from fizgig.execution_preferences import normalize_execution_precision
+                    ch["execution_precision"] = normalize_execution_precision(ch["execution_precision"])
                 if "inference_int8" in ch:
                     ch["inference_int8"] = "1" if ch["inference_int8"] in (True, "1", 1) else "0"
                 for k in ("lan_discovery", "update_check", "qt_disable_gpu", "inference_sageattention", "blur_nsfw_samples"):

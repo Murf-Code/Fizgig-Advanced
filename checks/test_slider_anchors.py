@@ -18,7 +18,10 @@ class _Net(torch.nn.Module):
         self.m = m
 
 
-class _Driver:
+from fizgig.families.driver import FamilyDriver
+
+
+class _Driver(FamilyDriver):
     def __init__(self, net):
         self.net = net
 

@@ -208,3 +208,95 @@ def test_fp16_nf4_source_preserves_fp16():
         m.weight.fill_(1.0009765625)
     assert torch.equal(_dequantize_source_weight(m, torch.float16), m.weight)
     assert not torch.equal(_dequantize_source_weight(m).half(), m.weight)
+
+
+def test_live_update_closure_skips_overflow_before_optimizer_ema_and_scheduler():
+    import ast
+    import logging
+    from pathlib import Path
+    from types import SimpleNamespace
+    from fizgig.training.numerical_safety import checked_clip_grad_norm
+    from fizgig.training.optimizers import owns_its_rate
+    path = Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py"
+    module = ast.parse(path.read_text(encoding="utf-8"))
+    fn = next(x for x in module.body if isinstance(x, ast.FunctionDef) and x.name == "_train_family")
+    update = next(x for x in fn.body if isinstance(x, ast.FunctionDef) and x.name == "_update")
+    factory = ast.parse("def factory(pending):\n    _window_images = 0\n    return _update, lambda: pending\n")
+    factory.body[0].body.insert(0, update)
+    ast.fix_missing_locations(factory)
+    p = torch.nn.Parameter(torch.ones(2))
+    params = [p]
+    optimizer = torch.optim.SGD(params, lr=.1, momentum=.9)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=.9)
+    class Driver(FamilyDriver):
+        fp16_reference = True
+    driver = Driver()
+    driver.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    driver.enable_loss_scaling("cpu")
+    driver.backward_loss(p.sum() / 4)
+    p.grad[0] = float("inf")
+    events = []
+    ns = dict(sf_weights=None, _batched_krea=False, _image_accum=False, ftr=None, slider=False,
+              accum=4, params=params, lr_acc=[1.], global_step=1, optimizer=optimizer,
+              checked_clip_grad_norm=checked_clip_grad_norm, max_grad_norm=0., owns_its_rate=owns_its_rate,
+              _polora=False, driver=driver, selective_global_replay=False, vesper_candidate=False,
+              selective_compensation=False, logger=logging.getLogger(__name__),
+              require_finite_tensors=lambda *a: None, scheduler=scheduler, catching=[False], share_now=[None],
+              ema=SimpleNamespace(update=lambda: events.append("ema")))
+    optimizer.register_step_pre_hook(lambda *_: events.append("step"))
+    exec(compile(factory, str(path), "exec"), ns)
+    flush, remaining = ns["factory"](1)
+    before = scheduler.last_epoch
+    assert flush() is False and remaining() == 0
+    assert not events and not optimizer.state and scheduler.last_epoch == before
+    assert p.grad is None and torch.equal(p, torch.ones(2))
+    driver.backward_loss(p.sum() / 4)
+    ns["lr_acc"].append(1.)
+    flush, remaining = ns["factory"](1)
+    assert flush() is True and remaining() == 0
+    assert events == ["step", "ema"] and scheduler.last_epoch == before + 1
+
+
+def test_sdxl_fp16_forward_conditioning_and_gradients():
+    from fizgig.sdxl.driver import SDXLDriver
+    class MiniUNet(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(4, 4, dtype=torch.float16)
+        def forward(self, x, t, encoder_hidden_states, added_cond_kwargs, return_dict):
+            assert x.dtype == encoder_hidden_states.dtype == torch.float16
+            assert all(v.dtype == torch.float16 for v in added_cond_kwargs.values())
+            return (self.proj(x),)
+    driver = SDXLDriver()
+    driver.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    model = MiniUNet()
+    cond = {"hidden_states": torch.ones(1, 2, 4), "pooled": torch.ones(1, 4)}
+    y = driver._unet(model, torch.ones(1, 2, 4), torch.tensor([3]), cond, 64, 64)
+    y.float().square().mean().backward()
+    assert y.dtype == torch.float16 and torch.isfinite(model.proj.weight.grad).all()
+
+
+def test_zimage_fp16_miniature_training_graph():
+    from fizgig.zimage.driver import ZImageDriver
+    from fizgig.zimage.model import ZImageTransformer2DModel
+    torch.manual_seed(7)
+    model = ZImageTransformer2DModel(in_channels=16, dim=64, n_layers=1, n_refiner_layers=1,
+             n_heads=4, n_kv_heads=4, cap_feat_dim=24, axes_dims=(8,4,4), axes_lens=(64,32,32))
+    for p in model.parameters():
+        torch.nn.init.normal_(p, std=.025)
+    # FP32 master parameters; autocast supplies actual low precision compute.
+    driver = ZImageDriver()
+    driver.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    driver.enable_loss_scaling("cpu")
+    x = torch.randn(1,16,8,8)
+    cond = {"cap": torch.randn(5,24)}
+    opt = torch.optim.AdamW(model.parameters(), lr=.001)
+    with torch.autocast("cpu", dtype=torch.float16):
+        loss, _ = driver.training_loss(model, x, cond, torch.Generator().manual_seed(12))
+    assert torch.isfinite(loss)
+    driver.backward_loss(loss)
+    tx = driver._loss_scale_transaction
+    assert tx.prepare(opt)
+    assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
+    opt.step()
+    tx.finish()

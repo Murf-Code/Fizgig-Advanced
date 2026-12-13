@@ -132,3 +132,15 @@ updates and actual device qualification. BF16 execution remains the default.
 SDXL and Z-Image family entries now have reference precision policies; native
 FP8 and NF4 source dequantization have FP16 reference paths. CPU tests exercise
 these primitives, not full model training. Other models remain unqualified.
+
+## Phase 4 — preference and run identity wiring
+
+The branch exposes a single Execution Precision preference (Auto, BF16, FP16
+research). The preference is validated in a torch-free shared module. Fresh
+launches capture it, queue edits and resume preserve the original pin, and
+legacy resumes default to BF16. Launch plans and direct CLI reject unqualified
+FP16 rather than silently substituting BF16. The trainer records requested and
+resolved execution in logs, saves resolved precision and scaler state in its
+resume metadata, and validates the saved precision before loading. The actual
+update closure has an overflow regression test. SDXL conditioning and Z-Image
+miniature graph tests are added. Real FP16 live admission remains disabled.

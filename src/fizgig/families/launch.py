@@ -1439,6 +1439,10 @@ def train_command(desc, inputs, plan):
            "--network_dim", str(st["NETWORK_DIM"]), "--network_alpha", str(st["NETWORK_ALPHA"]),
            "--learning_rate", str(st["LEARNING_RATE"]), "--max_train_epochs", str(st["MAX_TRAIN_EPOCHS"]),
            "--save_every_n_epochs", str(st["SAVE_EVERY_N_EPOCHS"]), "--seed", str(st["SEED"])]
+    from fizgig.execution_preferences import require_live_execution
+    execution = require_live_execution(st.get("execution_precision"))
+    if execution != "auto":
+        cmd += ["--execution_precision", execution]
     # How often to save, switched on (a fine-tune saves at whole rotations)
     later = [_s(st.get(k)) for k in ("SAVE_UNTIL_EPOCH", "SAVE_EVERY_AFTER")] \
         if st.get("SAVE_LATER") and not ft_on(desc, st) else []
@@ -2510,6 +2514,11 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    from fizgig.execution_preferences import require_live_execution
+    try:
+        require_live_execution(v.get("execution_precision"))
+    except (ValueError, RuntimeError) as exc:
+        out.append(str(exc))
     from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
     if ft_on(desc, v):
         try:

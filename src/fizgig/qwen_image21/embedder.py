@@ -67,9 +67,10 @@ def _int8_weights(model, prefix, device):
             continue
         w = m.weight.data.to(device).float().view(m.out_features, -1, _W8_GROUP)
         scale = w.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / 127.0
+        source_dtype = m.weight.dtype
         m.weight.requires_grad_(False)
         m.weight.data = (w / scale).round_().clamp_(-127, 127).to(torch.int8).view(m.out_features, m.in_features)
-        scale_dtype = torch.float32 if getattr(m, "bias", None) is not None and m.bias.dtype == torch.float16 else torch.bfloat16
+        scale_dtype = torch.float32 if source_dtype == torch.float16 else torch.bfloat16
         m.register_buffer("_w8_scale", scale.to(scale_dtype), persistent=False)
         m.forward = _w8_forward.__get__(m, type(m))
         n += 1

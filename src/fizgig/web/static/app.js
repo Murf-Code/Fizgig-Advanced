@@ -4583,6 +4583,7 @@ function renderPrefs() {
   host.append(outputFolderCard());
   host.append(foldersCard());
   host.append(inferenceCard());
+  host.append(executionPrecisionCard());
   host.append(vramReclaimCard());
   host.append(captionerCard());
   const gpuCard = gpuPickCard();
@@ -5139,6 +5140,37 @@ async function watchFetch() {
 }
 
 // which GPU runs use (Preferences cuda_device, the desktop's GPU setting): only shown with more than one card
+function executionPrecisionCard() {
+  const sel = el("select", {class: "w-combo-lg", id: "pref_execution_precision"},
+    el("option", {value: "auto", text: "Auto (Recommended)"}),
+    el("option", {value: "bf16", text: "BF16"}),
+    el("option", {value: "fp16", text: "FP16 (Compatibility — research)"}));
+  sel.value = S.set.execution_precision || "auto";
+  const base = "Model execution precision, independent of INT8 / Refined INT4 / NF4 weight storage. ";
+  const hint = el("div", {class: "field-hint"});
+  const show = () => {
+    hint.textContent = base + (sel.value === "fp16"
+      ? "FP16 is not yet qualified for live training on this branch; selecting it will prevent a normal run from starting."
+      : "Auto currently preserves the existing BF16 training path. Queued and resumed runs retain their selection.");
+  };
+  show();
+  sel.addEventListener("change", async () => {
+    const previous = S.set.execution_precision || "auto";
+    try {
+      await api("/api/prefs", {changes: {execution_precision: sel.value}});
+      S.set.execution_precision = sel.value;
+      show();
+    } catch (e) {
+      sel.value = previous;
+      hint.textContent = e.message;
+    }
+  });
+  return el("div", {class: "section-card"},
+    el("div", {class: "card-title"}, el("span", {text: "GPU & Performance"})),
+    el("div", {class: "card-content"},
+      el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Execution Precision:"}), sel), hint));
+}
+
 function gpuPickCard() {
   const g = S.gpu || {list: []};
   if (g.list.length < 2) return null;
