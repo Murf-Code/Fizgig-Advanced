@@ -32,7 +32,11 @@ def normalize(raw):
     adaptive = raw.get("adaptive", True)
     if type(adaptive) is not bool:
         raise ValueError("Invalid adaptive swap setting.")
-    return dict(stages=stages, epochs=epochs, peak=peak, crops=crops, adaptive=adaptive, reinforce=reinforce)
+    polaris_first = raw.get("polaris_first", False)
+    if type(polaris_first) is not bool:
+        raise ValueError("Invalid first-stage optimizer setting.")
+    return dict(stages=stages, epochs=epochs, peak=peak, crops=crops, adaptive=adaptive,
+                reinforce=reinforce, polaris_first=polaris_first)
 
 
 def grid(mp):

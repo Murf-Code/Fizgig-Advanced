@@ -738,3 +738,32 @@ def test_progressive_placement_reuses_verified_speed_after_reclaim():
     p.reset()
     assert all(p.target(.25, 26, free-1024**3, 3.2) == 26 for _ in range(4))
     assert p.target(.25, 25, 512*1024**2, 4) == 26
+
+
+def test_progressive_polaris_handoff(setup, cpu_pilot, fake_tagger, monkeypatch):
+    pilot, driver, seen, folder = cpu_pilot
+    instances = []
+    original = pilot.MuonME
+
+    def make_muon(params, **kwargs):
+        instances.append(original(params, **kwargs))
+        return instances[-1]
+
+    monkeypatch.setattr(pilot, "MuonME", make_muon)
+    raw = dict(stages=[dict(mp=1, epochs=1), dict(mp=.5, epochs=1), dict(mp=.25, epochs=1)],
+               polaris_first=True)
+    response = server._start_patch_queue(dict(**setup, progressive=raw))
+    assert response.get("ok"), response
+    root = Path(response["output"])
+    assert seen == ["Progressive"] and len(instances) == 1
+    stages = json.loads((root / "result.json").read_text())["stages"]
+    assert [s["optimizer"] for s in stages] == ["Polaris-ME", "Muon-ME", "Muon-ME"]
+    assert [s["lr"] for s in stages] == [.02, .00045, .00045]
+    work = root / "Progressive/work"
+    rows = [json.loads(line) for line in (work / "steps.jsonl").read_text().splitlines()]
+    assert [r["optimizer"] for r in rows] == ["Polaris-ME"]*2 + ["Muon-ME"]*4
+    assert torch.load(work / "resume.pt", weights_only=True)["optimizer_name"] == "Muon-ME"
+    archive, = folder.glob("FaPS-review-*.zip")
+    with ZipFile(archive) as review:
+        assert json.loads(review.read("progressive/result.json"))["stages"] == stages
+        assert not any(name.endswith((".safetensors", ".pt")) for name in review.namelist())

@@ -236,6 +236,9 @@ def train(args, driver):
     if continuing:
         stage_root = args.output.parent.parent
         stage_info, stage_data = staged.continuation(stage_root, config, args.resume)
+    polaris_first = custom and plan["progressive"].get("polaris_first", False)
+    if polaris_first:
+        config.update(optimizer="Polaris-ME → Muon-ME", first_stage_lr=.02)
     write(args.output / "config.json", config)
     device = torch.device("cuda")
     print(f"[FaPS] Loading base model and setting up {args.swap} swapped blocks", flush=True)
@@ -253,7 +256,13 @@ def train(args, driver):
     net = FamilyLoRA(model, driver, device=device)
     net.add_trainable(args.rank, args.rank, blocks={b.id for b in driver.block_map(model)[0].blocks})
     params = net.parameters()
-    opt = MuonME(params, lr=args.lr, weight_decay=.01)
+    if polaris_first:
+        from fizgig.training.optimizers import create_optimizer, polora_pairs
+        opt, _ = create_optimizer("polaris_me", polora_pairs(net), config["first_stage_lr"])
+        optimizer_name = "Polaris-ME"
+    else:
+        opt = MuonME(params, lr=args.lr, weight_decay=.01)
+        optimizer_name = "Muon-ME"
     offset = 0
     if args.resume:
         print("[FaPS] Restoring LoRA weights, optimizer and RNG state", flush=True)
@@ -297,7 +306,14 @@ def train(args, driver):
                 stage, view = custom_steps[step-1]
                 mp = int(view.removeprefix("detail").removeprefix("whole"))/100
                 if step == 1 or custom_steps[step-2][0] != stage:
-                    print(f"Stage {stage} · {plan['progressive']['stages'][stage-1]} · {per_epoch} steps per epoch", flush=True)
+                    if stage == 2 and polaris_first:
+                        opt.zero_grad(set_to_none=True)
+                        del opt
+                        opt = MuonME(params, lr=args.lr, weight_decay=.01)
+                        optimizer_name = "Muon-ME"
+                        print("[FaPS] Keeping trained LoRA weights · starting fresh Muon-ME state", flush=True)
+                    print(f"[FaPS] Stage {stage} · {optimizer_name} · LR {opt.param_groups[0]['lr']} · "
+                          f"{plan['progressive']['stages'][stage-1]} · {per_epoch} steps per epoch", flush=True)
                 if reclaim.is_file():
                     reclaim.unlink(missing_ok=True)
                     opt.zero_grad(set_to_none=True)
@@ -375,7 +391,7 @@ def train(args, driver):
             if continuing or sweep or custom:
                 record.update(epoch=visit.epoch+1, swap=model.blocks_to_swap, switch_seconds=switch_seconds, width=latent.shape[-1]*8, height=latent.shape[-2]*8)
             if custom:
-                record.update(stage=stage, mp=mp)
+                record.update(stage=stage, mp=mp, optimizer=optimizer_name, lr=opt.param_groups[0]["lr"])
                 last_seconds = record["seconds"]
             fork = sweep and step == reinforcement.FORK * per_epoch
             boundary = (custom and step in boundaries) or fork or (continuing and step == 10 * per_epoch)
@@ -383,7 +399,7 @@ def train(args, driver):
                 print(f"[FaPS] Saving checkpoint at step {step}/{limit}", flush=True)
                 net.save(str(args.output / f"step-{step}.safetensors"), {"ss_steps": step})
                 tmp = args.output / "pending.pt"
-                torch.save(dict(config=config, step=step, weights=dict(net.named_parameters()),
+                torch.save(dict(config=config, step=step, optimizer_name=optimizer_name, weights=dict(net.named_parameters()),
                                 optimizer=opt.state_dict(), cpu=torch.get_rng_state(),
                                 cuda=torch.cuda.get_rng_state()), tmp)
                 tmp.replace(args.output / ("epoch10.pt" if fork else "resume.pt"))
@@ -395,7 +411,7 @@ def train(args, driver):
             seconds = record["seconds"]
             eta = int((limit-step) * record["training_elapsed"] / (step-offset))
             print(f'{view} steps: {step}/{limit} [00:00<{eta//60:02d}:{eta%60:02d}, {seconds:.3f}s/it, '
-                  f'avr_loss={record["loss"]:.7g}, lr={args.lr}, gn={record["grad_norm"]:.5g}]', flush=True)
+                  f'avr_loss={record["loss"]:.7g}, lr={opt.param_groups[0]["lr"]}, gn={record["grad_norm"]:.5g}]', flush=True)
     if getattr(args, "queue_name", None):
         print(f"[FaPS] Training updates complete · {limit-offset}/{limit-offset} this run", flush=True)
         from fizgig.krea2.patch_experiment import render

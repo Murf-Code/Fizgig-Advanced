@@ -155,7 +155,8 @@ def report(root, name, driver):
         groups[record["stage"]].append(record)
     for i, spec in enumerate(plan["progressive"]["stages"], 1):
         rows = groups[i]
-        stages.append(dict(**spec, updates=len(rows), peak_reserved=max(r["reserved"] for r in rows),
+        stages.append(dict(**spec, updates=len(rows), optimizer=rows[0].get("optimizer", "Muon-ME"),
+                           lr=rows[0].get("lr", .00045), peak_reserved=max(r["reserved"] for r in rows),
                            swaps=sorted({r["swap"] for r in rows}), seconds=sum(r["seconds"]+r["switch_seconds"] for r in rows),
                            crops=sum(r["view"].startswith("detail") for r in rows),
                            corrections=sum(r["mp"] != spec["mp"] for r in rows)))

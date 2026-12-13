@@ -2655,6 +2655,9 @@
           <label>Block swap<select id="prSwap"><option value="auto">Adaptive</option><option value="fixed">Fixed · 26</option></select></label>
         </div>
         <p class="field-hint">Auto uses 0% reinforcement. Enter a percentage to include whole images at higher resolution. The Crop Tool filters tags for detail crops.</p>
+        <label class="pr-first"><input type="checkbox" id="prPolaris" autocomplete="off">
+          <span>Polaris-ME for stage 1<small>Start at LR 0.02. Stage 2 keeps the weights and starts Muon-ME at LR 0.00045 for all remaining stages.</small></span>
+        </label>
         <label class="pr-first"><input type="checkbox" id="prFirst" autocomplete="off">
           <span>Run reinforcement test first<small>Five comparisons, then a fresh progressive run. All results go into one review ZIP.</small></span>
         </label>
@@ -2663,7 +2666,7 @@
           <div id="prVram"></div>
           <div class="field-hint">Time projection uses RTX 4070 Ti pilot timings, extrapolated above 1 MP. Excludes preparation and previews. VRAM estimates use 26 swapped blocks.</div>
         </div>
-        <p class="field-hint">Progressive run · All eligible tagged images · INT8 · Global Replay · Muon-ME · LR 0.00045 · Rank 32 · Batch 1 · EMA off</p>
+        <p class="field-hint">Progressive run · All eligible tagged images · INT8 · Global Replay · <span id="prOptimizer"></span> · Rank 32 · Batch 1 · EMA off</p>
         <details id="prExperiments">
           <summary style="cursor:pointer">FaPS research tests</summary>
           <p class="field-hint">Each test starts its own queue using its original settings.</p>
@@ -2682,6 +2685,7 @@
       </div>
       <div class="modal-footer">
         <button class="btn" type="button" id="prReset">Load preset C</button>
+        <button class="btn" type="button" id="prSwitch">Load Polaris → Muon</button>
         <button class="btn" type="button" id="prClose">Cancel</button>
         <button class="btn btn-primary" type="submit" id="prStart">Start progressive run</button>
       </div>

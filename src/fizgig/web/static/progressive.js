@@ -25,6 +25,7 @@
   }
   function load(data) {
     el("prFirst").checked = false;
+    el("prPolaris").checked = data.polaris_first === true;
     updateStart();
     list.replaceChildren();
     data.stages.forEach(add);
@@ -37,7 +38,7 @@
     const stages = rows().map(row => ({
       mp:number(row.children[1]), epochs:number(row.children[2]), rate:number(row.children[3],null)
     }));
-    const draft = {stages, reinforce:number(el("prMP"),null), crops:number(el("prCrop"),null), adaptive:el("prSwap").value==="auto"};
+    const draft = {stages, polaris_first:el("prPolaris").checked, reinforce:number(el("prMP"),null), crops:number(el("prCrop"),null), adaptive:el("prSwap").value==="auto"};
     const reinforce = draft.reinforce ?? Math.max(...stages.map(s=>s.mp));
     const resolved = stages.map(s=>({...s,rate:s.rate ?? 0}));
     if (resolved.some(s=>s.rate && s.mp >= reinforce))
@@ -45,7 +46,7 @@
     if (stages.reduce((n,s)=>n+s.epochs,0)>10000) throw Error("Choose at most 10000 total epochs.");
     return {draft, plan:{...draft, stages:resolved, reinforce, crops:draft.crops ?? 50}};
   }
-  async function estimate(grids, id) {
+  async function estimate(grids, id, polarisMP) {
     const notes = [], peak = Math.max(...grids);
     for (const mp of grids) {
       if (generation !== id || !dialog.open) return;
@@ -54,7 +55,7 @@
         const side = Math.ceil(Math.round(32*Math.sqrt(peak))*32*Math.sqrt(mp/peak)/16)*16;
         const values = {DATASET_MEGAPIXELS:String(side*side/1e6), BLOCKS_SWAP:26, FAMILY_PRECISION:"INT8 (8-bit, fastest)",
           KREA2_TRAINING_METHOD:"Global replay", NETWORK_DIM:32, NETWORK_ALPHA:32, BATCH_SIZE:1,
-          OPTIMIZER_TYPE:"muon_me", FAMILY_EMA:"Off", MASKED_TRAINING:S.values.MASKED_TRAINING};
+          OPTIMIZER_TYPE:mp===polarisMP ? "polaris_me" : "muon_me", FAMILY_EMA:"Off", MASKED_TRAINING:S.values.MASKED_TRAINING};
         const state = await api("/api/form/state",{family:"krea2",values,image_folder:S.imageFolder});
         let plan = state.vram_plan;
         const token = plan?.preview_token;
@@ -71,6 +72,7 @@
   function refresh() {
     clearTimeout(timer);
     const id = ++generation;
+    el("prOptimizer").textContent = el("prPolaris").checked ? "Polaris-ME → Muon-ME" : "Muon-ME · LR 0.00045";
     el("prError").textContent = "";
     el("prTimeline").replaceChildren();
     rows().forEach((row,i)=>{
@@ -121,10 +123,12 @@
         if (label.scrollWidth > label.clientWidth) label.hidden = true;
       }
       el("prTotal").textContent = total+" epochs · "+plan.stages.length+" stages";
-      el("prSavings").textContent = "≈ "+saved+"% less time vs "+peak+" MP";
+      el("prSavings").textContent = plan.polaris_first
+        ? "Polaris-ME timing unmeasured"
+        : "≈ "+saved+"% less time vs "+peak+" MP";
       el("prCache").textContent = "Cache targets · "+Array.from(grids).join(" / ")+" MP · "+plan.crops+"% crops below "+peak+" MP";
       el("prVram").textContent = "Estimating VRAM…";
-      timer = setTimeout(()=>estimate(grids,id),450);
+      timer = setTimeout(()=>estimate(grids,id,plan.polaris_first ? plan.stages[0].mp : null),450);
     } catch (e) {
       for (const name of ["prTotal","prSavings","prVram","prCache"]) el(name).textContent = "";
       el("prError").textContent = e.message;
@@ -146,6 +150,10 @@
   });
   el("prAdd").onclick = () => { add({mp:.25,epochs:1}); refresh(); list.lastChild.children[1].focus(); };
   el("prReset").onclick = () => load(defaults);
+  el("prSwitch").onclick = () => load({
+    ...defaults, polaris_first:true,
+    stages:[defaults.stages[0], {mp:.5,epochs:3,rate:0}, {mp:.25,epochs:3,rate:0}]
+  });
   el("prClose").onclick = () => dialog.close();
   dialog.oncancel = e => { if (pending) e.preventDefault(); };
   dialog.onclose = () => { ++generation; clearTimeout(timer); };

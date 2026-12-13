@@ -341,6 +341,8 @@ def progressive_batch(folder, output, models, values, raw):
     job.update(lora=root.name, output_dir=out)
     job["values"].update(LORA_NAME=root.name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=settings["epochs"],
                          DATASET_MEGAPIXELS=settings["peak"], FAPS_PROGRESSIVE=True)
+    if settings["polaris_first"]:
+        job["values"].update(OPTIMIZER_TYPE="polaris_me", LEARNING_RATE=.02)
     return [job]
 
 
@@ -359,6 +361,8 @@ def progressive_plan(item, repo):
         Stage("FaPS training", base + ["train", str(root / "cache"), cfg["models"]["krea2_raw_dit"],
                                       "Progressive", str(out / "work"), "--queue-name", root.name]),
         Stage("Progressive report", base + ["progressive-report", str(root), root.name])])
+    if settings["polaris_first"]:
+        plan.console.append("Stage 1 · Polaris-ME (0.02) → remaining stages · Muon-ME (0.00045)")
     plan.console.append(" → ".join(f"{s['epochs']} epochs at {s['mp']} MP" for s in settings["stages"]))
     plan.console.append(str(root))
     return None, item["values"], plan
