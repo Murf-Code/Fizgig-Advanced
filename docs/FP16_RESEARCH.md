@@ -211,3 +211,54 @@ Still required: run the new CPU tests and full regression CI, audit the
 launcher/UI cache progress and cleanup paths, all family-specific cache
 writers, preview encoder caches, and distributed cache sharing. Verify
 actual FP16 encode/load/resume on CUDA. No live admission change is made.
+
+
+## Phase 7 — internal qualification entry and audit
+
+Implementation through revision 5269d2e8 adds the following:
+- FP16 INT8 fallback and rotated backward protect intended FP32 math from
+  enclosing FP16 autocast; regression cases reproduce small-weight underflow
+  and unscaled integer accumulator overflow.
+- All three trainer Refined INT4 device checks use the resolved compute dtype.
+- Training and cache CLIs share the explicit, internal-only
+  `--execution_precision fp16 --fp16_qualification_run` entry on NVIDIA
+  SM75+. Normal UI, queued and direct launches still reject FP16 without
+  this research-only flag. Full fine-tune and distributed sharing remain
+  excluded from the internal qualification route until their update
+  semantics are adapted and tested.
+- Per-run export/metadata reflects resolved compute precision. Loss-scale
+  state tracks committed optimizer updates and skipped overflows independently
+  of the data step, including checkpoint restore.
+- The form preserves the pinned execution precision of queued/paused runs
+  across model families. The VRAM preview explicitly reports the absence
+  of FP16 calibration instead of claiming that BF16 measurements apply.
+- `checks/fp16_cuda_qualification.py` exercises CUDA projection, attention,
+  packed INT4, INT8 and loss scaling primitives, recording a JSON report
+  with actual GPU capability, installed software, revision and peak memory.
+- `checks/fp16_training_qualification.py` runs real-model cache, train,
+  sample, export and resume smoke cases from an explicit local manifest.
+  Cache roots are isolated, state must record positive committed FP16
+  updates, export tensors must be finite and change after resume, and
+  preview media must exist. Reports include input file hashes and missing
+  model-family coverage. Passing the supplied cases is not a release gate.
+- CPU harness tests and package-wide compilation are included in the FP16
+  workflow.
+
+### Evidence and limitations at audit
+
+Revision 143d6518: all four push workflows passed, including the FP16
+reference CPU suite, main checks, ME optimizer and PureSOAP CPU checks.
+Revision c6bf3b5b: the FP16 reference workflow passed. At 169f35c4 and
+6b81cd50 the numerical primitive stage passed, but the replay and complete
+workflow conclusions were not yet available. Latest 5269d2e8 workflow
+results were queued at inspection. Do not transfer earlier green results
+to a newer revision.
+
+Remaining release blockers: complete family-specific model/cache/sampling
+audit, full fine-tune and distributed update semantics, actual full-model
+and feature-matrix CUDA qualification, native exported adapter reload
+verification, genuine SM75 Windows/Linux coverage, FP16 VRAM calibration,
+qualified Auto selection and normal UI admission. The new harness covers
+a smoke subset; it does not yet test hold-out or staged training, compare
+matched BF16 trajectories, or certify sustained training quality. No actual
+GPU reports were available. Production admission must remain closed.
