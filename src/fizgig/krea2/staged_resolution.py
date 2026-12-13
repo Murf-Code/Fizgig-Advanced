@@ -1,4 +1,5 @@
 """Fork the completed eight-epoch full-resolution pilot and measure retention."""
+import gc
 import hashlib
 import json
 import random
@@ -15,6 +16,7 @@ from fizgig.dataset.image_dataset import BucketSelector
 from fizgig.krea2.patch_experiment import blind_archive, read, save
 from fizgig.krea2.patch_ratios import checksum, load_ratio, prepare_ratios
 from fizgig.krea2.patch_sampling import seed_for
+from fizgig.krea2.patch_tags import image_tags
 
 ARMS = ("Full", "Descending", "Crops", "Reinforced")
 COMBINED = ("Full", "StageA", "StageB", "StageC", "StageD", "StageE")
@@ -128,28 +130,50 @@ def prepare(root, review, driver):
                 offsets[view] = [x//8, y//8] if crop else [0, 0]
         print(f"Prepared staged views {index+1}/{len(plan['sources'])}", flush=True)
 
-    # The original pilot used a common trigger when available. Reuse its exact conditioning.
-    captions = {s["caption"] for s in plan["sources"].values()}
+    # Use the shared trigger only for pilots trained with one.
     seen = {s["pixels"] for s in plan["sources"].values()}
     buckets = BucketSelector((1024, 1024), reso_steps=32)
-    if len(captions) == 1:
-        for name in json.loads(read(source / "selection.json"))["unused"]:
-            path = Path(cfg["folder"]) / name
-            if not path.is_file():
+    validation_tags = []
+    for name in json.loads(read(source / "selection.json"))["unused"]:
+        path = Path(cfg["folder"]) / name
+        if not path.is_file():
+            continue
+        if not cfg["trigger"]:
+            text = image_tags(path.with_suffix(cfg["ext"]))
+            if not text:
                 continue
-            with Image.open(path) as im:
-                pic = ImageOps.exif_transpose(im).convert("RGB")
-            size = tuple(map(int, buckets.get_bucket_resolution(pic.size)))
-            frame = ImageOps.fit(pic, size, method=Image.Resampling.LANCZOS)
-            key = hashlib.sha256(frame.tobytes()).hexdigest()
-            if key in seen:
-                continue
-            seen.add(key)
-            idx = len(info["validation"])
-            save_file(encode(driver, vae, frame), str(dest / f"validation-{idx}.safetensors"))
-            info["validation"].append(name)
-            if idx == 3:
-                break
+        with Image.open(path) as im:
+            pic = ImageOps.exif_transpose(im).convert("RGB")
+        size = tuple(map(int, buckets.get_bucket_resolution(pic.size)))
+        frame = ImageOps.fit(pic, size, method=Image.Resampling.LANCZOS)
+        key = hashlib.sha256(frame.tobytes()).hexdigest()
+        if key in seen:
+            continue
+        seen.add(key)
+        idx = len(info["validation"])
+        save_file(encode(driver, vae, frame), str(dest / f"validation-{idx}.safetensors"))
+        info["validation"].append(name)
+        if not cfg["trigger"]:
+            validation_tags.append(text)
+        if idx == 3:
+            break
+    if validation_tags:
+        del vae
+        gc.collect()
+        torch.cuda.empty_cache()
+        encoder_path = cfg["models"]["krea2_text_encoder"]
+        if checksum(Path(encoder_path)) != plan["encoder"]:
+            raise ValueError("Pilot text encoder changed")
+        encoder = driver.load_text_encoder(encoder_path, "cuda")
+        try:
+            for i, text in enumerate(validation_tags):
+                cond, = driver.encode_text(encoder, [text])
+                if not torch.isfinite(cond["hidden_states"]).all():
+                    raise ValueError("Nonfinite validation embedding")
+                save_file({k: t.contiguous() for k, t in cond.items()}, str(dest / f"validation-{i}-cond.safetensors"))
+        finally:
+            driver.unload_text_encoder(encoder)
+        info["validation_tags"] = validation_tags
     info["files"] = {p.relative_to(dest).as_posix(): checksum(p) for p in dest.rglob("*.safetensors")}
     info["prepare_seconds"] = perf_counter() - start
     save(root / "stages.json", info)
@@ -190,7 +214,9 @@ def evaluate(driver, model, net, args, count, info, data, device):
         losses = {}
         for i, name in enumerate(info["validation"]):
             z = load_file(str(root / "views" / f"validation-{i}.safetensors"))["latent"].unsqueeze(0).to(device)
-            cond = load_file(str(args.cache / "0/cond.safetensors"))
+            path_cond = (root / "views" / f"validation-{i}-cond.safetensors" if info.get("validation_tags")
+                         else args.cache / "0/cond.safetensors")
+            cond = load_file(str(path_cond))
             noise = torch.randn(z.shape, generator=torch.Generator().manual_seed(1234+i))
             losses[name] = float(driver.loss_at(model, z, noise, torch.tensor([.5]), cond))
         metrics[epoch] = losses

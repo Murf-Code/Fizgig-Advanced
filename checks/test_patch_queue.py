@@ -82,7 +82,8 @@ def test_stage_failure_holds_pilot(setup, monkeypatch, tmp_path):
     assert queue.status()["held"] and server._run["state"] == "failed"
 
 
-def test_all_stages_one_click(setup, monkeypatch):
+@pytest.mark.parametrize("retired", [False, True])
+def test_all_stages_one_click(setup, monkeypatch, retired):
     """Run all generated commands through the real argument parser. Tiny CPU DiT, synthetic codecs."""
     monkeypatch.syspath_prepend(str(Path(server.BASE_DIR) / "scripts"))
     import krea2_patch_pilot as pilot
@@ -131,12 +132,14 @@ def test_all_stages_one_click(setup, monkeypatch):
         seen.append(pilot["pilot"].get("arm", "review"))
         return {"ok": True}
 
+    if retired:
+        monkeypatch.setattr(server, "folder_trigger", lambda _: "ferwildir")
     runner = pilot
     monkeypatch.setattr(server, "_start_one", start)
     folder = Path(setup["image_folder"])
     Image.new("RGB", (768, 1366), "red").save(folder / "second.png")
-    (folder / "portrait.txt").write_text("fox, running", encoding="utf8")
-    (folder / "second.txt").write_text("fox, sleeping", encoding="utf8")
+    (folder / "portrait.txt").write_text("Ferwildir, fox, running", encoding="utf8")
+    (folder / "second.txt").write_text("fox, FERWILDIR, sleeping", encoding="utf8")
     setup["values"].update(SAMPLE_PROMPT="unrelated --seed 77", SAMPLE_SEED=99)
     response = server._start_patch_queue(setup)
     assert response.get("ok"), response
@@ -152,7 +155,10 @@ def test_all_stages_one_click(setup, monkeypatch):
     assert all(r["updates"] == 16 for r in comparison["arms"].values())
     sources = json.loads((root / "sources.json").read_text())
     assert any(s.get("mask") for s in sources)
-    assert all(s["caption"] == "testfox" for s in sources)
+    if retired:
+        assert {s["caption"] for s in sources} == set(texts)
+    else:
+        assert all(s["caption"] == "testfox" for s in sources)
     for arm in seen:
         previews = sorted((root / arm / "sample").glob("*.png"))
         assert len(previews) == 2
@@ -172,7 +178,7 @@ def test_all_stages_one_click(setup, monkeypatch):
     train = runner.train
     monkeypatch.setattr(runner, "train", lambda *a: pytest.fail("review retrained"))
     setup["values"]["SAMPLE_PROMPT"] = "changed"
-    (folder / "portrait.txt").write_text("fox, jumping", encoding="utf8")
+    (folder / "portrait.txt").write_text("Ferwildir, fox, jumping", encoding="utf8")
     (root / "cache/prompt-1.safetensors").write_bytes(b"stale embedding")
     encoded = []
     encode = driver.encode_text
@@ -226,6 +232,7 @@ def test_all_stages_one_click(setup, monkeypatch):
         load_ratio(ratios, result["plan"])
     calls.clear()
     Image.new("RGB", (1024, 1024), "blue").save(folder / "unused.png")
+    (folder / "unused.txt").write_text("Ferwildir, blue, sky")
     (root / "selection.json").write_text(json.dumps({"unused": ["unused.png"]}))
     response = server._start_patch_queue({**setup, "staged": True})
     assert response.get("ok"), response
@@ -236,6 +243,8 @@ def test_all_stages_one_click(setup, monkeypatch):
     assert seen[-4:] == ["Full", "Descending", "Crops", "Reinforced"]
     assert calls == [expected[0], expected[3]] * 12
     report = json.loads((stages / "comparison.json").read_text())
+    if retired:
+        assert json.loads((stages / "stages.json").read_text())["validation_tags"] == ["blue, sky"]
     assert report["validation_images"] == ["unused.png"]
     assert "unused.png" in report["arms"]["Full"]["validation"]["8"]
     assert len(json.loads((stages / "unblind-key.json").read_text())) == 26
@@ -281,8 +290,13 @@ def test_all_stages_one_click(setup, monkeypatch):
         stages = comparison["arms"][arm]["stages"].values()
         assert sum(s["crops"] for s in stages) == 7
         assert sum(s["full"] for s in stages) == 2
+    assert all("ferwildir" not in t.lower() for t in encoded)
+    if retired:
+        assert "Ferwildir" in (folder / "portrait.txt").read_text()
+        (folder / "second.txt").write_text("Ferwildir,")
     (folder / "portrait.txt").unlink()
-    (folder / "second.txt").write_text("testfox,", encoding="utf8")
+    if not retired:
+        (folder / "second.txt").write_text("testfox,", encoding="utf8")
     with pytest.raises(ValueError, match="No descriptive image tags"):
         runner.review(root / "new", driver)
 
@@ -451,3 +465,18 @@ def test_fixed_swap_recovery(tmp_path, monkeypatch):
     repeat["25"]["swap"] = 26
     repeat["50"]["samples"].pop()
     assert recover() is None
+
+
+def test_retired_cached_tags(tmp_path):
+    review = tmp_path / "Review-01"
+    review.mkdir()
+    for name in ("review.json", "images.zip", "unblind-key.json"):
+        (review / name).touch()
+    sources = tmp_path / "sources.json"
+    sources.write_text('[{"caption":"Ferwildir"}]')
+    (review / "prompt-sources.json").write_text('[{"caption":"solo, ferwildir"}]')
+    with pytest.raises(ValueError, match="fresh baseline"):
+        patch_queue.tagged_review(tmp_path)
+    sources.write_text('[{"caption":"solo"}]')
+    with pytest.raises(ValueError, match="refresh"):
+        patch_queue.tagged_review(tmp_path)

@@ -11,7 +11,7 @@ from safetensors.torch import save_file
 import torch
 
 from fizgig.dataset import taggers, wd_tagger as wd
-from fizgig.dataset.caption_file import read_caption
+from fizgig.krea2.patch_tags import image_tags, without_style_trigger
 from fizgig.dataset.tag_variants import split_tags
 from fizgig.krea2.patch_experiment import read, save
 from fizgig.krea2.patch_ratios import checksum
@@ -20,13 +20,13 @@ from fizgig.krea2.staged_resolution import encode
 
 def captions(source, cfg, rows):
     counts, texts = Counter(), {}
-    trigger = cfg["trigger"].strip().rstrip(",")
+    trigger = without_style_trigger(cfg["trigger"]).rstrip(",")
     for row in rows:
         name = row["source"]
         if Path(name).name != name or name not in cfg["images"]:
             raise ValueError("Unexpected pilot filename")
         path = (Path(cfg["folder"]) / name).with_suffix(cfg["ext"])
-        tags = split_tags(read_caption(str(path)).strip()) if path.is_file() else None
+        tags = split_tags(image_tags(path))
         if not tags:
             raise ValueError(f"Combined FaPS needs comma-separated image tags in {path}")
         tags = [t for t in tags if wd.norm(t) != wd.norm(trigger)]

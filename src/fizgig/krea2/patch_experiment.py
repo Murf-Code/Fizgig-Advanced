@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 from safetensors.torch import load_file, save_file
 import torch
 
-from fizgig.dataset.caption_file import read_caption
+from fizgig.krea2.patch_tags import image_tags, without_style_trigger
 from fizgig.dataset.image_dataset import BucketSelector
 from fizgig.dataset.masks import mask_for
 from fizgig.krea2.patch_sampling import seed_for
@@ -43,7 +43,7 @@ def make_sources(root, cfg):
             break
         path = folder / name
         sidecar = path.with_suffix(cfg["ext"])
-        caption = cfg["trigger"] or (read_caption(str(sidecar)).strip() if sidecar.is_file() else "")
+        caption = without_style_trigger(cfg["trigger"]) or image_tags(sidecar)
         if not caption:
             skipped.append([name, "missing caption or trigger"])
             continue
@@ -104,7 +104,7 @@ def dataset_prompts(source, cfg, destination, seeds):
         sidecar = (folder / name).with_suffix(cfg["ext"])
         if not sidecar.is_file():
             continue
-        text = read_caption(str(sidecar)).strip()
+        text = image_tags(sidecar)
         tags = frozenset(t.strip().casefold() for t in text.split(",")) - {"", trigger}
         if tags:
             candidates.append((tags, text, name))

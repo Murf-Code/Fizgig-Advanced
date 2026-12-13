@@ -8,6 +8,7 @@ import uuid
 from fizgig.dataset.masks import is_mask_file
 from fizgig.dataset.picture_formats import training_extensions
 from fizgig.families.launch import LaunchPlan, Stage
+from fizgig.krea2.patch_tags import without_style_trigger
 
 ARMS = {"A": "Full", "B": "Small", "M": "Mixed", "C": "Static", "D": "Dynamic"}
 
@@ -32,7 +33,7 @@ def batch(folder, output, models, values, trigger):
         raise ValueError("Invalid caption extension.")
     tag = time.strftime("FaPS-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     root = Path(output).resolve() / tag
-    config = dict(folder=str(Path(folder).resolve()), images=images, trigger=trigger, ext=ext,
+    config = dict(folder=str(Path(folder).resolve()), images=images, trigger=without_style_trigger(trigger), ext=ext,
                   models={k: str(Path(p).resolve()) for k, p in models.items()},
                   sample_seed=seed,
                   masked=str(values.get("MASKED_TRAINING", "")).lower() in ("true", "1", "yes"))
@@ -231,11 +232,18 @@ def staged_plan(item, repo):
 
 
 def tagged_review(source):
+    rows = json.loads((source / "sources.json").read_text(encoding="utf8"))
+    if any(without_style_trigger(row["caption"]) != row["caption"].strip() for row in rows):
+        raise ValueError("This pilot cached Ferwildir conditioning. Run Start FaPS test and then "
+                         "Compare FaPS exports to build a fresh baseline using only image tags.")
     review = next((p for p in sorted(source.glob("Review-*"), reverse=True)
                    if all((p / f).is_file() for f in ("prompt-sources.json", "images.zip",
                                                        "review.json", "unblind-key.json"))), None)
     if review is None:
         raise ValueError("Run Compare FaPS exports with dataset tags first. Keep its complete Review folder.")
+    prompts = json.loads((review / "prompt-sources.json").read_text(encoding="utf8"))
+    if any(without_style_trigger(p["caption"]) != p["caption"].strip() for p in prompts):
+        raise ValueError("Run Compare FaPS exports again to refresh the cached prompts without Ferwildir.")
     return review
 
 
