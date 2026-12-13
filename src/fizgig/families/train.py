@@ -1999,7 +1999,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 lora=str(network_type).lower() == "lora", accumulation=int(gradient_accumulation_steps or 1) > 1,
                 paired=any(d.get("control_directory") for d in user_config.get("datasets", []))))
         blueprint = BlueprintGenerator(ConfigSanitizer()).generate(user_config, argparse.Namespace(),
-                                                                   architecture=arch)
+                                                                   architecture=arch,
+                                                              execution_precision=driver.execution_policy.resolved)
         if masked_training:
             if not desc.masked_training:
                 raise RuntimeError(f"{desc.display_name} has no masked training - drop --masked_training")
@@ -2098,7 +2099,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             holdout_list = None
     if holdout_list:
         _hbp = BlueprintGenerator(ConfigSanitizer()).generate(user_config, argparse.Namespace(), architecture=arch,
-                                                              holdout_only=True)
+                                                              holdout_only=True,
+                                                              execution_precision=driver.execution_policy.resolved)
         _hgroup = generate_dataset_group_by_blueprint(_hbp.dataset_group, training=True, num_timestep_buckets=None,
                                                       shared_epoch=shared_epoch)
         _validate_krea2_cache(_hgroup)
@@ -2344,7 +2346,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _low_order_gen = torch.Generator() if _staged_order else None
     if stage_dataset_config and not slider and not finetune and share_worker is None:
         _lbp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(stage_dataset_config),
-                                                              argparse.Namespace(), architecture=arch)
+                                                              argparse.Namespace(), architecture=arch,
+                                                              execution_precision=driver.execution_policy.resolved)
         low_group = generate_dataset_group_by_blueprint(_lbp.dataset_group, training=True, num_timestep_buckets=None,
                                                         shared_epoch=shared_epoch)
         _validate_krea2_cache(low_group)
