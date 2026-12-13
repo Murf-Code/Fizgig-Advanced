@@ -517,13 +517,16 @@ def test_polora_with_the_selective_block_check_leaves_paused_blocks_alone():
 
 
 @pytest.mark.parametrize("method", ["global_replay", "selective_global_replay_h2d"])
-def test_training_maps_capture_with_global_replay(method):
+@pytest.mark.parametrize("execution", ["bf16", "fp16"])
+def test_training_maps_capture_with_global_replay(method, execution):
     """Training maps run independent inference forwards; they never use the replay backward graph."""
     from fizgig.training.train_maps import TrainingMaps
 
     torch.manual_seed(83)
     dit = _tiny_dit(layers=2, patch=2)
     driver = Krea2Driver()
+    from fizgig.training.execution_precision import ExecutionPolicy
+    driver.configure_execution(ExecutionPolicy(execution, execution))
     driver.set_options({"training_method": method})
 
     # The map-capture path loads the same cache keys as the dataset and calls driver.predict().
@@ -574,7 +577,8 @@ def test_global_replay_training_maps_are_not_rejected_by_start():
 
 @pytest.mark.parametrize("method", ["global_replay", "selective_global_replay_h2d"])
 @pytest.mark.parametrize("mask_kind", ["hard", "soft", "prior", "all_white"])
-def test_masked_global_replay_matches_standard_loss_gradients_and_optimizer_step(method, mask_kind):
+@pytest.mark.parametrize("execution", ["bf16", "fp16"])
+def test_masked_global_replay_matches_standard_loss_gradients_and_optimizer_step(method, mask_kind, execution):
     """The mask must shape every block's real gradient, not merely the logged scalar loss.
 
     Tests patch averaging (patch=2), hard/soft weights, all-white compatibility and masked
@@ -588,6 +592,9 @@ def test_masked_global_replay_matches_standard_loss_gradients_and_optimizer_step
     replay = Krea2Driver()
     replay.set_options({"training_method": method})
     standard = Krea2Driver()
+    from fizgig.training.execution_precision import ExecutionPolicy
+    for driver in (replay, standard):
+        driver.configure_execution(ExecutionPolicy(execution, execution))
     latents = torch.randn(1, 2, 4, 4)
     cond = {
         "hidden_states": torch.randn(1, 3, 1, 16),
@@ -640,7 +647,8 @@ def test_masked_global_replay_matches_standard_loss_gradients_and_optimizer_step
 @pytest.mark.parametrize("optimizer_id", ["muon_me", "polaris_me"])
 @pytest.mark.parametrize("selective", [False, True])
 @pytest.mark.parametrize("batch", [1, 2, 4, 8])
-def test_me_optimizer_replay_lifecycle(optimizer_id, selective, batch):
+@pytest.mark.parametrize("execution", ["bf16", "fp16"])
+def test_me_optimizer_replay_lifecycle(optimizer_id, selective, batch, execution):
     """Actual Krea2 replay, real factory, bounded updates and disk-format continuation.
 
     Selective is an engineering test, not yet enabled at the trainer boundary.
@@ -649,10 +657,13 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective, batch):
     import copy
     import io
     from fizgig.training.optimizers import create_optimizer, polora_pairs
+    from fizgig.training.execution_precision import ExecutionPolicy, LossScaleTransaction
 
     def build():
         dit, net = _polora_lora_dit()
         driver = Krea2Driver()
+        driver.configure_execution(ExecutionPolicy(execution, execution))
+        driver._loss_scale_transaction = LossScaleTransaction("cpu", init_scale=32.) if execution == "fp16" else None
         driver.set_options({"training_method": "global_replay",
                             "selective_block_check": "1" if selective else "0"})
         assert driver.global_replay and driver.selective_global_replay == selective
@@ -679,8 +690,11 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective, batch):
         active = set(driver.selective_active_blocks()) if selective else set(range(len(pairs)))
         opt.zero_grad(set_to_none=True)
         loss_fn = driver.training_loss if batch == 1 else driver.training_loss_batch
-        loss_fn(dit, latents, cond, torch.Generator().manual_seed(seed))
-        driver.backward_training_loss()
+        loss, _ = loss_fn(dit, latents, cond, torch.Generator().manual_seed(seed))
+        driver.backward_replay_loss(loss)
+        tx = driver._loss_scale_transaction
+        if tx is not None:
+            assert tx.prepare(opt)
         for i, pair in enumerate(pairs):
             for p in pair:
                 assert (p.grad is not None) == (i in active)
@@ -688,6 +702,8 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective, batch):
                     assert torch.isfinite(p.grad).all()
         snapshot = driver.selective_snapshot_before_step()
         opt.step()
+        if tx is not None:
+            tx.finish()
         driver.finish_selective_optimizer_step(snapshot)
         return active
 
@@ -727,12 +743,15 @@ def test_me_optimizer_replay_lifecycle(optimizer_id, selective, batch):
 
     stream = io.BytesIO()
     torch.save({"model": dit.state_dict(), "optimizer": opt.state_dict(),
-                "selective": driver.selective_state_dict(include_anchors=True)}, stream)
+                "selective": driver.selective_state_dict(include_anchors=True),
+                "scaler": driver._loss_scale_transaction.state_dict() if execution == "fp16" else None}, stream)
     stream.seek(0)
     saved = torch.load(stream, weights_only=True)
     other, restored_driver, restored_pairs, restored_opt = build()
     other.load_state_dict(saved["model"])
     restored_opt.load_state_dict(saved["optimizer"])
+    if execution == "fp16":
+        restored_driver._loss_scale_transaction.load_state_dict(saved["scaler"])
     if selective:
         restored_driver.load_selective_state_dict(saved["selective"])
         assert restored_driver.selective_active_blocks() == driver.selective_active_blocks()
