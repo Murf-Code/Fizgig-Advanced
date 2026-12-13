@@ -1248,6 +1248,10 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     if measured_phases is not None:
         train_reference = measured_phases["allocator_train"]
         preview_reference = measured_phases["allocator_preview"] if previews else None
+        if fp16_reference:
+            train_reference += perf_reserve
+            if preview_reference is not None:
+                preview_reference += perf_reserve
     # Absolute modeled tensor inventory, partitioned out of the existing
     # display peak by the UI. Never add these a second time to a peak.
     ema_storage = (ema_shadow_gb(shapes, rank) if ema and not (cpu_ema and measured_phases is not None) else 0.) if optimizer_inventory and exact else None
