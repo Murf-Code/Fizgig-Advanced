@@ -198,3 +198,9 @@ Keep the current six-arm queue as the fixed baseline. Test each change independe
 4. **Adapt resolution transitions.** Try stepping down when progress plateaus and retention is stable. Test a return to higher resolution when detail deteriorates. Log each decision, placement cost and time saved.
 
 Reserve independent images and seeds for final scoring so the controller cannot tune itself to the evaluation set. Compare blind detail and rare-feature scores, validation loss, elapsed training time and peak VRAM before combining successful changes.
+
+### Recovering a 26-block repeat mismatch
+
+The December 12 combined run stopped before epoch 9 when the 1 MP repeat differed from the 26-block reference. All four verification grids used 26. The log contains timings only, so the cause and magnitude of numerical drift require the measurements in Swap-*/26.json and verify.json.
+
+If the checkpoint, configuration and GPU match, the combined queue can reuse a completed all-26 repeat with seven finite loss and gradient measurements per grid. When the repeat exceeds tolerance, it warns and runs every arm with the original 26-block setting. The report records fixed-baseline mode and maximum absolute deltas per affected grid. This run measures the resolution and crop strategies with fixed swapping. A repeat with changed placements still needs to pass verification. Keep the Swap-* folder, clear the interrupted queue and launch a fresh combined comparison.

@@ -445,7 +445,7 @@ def main():
             profile = swap_calibration.profile_for(args.root.parent, json.loads((work / "config.json").read_text()),
                                                    digest(work / "resume.pt"))
             if profile:
-                print(f"Reusing calibrated swap profile {profile['folder']}", flush=True)
+                print(f"Reusing swap settings from {profile['folder']}", flush=True)
                 return write(args.root / "reuse.json", profile)
         return swap_calibration.prepare(args.root, KREA2.load_driver())
     if args.command == "swap-test":

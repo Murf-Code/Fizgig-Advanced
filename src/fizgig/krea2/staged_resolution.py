@@ -94,7 +94,7 @@ def prepare(root, review, driver):
     from fizgig.krea2.swap_calibration import profile_for
     config = json.loads(read(source / "A/work/config.json"))
     info["swap_profile"] = profile_for(source, config, info["resume"])
-    if info["swap_profile"]:
+    if info["swap_profile"] and not info["swap_profile"].get("repeat_deltas"):
         print(f"Using calibrated block swap {info['swap_profile']['swaps']}", flush=True)
     vae = driver.load_vae(path, "cuda")
     torch.manual_seed(plan["seed"])

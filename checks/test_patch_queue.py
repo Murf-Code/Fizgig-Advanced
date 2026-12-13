@@ -415,3 +415,39 @@ def test_rare_tag_ranking_and_mask():
     mask = Image.new("L", image.size)
     mask.putpixel((0, 0), 255)
     assert candidates(image, mask, 25, (0, 0), rate) == options[:1]
+
+
+def test_fixed_swap_recovery(tmp_path, monkeypatch):
+    from fizgig.krea2 import swap_calibration as swap
+
+    root = tmp_path / "Swap-20261212"
+    root.mkdir()
+    config = {"swap": 26}
+    info = dict(config=config, hardware="gpu", resume="epoch8")
+    monkeypatch.setattr(swap, "hardware", lambda: "gpu")
+    swap.save(root / "inputs.json", info)
+    baseline = {g: dict(swap=26, samples=[dict(loss=.1, norm=1.) for _ in range(7)]) for g in swap.GRIDS}
+    swap.save(root / "26.json", dict(status="complete", grids=baseline))
+    repeat = copy.deepcopy(baseline)
+    repeat["100"]["samples"][2]["norm"] = 1.1
+
+    def recover(status="complete"):
+        swap.save(root / "verify.json", dict(status=status, grids=repeat))
+        return swap.profile_for(tmp_path, config, "epoch8")
+
+    assert recover("running") is None
+    profile = recover()
+    assert profile["mode"] == "fixed-baseline"
+    assert set(profile["swaps"].values()) == {26}
+    assert profile["repeat_deltas"]["100"]["norm"] == pytest.approx(.1)
+    assert swap.profile_for(tmp_path, config, "different") is None
+    assert swap.profile_for(tmp_path, dict(config, rank=64), "epoch8") is None
+    swap.finish(root, info, {"26": baseline}, profile["swaps"], repeat, None,
+                SimpleNamespace(blocks_to_swap=26), [], torch.device("cpu"))
+    assert (root / "fixed-baseline.json").exists()
+    assert not (root / "comparison.json").exists()
+    repeat["25"]["swap"] = 14
+    assert recover() is None
+    repeat["25"]["swap"] = 26
+    repeat["50"]["samples"].pop()
+    assert recover() is None

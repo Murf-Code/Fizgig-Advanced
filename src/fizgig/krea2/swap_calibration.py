@@ -209,8 +209,35 @@ def run(root, trial, driver):
         finish(root, info, rows, choices, result["grids"], driver, model, params, device)
 
 
+def fixed_profile(root, info, baseline, repeat):
+    """Recover only a complete 26-vs-26 repeat with finite measurements."""
+    differences = {}
+    for grid in GRIDS:
+        first, second = baseline.get(grid), repeat.get(grid)
+        for row in (first, second):
+            if not row or row["swap"] != 26 or len(row["samples"]) != 7:
+                return None
+            if any(not math.isfinite(sample[key]) for sample in row["samples"] for key in ("loss", "norm")):
+                return None
+        if not matches(first, second):
+            differences[grid] = {
+                key: max(abs(a[key] - b[key]) for a, b in zip(first["samples"], second["samples"]))
+                for key in ("loss", "norm")
+            }
+    if not differences:
+        return None
+    print(f"Warning: 26-block repeat differed. Maximum absolute deltas {differences}. "
+          "Using the pilot's fixed 26 blocks for all grids. Adaptive swapping disabled.", flush=True)
+    return dict(folder=root.name, hardware=info["hardware"], swaps=dict.fromkeys(GRIDS, 26),
+                mode="fixed-baseline", repeat_deltas=differences)
+
+
 def finish(root, info, rows, choices, verified, driver, model, params, device):
     restore = change_swap(driver, model, params, 26, device)
+    fallback = fixed_profile(root, info, rows["26"], verified)
+    if fallback:
+        save(root / "fixed-baseline.json", fallback)
+        return
     for grid, row in verified.items():
         base = rows["26"][grid]
         if not matches(row, base):
@@ -231,6 +258,25 @@ def profile_for(source, config, resume):
         if (data["config"] == config and data["resume"] == resume and data["hardware"] == hardware()
                 and set(data["swaps"]) == set(GRIDS) and all(n in COUNTS for n in data["swaps"].values())):
             return dict(folder=path.parent.name, swaps=data["swaps"], hardware=data["hardware"])
+    # Older workers wrote verify.json before rejecting the repeat. Never promote
+    # those measurements to a verified profile or reuse a changed placement.
+    if config.get("swap") == 26:
+        for path in sorted(source.glob("Swap-*/verify.json"), reverse=True):
+            root = path.parent
+            if (root / "comparison.json").exists():
+                continue
+            try:
+                info = json.loads(read(root / "inputs.json"))
+                if info["config"] != config or info["resume"] != resume or info["hardware"] != hardware():
+                    continue
+                first = json.loads(read(root / "26.json"))
+                repeat = json.loads(read(path))
+                if first["status"] == repeat["status"] == "complete":
+                    fallback = fixed_profile(root, info, first["grids"], repeat["grids"])
+                    if fallback:
+                        return fallback
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
     return None
 
 
