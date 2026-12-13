@@ -2509,6 +2509,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     run_plan = dict(
         dit_path=dit_path, network_type=network_type, network_dim=network_dim, lokr_factor=lokr_factor,
         network_alpha=network_alpha, previews=_vram_previews,
+        execution_precision=driver.execution_policy.resolved,
         portable_reference_ordinary=(desc.key in ("anima", "sdxl") and not (finetune or slider or dop
             or share_worker or stage_dataset_config or masked_training or auto_recaption)),
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
