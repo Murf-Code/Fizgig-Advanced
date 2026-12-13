@@ -118,7 +118,8 @@ def _fp32_mm_tiled(a, b, *, scratch_bytes=32 * 2**20):
         return a.float() @ b.float()
     # Bound the operand casts and output tile, except the irreducible
     # single row/column when K alone exceeds the budget.
-    side = max(1, min(1024, scratch_bytes // (12 * max(k, 1))))
+    import math
+    side = max(1, min(1024, scratch_bytes // (12 * max(k, 1)), math.isqrt(scratch_bytes // 12)))
     out = torch.empty((m, n), device=a.device, dtype=torch.float32)
     for i in range(0, m, side):
         aa = a[i:i + side].float()
