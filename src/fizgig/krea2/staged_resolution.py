@@ -130,33 +130,7 @@ def prepare(root, review, driver):
                 offsets[view] = [x//8, y//8] if crop else [0, 0]
         print(f"Prepared staged views {index+1}/{len(plan['sources'])}", flush=True)
 
-    # Use the shared trigger only for pilots trained with one.
-    seen = {s["pixels"] for s in plan["sources"].values()}
-    buckets = BucketSelector((1024, 1024), reso_steps=32)
-    validation_tags = []
-    for name in json.loads(read(source / "selection.json"))["unused"]:
-        path = Path(cfg["folder"]) / name
-        if not path.is_file():
-            continue
-        if not cfg["trigger"]:
-            text = image_tags(path.with_suffix(cfg["ext"]))
-            if not text:
-                continue
-        with Image.open(path) as im:
-            pic = ImageOps.exif_transpose(im).convert("RGB")
-        size = tuple(map(int, buckets.get_bucket_resolution(pic.size)))
-        frame = ImageOps.fit(pic, size, method=Image.Resampling.LANCZOS)
-        key = hashlib.sha256(frame.tobytes()).hexdigest()
-        if key in seen:
-            continue
-        seen.add(key)
-        idx = len(info["validation"])
-        save_file(encode(driver, vae, frame), str(dest / f"validation-{idx}.safetensors"))
-        info["validation"].append(name)
-        if not cfg["trigger"]:
-            validation_tags.append(text)
-        if idx == 3:
-            break
+    validation_tags = validation_views(source, cfg, plan, dest, info, driver, vae)
     if validation_tags:
         del vae
         gc.collect()
@@ -167,10 +141,7 @@ def prepare(root, review, driver):
         encoder = driver.load_text_encoder(encoder_path, "cuda")
         try:
             for i, text in enumerate(validation_tags):
-                cond, = driver.encode_text(encoder, [text])
-                if not torch.isfinite(cond["hidden_states"]).all():
-                    raise ValueError("Nonfinite validation embedding")
-                save_file({k: t.contiguous() for k, t in cond.items()}, str(dest / f"validation-{i}-cond.safetensors"))
+                encode_condition(driver, encoder, text, dest / f"validation-{i}-cond.safetensors")
         finally:
             driver.unload_text_encoder(encoder)
         info["validation_tags"] = validation_tags
@@ -203,14 +174,18 @@ def evaluate(driver, model, net, args, count, info, data, device):
     model.eval()
     if args.swap:
         driver.block_swap_mode(model, True)
-    negative = load_file(str(root / "conditioning/prompt-0.safetensors"))
+    sweep = info.get("reinforcement", False)
+    conditioning = args.cache if sweep else root / "conditioning"
+    negative = load_file(str(conditioning / "prompt-0.safetensors"))
     metrics = {}
-    for epoch in (8, *EPOCHS):
+    epochs = ((10, 16) if args.arm == "Full16" else (16,)) if sweep else (8, *EPOCHS)
+    for epoch in epochs:
         if epoch == 8 and args.arm != "Full":
             continue
         path = (args.cache.parent / "A/work" if epoch == 8 else args.output) / f"step-{epoch*count}.safetensors"
         if net.load_trainable(str(path)) != len(net.parameters()) // 2:
             raise ValueError("Incomplete staged export")
+        print(f"Validating {args.arm} epoch {epoch} on {len(info['validation'])} holdouts", flush=True)
         losses = {}
         for i, name in enumerate(info["validation"]):
             z = load_file(str(root / "views" / f"validation-{i}.safetensors"))["latent"].unsqueeze(0).to(device)
@@ -230,9 +205,9 @@ def evaluate(driver, model, net, args, count, info, data, device):
                 save_file({"z": z.cpu().contiguous()}, str(args.output / f"{epoch}-rare-{i}.safetensors"))
         if epoch == 8:
             continue
-        for n in PAIRS:
+        for n in (range(1, len(data["pairs"])+1) if sweep else PAIRS):
             seed = data["pairs"][n-1][2]
-            cond = load_file(str(root / "conditioning" / f"prompt-{n}.safetensors"))
+            cond = load_file(str(conditioning / f"prompt-{n}.safetensors"))
             print(f"Rendering {args.arm} epoch {epoch}, seed {seed}", flush=True)
             z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5, neg_cond=negative)
             if not torch.isfinite(z).all():
@@ -311,3 +286,41 @@ def report(out, driver):
         rare.mkdir()
         pairs = [(i, p["caption"], p["seed"]) for i, p in enumerate(info["rare"], 1)]
         blind_archive(rare, pairs, ["Epoch8", *arms], rare_image)
+
+
+def encode_condition(driver, encoder, text, path):
+    cond, = driver.encode_text(encoder, [text])
+    if not torch.isfinite(cond["hidden_states"]).all():
+        raise ValueError("Nonfinite caption embedding")
+    save_file({k: t.contiguous() for k, t in cond.items()}, str(path))
+
+
+def validation_views(source, cfg, plan, dest, info, driver, vae):
+    # Use the shared trigger only for pilots trained with one.
+    seen = {s["pixels"] for s in plan["sources"].values()}
+    buckets = BucketSelector((1024, 1024), reso_steps=32)
+    validation_tags = []
+    for name in json.loads(read(source / "selection.json"))["unused"]:
+        path = Path(cfg["folder"]) / name
+        if not path.is_file():
+            continue
+        if not cfg["trigger"]:
+            text = image_tags(path.with_suffix(cfg["ext"]))
+            if not text:
+                continue
+        with Image.open(path) as im:
+            pic = ImageOps.exif_transpose(im).convert("RGB")
+        size = tuple(map(int, buckets.get_bucket_resolution(pic.size)))
+        frame = ImageOps.fit(pic, size, method=Image.Resampling.LANCZOS)
+        key = hashlib.sha256(frame.tobytes()).hexdigest()
+        if key in seen:
+            continue
+        seen.add(key)
+        idx = len(info["validation"])
+        save_file(encode(driver, vae, frame), str(dest / f"validation-{idx}.safetensors"))
+        info["validation"].append(name)
+        if not cfg["trigger"]:
+            validation_tags.append(text)
+        if idx == 3:
+            break
+    return validation_tags

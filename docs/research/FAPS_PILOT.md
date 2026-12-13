@@ -210,3 +210,21 @@ Reserve independent images and seeds for final scoring so the controller cannot 
 The December 12 combined run stopped before epoch 9 when the 1 MP repeat differed from the 26-block reference. All four verification grids used 26. The log contains timings only, so the cause and magnitude of numerical drift require the measurements in Swap-*/26.json and verify.json.
 
 If the checkpoint, configuration and GPU match, the combined queue can reuse a completed all-26 repeat with seven finite loss and gradient measurements per grid. When the repeat exceeds tolerance, it warns and runs every arm with the original 26-block setting. The report records fixed-baseline mode and maximum absolute deltas per affected grid. This run measures the resolution and crop strategies with fixed swapping. A repeat with changed placements still needs to pass verification. Keep the Swap-* folder, clear the interrupted queue and launch a fresh combined comparison.
+
+## Reinforcement after ten native epochs
+
+Select Krea 2, the tagged image folder and a normal output directory. With an idle trainer and empty queue, click **Test reinforcement**. This standalone queue needs the local Krea 2 RAW DiT, VAE, text encoder and Crop Tool tagger (JTP-3 preferred, WD EVA02 supported). It selects up to 24 training images and up to four distinct unused tagged images for validation. With no holdouts, use the blind previews only. Ferwildir is removed. Original images and sidecars stay untouched.
+
+Full16 trains 16 epochs at 1 MP. Its epoch 10 checkpoint includes training weights, Muon-ME state and RNG state. Each other job restores that checkpoint and trains epochs 11–16 using the same visits, noise seeds and timesteps. Keep 26 swapped blocks, Global Replay, INT8, rank 32 and the original fixed detail boxes. The Crop Tool filters tags on each actual detail crop once. Whole images retain their tags. No rare-tag targeting or swap tuning in this comparison.
+
+| Arm | Target native share after epoch 10 | Native steps with 24 sources | Whole 0.25 MP | Detail 0.25 MP |
+| --- | ---: | ---: | ---: | ---: |
+| Full16 | 100% | 144 | 0 | 0 |
+| R00 | 0% | 0 | 72 | 72 |
+| R05 | 5% | 8 | 68 | 68 |
+| R10 | 10% | 14 | 65 | 65 |
+| R20 | 20% | 28 | 58 | 58 |
+
+Correction bursts end at epochs 12 and 16. Cumulative budgets round to the nearest even number to preserve an exact 50/50 split across remaining visits. Increasing the rate replaces matched visits with native steps. The study varies the number of correction steps and keeps the two burst locations fixed. Small datasets may produce identical rounded budgets.
+
+In the new Reinforcement-* folder, score images.zip before opening unblind-key.json. Each prompt uses the same seed across the epoch 10 reference and five epoch 16 exports. Check fine detail, style, composition, artifacts and agreement with tags. Compare fixed-noise holdout losses and training times in comparison.json. Training totals include the shared ten epochs once per strategy and exclude preparation, process startup and rendering. Check actual_pct before interpreting small differences. Each result.json reports continuation memory peaks. Inspect crop-audit.json and work/steps.jsonl for caption changes and per-source exposure. No GPU quality conclusions until the new experiment runs.

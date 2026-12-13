@@ -82,9 +82,9 @@ def test_stage_failure_holds_pilot(setup, monkeypatch, tmp_path):
     assert queue.status()["held"] and server._run["state"] == "failed"
 
 
-@pytest.mark.parametrize("retired", [False, True])
-def test_all_stages_one_click(setup, monkeypatch, retired):
-    """Run all generated commands through the real argument parser. Tiny CPU DiT, synthetic codecs."""
+@pytest.fixture
+def cpu_pilot(setup, monkeypatch):
+    """Run generated commands through the real parser with a tiny CPU DiT and synthetic codecs."""
     monkeypatch.syspath_prepend(str(Path(server.BASE_DIR) / "scripts"))
     import krea2_patch_pilot as pilot
 
@@ -132,8 +132,6 @@ def test_all_stages_one_click(setup, monkeypatch, retired):
         seen.append(pilot["pilot"].get("arm", "review"))
         return {"ok": True}
 
-    if retired:
-        monkeypatch.setattr(server, "folder_trigger", lambda _: "ferwildir")
     runner = pilot
     monkeypatch.setattr(server, "_start_one", start)
     folder = Path(setup["image_folder"])
@@ -141,6 +139,78 @@ def test_all_stages_one_click(setup, monkeypatch, retired):
     (folder / "portrait.txt").write_text("Ferwildir, fox, running", encoding="utf8")
     (folder / "second.txt").write_text("fox, FERWILDIR, sleeping", encoding="utf8")
     setup["values"].update(SAMPLE_PROMPT="unrelated --seed 77", SAMPLE_SEED=99)
+    return pilot, driver, seen, folder
+
+
+@pytest.fixture
+def fake_tagger(monkeypatch):
+    from fizgig.dataset import taggers
+
+    class FakeTagger:
+        categories = {"fox": 0, "jumping": 0, "sleeping": 0}
+
+        def __init__(self, folder):
+            pass
+
+        def scores(self, image):
+            return dict(fox=.9, jumping=.8, sleeping=.6)
+
+        def close(self):
+            pass
+
+    fake = SimpleNamespace(Tagger=FakeTagger, KEEP_SCORE=.2)
+    monkeypatch.setattr(taggers, "research_tagger", lambda: ("fake", fake, "fake"))
+
+
+def test_reinforcement_queue(setup, cpu_pilot, fake_tagger, monkeypatch, capsys):
+    runner, driver, seen, folder = cpu_pilot
+    setup["values"]["MASKED_TRAINING"] = False  # Synthetic latent sizes differ from real mask grids.
+    monkeypatch.setattr(driver, "encode_images", lambda _, imgs: [torch.randn(2, 8, 8) if imgs[0].shape[0] > 700 else torch.randn(2, 4, 4)])
+    for n in range(23):
+        Image.new("RGB", (640, 640), (n+1, 128, 0)).save(folder / f"extra{n}.png")
+        (folder / f"extra{n}.txt").write_text(f"Ferwildir, fox, jumping, tag{n}")
+    response = server._start_patch_queue({**setup, "reinforcement": True})
+    assert response.get("ok"), response
+    sweep = Path(response["output"])
+    for _ in range(4):
+        queue.start_next(server._queue_starter)
+        assert not queue.status()["held"], queue.status()
+    assert seen[-5:] == ["Full16", "R00", "R05", "R10", "R20"]
+    results = json.loads((sweep / "comparison.json").read_text())["arms"]
+    assert len({r["checkpoint"] for r in results.values()}) == 1
+    assert (sweep / "Full16/work/epoch10.pt").exists()
+    assert results["R00"]["native"] == 0
+    assert results["Full16"]["native"] == results["R00"]["updates"]
+    assert set(results["Full16"]["validation"]) == {"10", "16"}
+    assert len(json.loads((sweep / "unblind-key.json").read_text())) == 12
+    assert ZipFile(sweep / "images.zip").testzip() is None
+    from fizgig.training.progress import TrainingProgressTracker
+    tracker = TrainingProgressTracker()
+    updates = [tracker.consume(line) for line in capsys.readouterr().out.splitlines()]
+    final = [u for u in updates if u and u["kind"] == "training"][-1]
+    assert final["step"] == final["total_steps"] == 384
+    assert server.sample_info(results["R20"]["samples"]["16-1"])["epoch"] == 16
+    for arm in seen[-4:]:
+        r = results[arm]
+        assert r["crops"] == r["whole"]
+        assert r["total_seconds"] == r["shared_seconds"] + r["continuation_seconds"]
+    assert [results[a]["native"] for a in seen[-4:]] == [0, 8, 14, 28]
+    assert len(json.loads((sweep / "stages.json").read_text())["validation_tags"]) == 1
+    assert "ferwildir" not in (sweep / "sources.json").read_text().lower()
+    assert "ferwildir" not in (sweep / "comparison.json").read_text().lower()
+    fork = sweep / "Full16/work/epoch10.pt"
+    fork.write_bytes(b"invalid fork")
+    with pytest.raises(ValueError, match="Changed epoch 10 fork"):
+        monkeypatch.setattr(sys, "argv", ["pilot", "train", str(sweep / "cache"), str(folder / "portrait.png"),
+                                        "R10", str(sweep / "retry/work"), "--resume", str(fork), "--queue-name", "retry"])
+        runner.main()
+
+
+@pytest.mark.parametrize("retired", [False, True])
+def test_all_stages_one_click(setup, cpu_pilot, fake_tagger, monkeypatch, retired):
+    runner, driver, seen, folder = cpu_pilot
+    if retired:
+        monkeypatch.setattr(server, "folder_trigger", lambda _: "ferwildir")
     response = server._start_patch_queue(setup)
     assert response.get("ok"), response
     for _ in range(4):
@@ -254,23 +324,8 @@ def test_all_stages_one_click(setup, monkeypatch, retired):
         assert sum(r["view"] == "native" for r in records) == {"Full":16, "Reinforced":2}.get(arm, 0)
         assert all((stages / arm / "work" / f"step-{n}.safetensors").exists() for n in (20, 24, 32))
     assert sum(s["crops"] for s in report["arms"]["Crops"]["stages"].values()) == 8
-    from fizgig.dataset import taggers
     from fizgig.krea2 import swap_calibration as swap
 
-    class FakeTagger:
-        categories = {"fox": 0, "jumping": 0, "sleeping": 0}
-
-        def __init__(self, folder):
-            pass
-
-        def scores(self, image):
-            return dict(fox=.9, jumping=.8, sleeping=.6)
-
-        def close(self):
-            pass
-
-    fake = SimpleNamespace(Tagger=FakeTagger, KEEP_SCORE=.2)
-    monkeypatch.setattr(taggers, "research_tagger", lambda: ("fake", fake, "fake"))
     monkeypatch.setattr(swap, "hardware", lambda: "cpu")
     monkeypatch.setattr(swap, "profile_for", lambda *args: dict(folder="cpu", hardware="cpu",
                                                                 swaps=dict.fromkeys(swap.GRIDS, 0)))
@@ -480,3 +535,19 @@ def test_retired_cached_tags(tmp_path):
     sources.write_text('[{"caption":"solo"}]')
     with pytest.raises(ValueError, match="refresh"):
         patch_queue.tagged_review(tmp_path)
+
+
+def test_reinforcement_matched_bursts():
+    from fizgig.krea2.reinforcement import RATES, views
+    assert views("Full16", 24, 42) == ["native"] * 384
+    for count in range(1, 25):
+        previous = None
+        for arm in list(RATES)[1:]:
+            schedule = views(arm, count, 42)
+            assert len(schedule) == count*6
+            assert schedule.count("detail") == schedule.count("small")
+            assert abs(schedule.count("native") - count*6*RATES[arm]/100) <= 1
+            if previous:
+                assert all(a == b or b == "native" for a, b in zip(previous, schedule))
+            previous = schedule
+    assert [views(a, 24, 42).count("native") for a in list(RATES)[1:]] == [0, 8, 14, 28]

@@ -17,7 +17,7 @@ import torch
 
 from fizgig.families.krea2 import KREA2
 from fizgig.families.lora import FamilyLoRA
-from fizgig.krea2 import staged_resolution as staged, swap_calibration
+from fizgig.krea2 import staged_resolution as staged, swap_calibration, reinforcement
 from fizgig.krea2.patch_sampling import Visit, pixel_views, ratio_view, schedule, seed_for, visit_loss
 from fizgig.training.muon_me import MuonME
 
@@ -138,6 +138,7 @@ def train(args, driver):
         expected.update(f"prompt-{i}.safetensors" for i in range(len(plan["prompts"])+1))
     if set(plan["files"]) != expected or sorted(s["index"] for s in plan["sources"].values()) != list(range(len(plan["sources"]))):
         raise ValueError("invalid cache inventory")
+    sweep = args.arm in reinforcement.RATES
     continuing = args.arm in staged.ARMS + staged.COMBINED
     ratio = args.arm in ("C25", "C75", "C100")
     for name, checksum in plan["files"].items():
@@ -149,6 +150,16 @@ def train(args, driver):
     cycles, remainder = divmod(len(visits), 8 * len(plan["sources"]))
     if remainder or visits != list(schedule(plan["sources"], plan["seed"], cycles, plan.get("tokens", 4096))):
         raise ValueError("schedule does not reproduce from cache manifest")
+    if sweep:
+        if cycles != 2 or args.steps or not args.queue_name or bool(args.resume) != (args.arm != "Full16"):
+            raise ValueError("Expected full control or matched epoch 10 continuation")
+        stage_root = args.output.parent.parent
+        stage_info = json.loads((stage_root / "stages.json").read_text(encoding="utf8"))
+        stage_info["reinforcement"] = True
+        stage_data = dict(pairs=[(i, *p) for i, p in enumerate(plan["prompts"], 1)])
+        for name, signature in stage_info["files"].items():
+            if digest(stage_root / "views" / name) != signature:
+                raise ValueError(f"Changed reinforcement view {name}")
     if continuing:
         if cycles != 1 or not args.resume or args.steps or not args.queue_name:
             raise ValueError("Staged runs require the complete epoch 8 pilot checkpoint")
@@ -161,7 +172,13 @@ def train(args, driver):
     config = dict(plan=digest(ready), base=digest(args.dit), arm=args.arm,
                   rank=args.rank, lr=args.lr, swap=args.swap, method=args.method,
                   precision="int8", optimizer="MuonME", torch=str(torch.__version__))
-    if getattr(args, "queue_name", None) and args.arm != "A":
+    if sweep:
+        config["stages"] = digest(stage_root / "stages.json")
+        if args.resume:
+            control = json.loads((stage_root / "Full16/result.json").read_text(encoding="utf8"))
+            if digest(args.resume) != control["checkpoint"]:
+                raise ValueError("Changed epoch 10 fork")
+    elif getattr(args, "queue_name", None) and args.arm != "A":
         reference = json.loads((args.cache.parent / "A/work/config.json").read_text(encoding="utf8"))
         if {**config, "arm": "A"} != reference:
             raise ValueError("Base model, cache or training configuration changed since A")
@@ -194,6 +211,10 @@ def train(args, driver):
     if args.resume:
         state = torch.load(args.resume, map_location="cpu", weights_only=True)
         expected_config = reference if continuing else config
+        if sweep:
+            expected_config = {**config, "arm": "Full16"}
+            if state["step"] != reinforcement.FORK * len(plan["sources"]):
+                raise ValueError("Expected epoch 10 fork")
         if continuing and state["step"] != limit // 2:
             raise ValueError("Expected epoch 8 resume state")
         if state["config"] != expected_config or not 0 < state["step"] < limit:
@@ -212,6 +233,9 @@ def train(args, driver):
         raise ValueError("GPU changed since staged preparation. Start a new staged comparison.")
     combined = continuing and bool(stage_info.get("rare"))
     views = staged.combined_views(args.arm, visits[offset:limit], plan["seed"]) if combined else None
+    if sweep:
+        views = reinforcement.views(args.arm, len(plan["sources"]), plan["seed"])
+        print(f"{args.arm} · {views.count('native')}/{len(views)} updates at 1 MP · {views.count('detail')} crops", flush=True)
     train_start = perf_counter()
     with (args.output / "steps.jsonl").open("x", encoding="utf8") as log:
         for step, visit in enumerate(visits[offset:limit], offset + 1):
@@ -232,7 +256,9 @@ def train(args, driver):
             t0 = perf_counter()
             source = plan["sources"][visit.source]
             folder = args.cache / str(source["index"])
-            if continuing:
+            if sweep:
+                view = views[step-offset-1]
+            elif continuing:
                 if not combined:
                     view = staged.stage_view(args.arm, visit, step-offset, plan["seed"])
             elif ratio:
@@ -242,6 +268,8 @@ def train(args, driver):
             conditioning = folder / "cond.safetensors"
             if combined and view.startswith(("crop", "detail")):
                 conditioning = stage_root / "views" / str(source["index"]) / f"{view}-cond.safetensors"
+            if sweep and view == "detail":
+                conditioning = stage_root / "views" / f"detail-{source['index']}.safetensors"
             cond = load_file(str(conditioning))
             if continuing and view.startswith(("whole", "crop")):
                 folder = stage_root / "views" / str(source["index"])
@@ -251,7 +279,7 @@ def train(args, driver):
             latent = batch["latent"].unsqueeze(0).to(device)
             marks = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
             marks[0].record()
-            if continuing:
+            if continuing or sweep:
                 loss = staged.step_loss(driver, model, visit, latent, cond, batch.get("mask"))
             else:
                 loss = visit_loss(driver, model, visit, args.arm, latent, cond, source["origin"], batch.get("mask"),
@@ -275,29 +303,32 @@ def train(args, driver):
                           loss=loss.item(), grad_norm=norm.item(), seconds=perf_counter() - t0,
                           forward_ms=phases[0], backward_ms=phases[1], optimizer_ms=phases[2],
                           allocated=torch.cuda.max_memory_allocated(), reserved=torch.cuda.max_memory_reserved())
-            if continuing:
+            if continuing or sweep:
                 record.update(epoch=visit.epoch+1, swap=model.blocks_to_swap, switch_seconds=switch_seconds, width=latent.shape[-1]*8, height=latent.shape[-2]*8)
-            boundary = continuing and step == 10 * per_epoch
+            fork = sweep and step == reinforcement.FORK * per_epoch
+            boundary = fork or (continuing and step == 10 * per_epoch)
             if boundary or step % (4 * per_epoch) == 0 or step == limit:
                 net.save(str(args.output / f"step-{step}.safetensors"), {"ss_steps": step})
                 tmp = args.output / "pending.pt"
                 torch.save(dict(config=config, step=step, weights=dict(net.named_parameters()),
                                 optimizer=opt.state_dict(), cpu=torch.get_rng_state(),
                                 cuda=torch.cuda.get_rng_state()), tmp)
-                tmp.replace(args.output / "resume.pt")
+                tmp.replace(args.output / ("epoch10.pt" if fork else "resume.pt"))
+                if fork:
+                    print("Shared epoch 10 weights, optimizer and RNG state saved.", flush=True)
             record.update(elapsed=perf_counter() - start, training_elapsed=perf_counter() - train_start)
             line = json.dumps(record, allow_nan=False)
             print(line, file=log, flush=True)
             seconds = record["seconds"]
             eta = int((limit-step) * record["training_elapsed"] / (step-offset))
-            print(f'{view} {step}/{limit} [00:00<{eta//60:02d}:{eta%60:02d}, {seconds:.3f}s/it, '
+            print(f'{view} steps: {step}/{limit} [00:00<{eta//60:02d}:{eta%60:02d}, {seconds:.3f}s/it, '
                   f'avr_loss={record["loss"]:.7g}, lr={args.lr}, gn={record["grad_norm"]:.5g}]', flush=True)
     if getattr(args, "queue_name", None):
         from fizgig.krea2.patch_experiment import render
         opt.zero_grad(set_to_none=True)
         del opt, loss, latent, cond
         torch.cuda.empty_cache()
-        if continuing:
+        if continuing or sweep:
             if profile:
                 restore = swap_calibration.change_swap(driver, model, params, args.swap, device)
                 write(args.output / "restore.json", dict(seconds=restore))
@@ -403,7 +434,7 @@ def main():
     run = sub.add_parser("train")
     run.add_argument("cache", type=Path)
     run.add_argument("dit", type=Path)
-    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS, *staged.COMBINED[1:]])
+    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS, *staged.COMBINED[1:], *reinforcement.RATES])
     run.add_argument("output", type=Path)
     run.add_argument("--method", choices=("global_replay", "standard"), default="global_replay")
     run.add_argument("--swap", type=int, choices=range(27), default=26)
@@ -427,6 +458,8 @@ def main():
     rp = sub.add_parser("ratio-prepare")
     rp.add_argument("root", type=Path)
     rp.add_argument("review")
+    sub.add_parser("reinforcement-prepare").add_argument("root", type=Path)
+    sub.add_parser("reinforcement-report").add_argument("out", type=Path)
     qp = sub.add_parser("queue-prepare")
     qp.add_argument("root", type=Path)
     qr = sub.add_parser("queue-report")
@@ -467,16 +500,25 @@ def main():
     if args.command == "queue-report":
         from fizgig.krea2.patch_experiment import report
         return report(args.root, args.arm, args.name, KREA2.load_driver())
-    if args.command == "queue-prepare":
+    if args.command == "reinforcement-report":
+        from fizgig.krea2 import reinforcement_report
+        return reinforcement_report.report(args.out, KREA2.load_driver())
+    if args.command in ("queue-prepare", "reinforcement-prepare"):
+        sweep = args.command == "reinforcement-prepare"
         from fizgig.krea2.patch_experiment import dataset_prompts, make_sources
         cfg = json.loads((args.root / "experiment.json").read_text(encoding="utf8"))
         make_sources(args.root, cfg)
         seed = cfg.get("sample_seed", 1234)
         prompts = dataset_prompts(args.root, cfg, args.root, [seed, seed + 1])
-        return prepare(argparse.Namespace(sources=args.root / "sources.json", cache=args.root / "cache",
-                       seed=42, cycles=1, preview=False, prompts=prompts,
+        driver = KREA2.load_driver()
+        prepare(argparse.Namespace(sources=args.root / "sources.json", cache=args.root / "cache",
+                       seed=42, cycles=2 if sweep else 1, preview=False, prompts=prompts,
                        vae=cfg["models"]["krea2_vae"], encoder=cfg["models"]["krea2_text_encoder"]),
-                       KREA2.load_driver())
+                       driver)
+        if sweep:
+            from fizgig.krea2 import reinforcement_report
+            reinforcement_report.prepare(args.root, driver)
+        return
     if args.command == "prepare":
         if not args.preview and not (args.vae and args.encoder):
             parser.error("provide --vae and --encoder or use --preview")

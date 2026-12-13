@@ -13,7 +13,7 @@ from fizgig.krea2.patch_tags import without_style_trigger
 ARMS = {"A": "Full", "B": "Small", "M": "Mixed", "C": "Static", "D": "Dynamic"}
 
 
-def batch(folder, output, models, values, trigger):
+def batch(folder, output, models, values, trigger, *, reinforcement=False):
     if not folder or not Path(folder).is_dir():
         raise ValueError("Choose the character training folder first.")
     extensions = training_extensions()
@@ -31,17 +31,19 @@ def batch(folder, output, models, values, trigger):
     ext = str(values.get("DATASET_CAPTION_EXT") or ".txt").strip()
     if not ext.startswith(".") or "/" in ext or "\\" in ext:
         raise ValueError("Invalid caption extension.")
-    tag = time.strftime("FaPS-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    from fizgig.krea2.reinforcement import END, RATES
+    prefix = "Reinforcement-" if reinforcement else "FaPS-"
+    tag = prefix + time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     root = Path(output).resolve() / tag
     config = dict(folder=str(Path(folder).resolve()), images=images, trigger=without_style_trigger(trigger), ext=ext,
                   models={k: str(Path(p).resolve()) for k, p in models.items()},
                   sample_seed=seed,
                   masked=str(values.get("MASKED_TRAINING", "")).lower() in ("true", "1", "yes"))
     jobs = []
-    for arm, label in ARMS.items():
-        name = f"{tag}-{arm}-{label}"
+    for arm in (RATES if reinforcement else ARMS):
+        name = f"{tag}-{arm}" if reinforcement else f"{tag}-{arm}-{ARMS[arm]}"
         out = str(root / arm)
-        settings = dict(LORA_NAME=name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=8, NETWORK_DIM=32,
+        settings = dict(LORA_NAME=name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=END if reinforcement else 8, NETWORK_DIM=32,
                         NETWORK_ALPHA=32, LEARNING_RATE=.00045, BLOCKS_SWAP=26, SEED=42,
                         OPTIMIZER_TYPE="muon_me", BATCH_SIZE=1, KREA2_TRAINING_METHOD="Global replay",
                         FAMILY_PRECISION="INT8", MASKED_TRAINING=config["masked"], FAMILY_EMA="Off",
@@ -50,11 +52,15 @@ def batch(folder, output, models, values, trigger):
         jobs.append(dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=out,
                          image_folder=config["folder"], values=settings, queued_at=time.strftime("%Y-%m-%d %H:%M"),
                          pilot=dict(arm=arm, root=str(root), config=config)))
+        if reinforcement:
+            jobs[-1]["pilot"]["experiment"] = "reinforcement"
     return jobs
 
 
 def launch_plan(item, repo):
     pilot = item["pilot"]
+    if pilot.get("experiment") == "reinforcement":
+        return reinforcement_plan(item, repo)
     if pilot.get("experiment") == "swap-benchmark":
         return swap_plan(item, repo)
     if pilot.get("experiment") == "staged":
@@ -278,3 +284,38 @@ def add_calibration(plan, base, root, reuse=False):
         cmd = base + ["swap-test", str(root), str(count)] + flags
         plan.stages.append(Stage(f"Benchmark {count} swapped blocks", cmd))
     plan.stages.append(Stage("Verify adaptive swapping", base + ["swap-test", str(root), "verify"] + flags))
+
+
+def reinforcement_batch(folder, output, models, values):
+    from fizgig.dataset.taggers import research_tagger
+    jobs = batch(folder, output, models, values, "", reinforcement=True)
+    research_tagger()
+    return jobs
+
+
+def reinforcement_plan(item, repo):
+    from fizgig.krea2.reinforcement import RATES
+
+    pilot = item["pilot"]
+    root, arm, cfg = Path(pilot["root"]), pilot["arm"], pilot["config"]
+    out = root / arm
+    if arm not in RATES or str(out) != item["output_dir"] or out.exists() or cfg["trigger"]:
+        raise ValueError("Invalid or already used reinforcement destination.")
+    base = [sys.executable, "-u", str(Path(repo) / "scripts/krea2_patch_pilot.py")]
+    plan = LaunchPlan(dirs=[str(out)])
+    manifest = root / "experiment.json"
+    train = base + ["train", str(root / "cache"), cfg["models"]["krea2_raw_dit"],
+                    arm, str(out / "work"), "--queue-name", item["lora"]]
+    if arm == "Full16":
+        plan.files.append((str(manifest), json.dumps(cfg, indent=2)))
+        plan.stages.append(Stage("FaPS tags, crops and holdouts", base + ["reinforcement-prepare", str(root)]))
+        label = "1 MP control · saving shared epoch 10"
+    else:
+        if not (root / "Full16/result.json").is_file() or json.loads(manifest.read_text(encoding="utf8")) != cfg:
+            raise ValueError("Missing control or changed reinforcement settings.")
+        train += ["--resume", str(root / "Full16/work/epoch10.pt")]
+        label = f"Epochs 11–16 · 0.25 MP C50 · {RATES[arm]}% 1 MP reinforcement"
+    plan.stages.extend([Stage("FaPS training", train),
+                        Stage("Reinforcement report", base + ["reinforcement-report", str(out)])])
+    plan.console.append(f"{arm} · {label} · {root}")
+    return None, item["values"], plan

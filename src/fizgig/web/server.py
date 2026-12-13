@@ -2376,7 +2376,10 @@ def _start_patch_queue(body):
                 or (_run["proc"] is not None and _run["proc"].poll() is None)):
             raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
     output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
-    if body.get("combined"):
+    if body.get("reinforcement"):
+        paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
+        jobs = patch_queue.reinforcement_batch(folder, output, paths, values)
+    elif body.get("combined"):
         jobs = patch_queue.staged_batch(folder, output, combined=True)
     elif body.get("swap_benchmark"):
         jobs = patch_queue.swap_batch(folder, output)
