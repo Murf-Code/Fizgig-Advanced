@@ -343,9 +343,21 @@ def _run(key, family, req, env, run=None, preview=False):
             _preview_changed.notify_all()
 
 
+def execution_preview_problem(values):
+    """Do not advertise BF16-calibrated VRAM numbers as FP16 measurements."""
+    from fizgig.execution_preferences import PIN_KEY, normalize_execution_precision
+    value = normalize_execution_precision(values.get(PIN_KEY, values.get("execution_precision")))
+    if value == "fp16":
+        return "FP16 memory figures are not yet calibrated; BF16 estimates are not applicable."
+    return ""
+
+
 def line(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """(note or "", pending) for the Batch size row. busy: a run is training on this card now, so its free memory
     says nothing about an empty card's - no note. files: models(desc, ...), for an own_plan family."""
+    problem = execution_preview_problem(values)
+    if problem:
+        return problem, False
     req = None if busy else request(desc, values)
     run = run_for(desc, values, files, margin_gb=margin_gb) if req else None
     if req is None or run is None:
@@ -620,6 +632,9 @@ def refined_preview_issue(desc, values, req, run):
 def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
     global _preview_running
+    problem = execution_preview_problem(values)
+    if problem:
+        return {"unavailable": True, "reason": problem, "execution_precision": "fp16"}, False
     if busy:
         return {"unavailable": True, "busy": True,
                 "reason": "Memory estimate paused during training. It will refresh when the run ends."}, False
