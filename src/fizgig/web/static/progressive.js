@@ -21,6 +21,8 @@
     list.append(row);
   }
   function load(data) {
+    el("prFirst").checked = false;
+    updateStart();
     list.replaceChildren();
     data.stages.forEach(add);
     el("prMP").value = data.reinforce ?? "";
@@ -140,7 +142,10 @@
   el("prClose").onclick = () => dialog.close();
   dialog.oncancel = e => { if (pending) e.preventDefault(); };
   dialog.onclose = () => { ++generation; clearTimeout(timer); };
-  dialog.oninput = refresh;
+  function updateStart() {
+    el("prStart").textContent = el("prFirst").checked ? "Start all 6 runs" : "Start progressive run";
+  }
+  dialog.oninput = e => e.target === el("prFirst") ? updateStart() : refresh();
   dialog.querySelector("form").onsubmit = async e => {
     e.preventDefault();
     if (S.starting || pending) return;
@@ -151,7 +156,7 @@
     const active = Array.from(dialog.querySelectorAll("button:enabled,input:enabled,select:enabled"));
     active.forEach(node=>node.disabled=true);
     try {
-      const r = await api("/api/queue/faps",{...runBody(), progressive:data.plan});
+      const r = await api("/api/queue/faps",{...runBody(), reinforcement:el("prFirst").checked, progressive:data.plan});
       if (!r.ok) throw Error(r.problems?.join(" ") || r.error || "Could not start progressive training.");
       try { localStorage.setItem(key,JSON.stringify(data.draft)); } catch {}
       dialog.close();

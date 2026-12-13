@@ -116,3 +116,6 @@ def report(out, driver):
                 return im.copy()
         pairs = [(i, *p) for i, p in enumerate(plan["prompts"], 1)]
         blind_archive(root, pairs, ["Epoch10", *RATES], image)
+        if not cfg.get("defer_review_zip"):
+            from fizgig.krea2.faps_review import bundle
+            bundle(root, comparison=True)

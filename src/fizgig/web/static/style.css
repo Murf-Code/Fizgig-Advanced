@@ -8593,7 +8593,7 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #progressiveDialog .pr-grid { display:grid; grid-template-columns:1fr 1fr 1fr 1.2fr 32px; align-items:center; gap:8px; }
 #progressiveDialog .pr-labels, #progressiveDialog label { color:var(--text-secondary); font-size:12px; }
 #prStages { display:grid; gap:8px; }
-#progressiveDialog input, #progressiveDialog select {
+#progressiveDialog input[type=number], #progressiveDialog select {
   display:block; min-width:0; width:100%; box-sizing:border-box; padding:5px 8px; height:34px; border-radius:7px;
   background:var(--bg-inset); border:1px solid var(--border); color:var(--text-primary);
 }
@@ -8603,6 +8603,9 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #progressiveDialog .pr-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; border-top:1px solid var(--border); padding-top:12px; }
 #progressiveDialog label > * { margin-top:5px; }
 #progressiveDialog .pr-info { display:grid; gap:5px; background:var(--bg-surface); padding:12px; border-radius:9px; }
+#progressiveDialog .pr-first { display:flex; align-items:center; gap:10px; cursor:pointer; color:var(--text-primary); font-size:14px; }
+#progressiveDialog .pr-first input { margin:0; flex:none; }
+#progressiveDialog .pr-first small { display:block; color:var(--text-secondary); margin-top:3px; }
 #prError { color:var(--warning); }
 #prError:empty { display:none; }
 #prReset { margin-right:auto; }

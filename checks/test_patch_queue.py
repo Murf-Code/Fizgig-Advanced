@@ -614,3 +614,42 @@ def test_progressive_full_dataset_without_tagger(setup, cpu_pilot, monkeypatch):
     assert len(cache["sources"]) == 25
     assert all(set(item["views"]) == {"whole25", "whole50"} for item in cache["sources"].values())
     assert json.loads((root / "result.json").read_text())["updates"] == 50
+
+
+def test_reinforcement_then_progressive(setup, cpu_pilot, fake_tagger, monkeypatch):
+    runner, driver, seen, folder = cpu_pilot
+    setup["values"]["MASKED_TRAINING"] = False
+    monkeypatch.setattr(driver, "encode_images", lambda _, imgs: [torch.randn(2, 8, 8)])
+    raw = dict(stages=[dict(mp=1.5, epochs=2), dict(mp=.25, epochs=3, rate=20)], reinforce=1)
+    body = dict(**setup, reinforcement=True, progressive=raw)
+    with pytest.raises(ValueError, match="at least two"):
+        server._start_patch_queue(dict(body, progressive={"stages": []}))
+    assert not seen and not queue.status()["items"]
+    response = server._start_patch_queue(body)
+    assert response.get("ok"), response
+    remaining = json.loads(Path(queue.QUEUE_FILE).read_text())
+    assert [item["pilot"]["arm"] for item in remaining] == ["R00", "R05", "R10", "R20", "Progressive"]
+    sweep = Path(response["output"])
+    custom = Path(remaining[-1]["pilot"]["root"])
+    assert custom != sweep and not custom.exists()
+    monkeypatch.setattr(queue, "schedule", lambda delay, starter: queue.start_next(starter))
+    for _ in range(5):
+        queue.on_run_ended("finished", seen[-1], server._queue_starter)
+        assert not queue.status()["held"], queue.status()
+    assert seen == ["Full16", "R00", "R05", "R10", "R20", "Progressive"]
+    assert not queue.status()["items"]
+    assert (sweep / "images.zip").is_file()
+    report = json.loads((custom / "result.json").read_text())
+    assert report["updates"] == 10
+    assert [s["mp"] for s in report["stages"]] == [1.5, .25]
+    archive, = folder.glob("FaPS-review-*.zip")
+    with ZipFile(archive) as review:
+        assert review.testzip() is None
+        names = review.namelist()
+        assert len([n for n in names if n.endswith("steps.jsonl")]) == 6
+        assert len([n for n in names if n.endswith(".png")]) == 14
+        assert {"reinforcement/comparison.json", "reinforcement/unblind-key.json",
+                "progressive/result.json", "progressive/crop-audit.json"} <= set(names)
+        assert not any(n.endswith((".pt", ".safetensors", ".zip")) or "/inputs/" in n or "/cache/" in n for n in names)
+        assert set(json.loads(review.read("reinforcement/unblind-key.json"))) == {
+            n.removeprefix("reinforcement/") for n in names if n.startswith("reinforcement/pair-")}

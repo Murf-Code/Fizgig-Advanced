@@ -2378,10 +2378,16 @@ def _start_patch_queue(body):
     output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
     if "progressive" in body or body.get("reinforcement"):
         paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
+        # Validate both requests before persisting the queue or starting the control.
+        jobs = []
+        if body.get("reinforcement"):
+            jobs.extend(patch_queue.reinforcement_batch(folder, output, paths, values))
         if "progressive" in body:
-            jobs = patch_queue.progressive_batch(folder, output, paths, values, body["progressive"])
-        else:
-            jobs = patch_queue.reinforcement_batch(folder, output, paths, values)
+            custom = patch_queue.progressive_batch(folder, output, paths, values, body["progressive"])
+            if jobs:
+                jobs[0]["pilot"]["config"]["defer_review_zip"] = True
+                custom[0]["pilot"]["config"]["reinforcement_run"] = os.path.basename(jobs[0]["pilot"]["root"])
+            jobs.extend(custom)
     elif body.get("combined"):
         jobs = patch_queue.staged_batch(folder, output, combined=True)
     elif body.get("swap_benchmark"):

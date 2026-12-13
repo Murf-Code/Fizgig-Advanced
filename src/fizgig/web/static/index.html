@@ -2662,12 +2662,15 @@
           <label>Block swap<select id="prSwap"><option value="auto">Adaptive</option><option value="fixed">Fixed · 26</option></select></label>
         </div>
         <p class="field-hint">Auto reinforces at 10% below the selected reinforcement MP. The timeline marks bursts every two epochs and at stage ends. The Crop Tool filters tags for detail crops.</p>
+        <label class="pr-first"><input type="checkbox" id="prFirst" autocomplete="off">
+          <span>Run reinforcement test first<small>Five comparisons, then a fresh progressive run. All results go into one review ZIP.</small></span>
+        </label>
         <div class="pr-info">
           <strong id="prCache"></strong>
           <div id="prVram"></div>
           <div class="field-hint">Time projection uses RTX 4070 Ti pilot timings, extrapolated above 1 MP. Excludes preparation and previews. VRAM estimates use 26 swapped blocks.</div>
         </div>
-        <p class="field-hint">One new run · All eligible tagged images · INT8 · Global Replay · Muon-ME · LR 0.00045 · Rank 32 · Batch 1 · EMA off</p>
+        <p class="field-hint">Progressive run · All eligible tagged images · INT8 · Global Replay · Muon-ME · LR 0.00045 · Rank 32 · Batch 1 · EMA off</p>
         <div id="prError" role="alert"></div>
       </div>
       <div class="modal-footer">

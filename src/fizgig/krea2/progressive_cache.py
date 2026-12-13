@@ -162,3 +162,5 @@ def report(root, name, driver):
     save(root / "result.json", dict(stages=stages, updates=len(steps), training_seconds=records[-1]["training_elapsed"],
          prepare_seconds=plan["prepare_seconds"], export=checksum(out / f"{name}.safetensors")))
     print(f"Progressive training finished · {len(records)} updates · {out}", flush=True)
+    from fizgig.krea2.faps_review import bundle
+    bundle(root, previous=cfg.get("reinforcement_run"))
