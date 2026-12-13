@@ -185,3 +185,56 @@ def test_native_krea_fp8_projection_preserves_small_scales(blockwise):
     assert (y > 0).all() and y.dtype == torch.float16
     y.sum().backward()
     assert torch.equal(x.grad, torch.ones_like(y) @ expected)
+
+
+@pytest.mark.parametrize("mode", ["prompt_slider", "image_pair_slider", "dop", "masked_prior"])
+def test_fp16_krea2_specialized_backward_paths(mode):
+    from fizgig.families.train import _prompt_slider_step, _dop_step, _MaskPrior
+    from fizgig.families.lora import TRAINABLE
+    torch.manual_seed(112)
+    d = driver()
+    model = _tiny_dit(patch=2).requires_grad_(False).train()
+    model.enable_gradient_checkpointing()
+    net = FamilyLoRA(model, d)
+    net.add_trainable(4, 4, blocks={"block_0", "block_1"})
+    for w in net.wrapped.values():
+        if TRAINABLE in w.adapters:
+            torch.nn.init.normal_(w.adapters[TRAINABLE][1].weight, std=.02)
+    d._loss_scale_transaction = tx = LossScaleTransaction("cpu", init_scale=16.)
+    opt = torch.optim.AdamW(net.parameters(), lr=.001)
+    x, cond = _replay_inputs()
+    gen = torch.Generator().manual_seed(47)
+    before = [p.detach().clone() for p in net.parameters()]
+    mask = torch.ones(1, 1, 4, 4)
+    mask[..., :2] = .1
+    if mode == "prompt_slider":
+        enc = [cond, {**cond, "hidden_states": -cond["hidden_states"]},
+               {**cond, "hidden_states": cond["hidden_states"] * .5}]
+        loss, _, anchor = _prompt_slider_step(d, model, net, x, enc, gen, guidance=3.,
+                                              min_t=.1, max_t=.9, anchor=enc[2])
+        assert anchor is not None and anchor >= 0
+    elif mode == "image_pair_slider":
+        loss = 0.
+        try:
+            for m, a, b in ((1., x, x.flip(-1)), (-1., x.flip(-1), x)):
+                net.set_trainable_multiplier(m)
+                pole, _ = d.training_loss(model, a, cond, gen, diff_ref=b, diff_weight=.5, loss_mask=mask)
+                d.backward_loss(.5 * pole)
+                loss += .5 * float(pole.detach())
+        finally:
+            net.set_trainable_multiplier(1.)
+    elif mode == "dop":
+        loss = _dop_step(d, model, net, x, cond, gen, weight=1., min_t=.1, max_t=.9, accum=1)
+    else:
+        prior = _MaskPrior(d, model, net, .7, False)
+        value, _ = d.training_loss(model, x, cond, gen, loss_mask=mask, prior=prior)
+        d.backward_loss(value)
+        loss = float(value.detach())
+    assert torch.isfinite(torch.tensor(loss))
+    assert tx.prepare(opt)
+    assert all(p.grad is None or torch.isfinite(p.grad).all() for p in net.parameters())
+    opt.step()
+    tx.finish()
+    assert any(not torch.equal(p, old) for p, old in zip(net.parameters(), before))
+    assert all(net.wrapped[name].scales[TRAINABLE] == scale
+               for name, scale in net._trainable_scale.items())
