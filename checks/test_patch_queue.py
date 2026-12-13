@@ -763,6 +763,11 @@ def test_progressive_polaris_handoff(setup, cpu_pilot, fake_tagger, monkeypatch)
     rows = [json.loads(line) for line in (work / "steps.jsonl").read_text().splitlines()]
     assert [r["optimizer"] for r in rows] == ["Polaris-ME"]*2 + ["Muon-ME"]*4
     assert torch.load(work / "resume.pt", weights_only=True)["optimizer_name"] == "Muon-ME"
+    from fizgig.training import step_log
+    graph = step_log.read(step_log.loss_path(work.parent, root.name))
+    assert graph["steps"] == 6 and graph["epochs"] == [[1, 1], [2, 3], [3, 5]]
+    assert [r[3] for r in graph["points"][:3]] == [.02, .02, .00045]
+    assert [r[2] for r in graph["points"]] == [round(r["loss"], 6) for r in rows]
     archive, = folder.glob("FaPS-review-*.zip")
     with ZipFile(archive) as review:
         assert json.loads(review.read("progressive/result.json"))["stages"] == stages

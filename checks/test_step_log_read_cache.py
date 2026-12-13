@@ -67,3 +67,22 @@ def test_cache_limits_do_not_truncate(tmp_path, monkeypatch):
     p = make_log(tmp_path/'oversize')
     assert log.read(p) == log._read_uncached(p)
     assert not any(k[0] == os.path.normcase(str(p)) for k in log._read_cache)
+
+
+def test_progressive_graph_fallback_and_live_updates(tmp_path):
+    name = "Progressive-20261213-084518-d6b4a7"
+    folder = tmp_path / name / "Progressive"
+    work = folder / "work"
+    work.mkdir(parents=True)
+    (work / "config.json").write_text(json.dumps(dict(optimizer="MuonME", lr=.00045)))
+    path = work / "steps.jsonl"
+    path.write_text('{"step":1,"epoch":1,"loss":0.3}\n')
+    assert log.read(log.graph_path(folder, name))["points"] == [[1, 1, .3, .00045]]
+    with path.open("a") as f:
+        f.write('{"step":2,"epoch":2,"loss":0.2,"lr":0.02}\n')
+    assert log.read(log.graph_path(folder, name))["points"][-1] == [2, 2, .2, .02]
+    assert log.read(log.graph_path(folder, "other")) is None
+    normal = log.StepLog(folder, name)
+    normal.add(1, 1, .1, .02)
+    normal.flush()
+    assert log.read(log.graph_path(folder, name))["points"] == [[1, 1, .1, .02]]

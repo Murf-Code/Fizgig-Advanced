@@ -23,6 +23,7 @@ from fizgig.families.lora import FamilyLoRA
 from fizgig.krea2 import staged_resolution as staged, swap_calibration, reinforcement
 from fizgig.krea2.patch_sampling import Visit, pixel_views, ratio_view, schedule, seed_for, visit_loss
 from fizgig.training.muon_me import MuonME
+from fizgig.training.step_log import StepLog
 
 
 def digest(path, label=None):
@@ -295,6 +296,8 @@ def train(args, driver):
         views = reinforcement.views(args.arm, len(plan["sources"]), plan["seed"])
         print(f"{args.arm} · {views.count('native')}/{len(views)} updates at 1 MP · {views.count('detail')} crops", flush=True)
     total_epochs = len(visits)//len(plan["sources"])
+    graph = StepLog(args.output.parent, args.queue_name) if getattr(args, "queue_name", None) else None
+    previous_rate = None
     train_start = perf_counter()
     with (args.output / "steps.jsonl").open("x", encoding="utf8") as log:
         for step, visit in enumerate(visits[offset:limit], offset + 1):
@@ -399,6 +402,14 @@ def train(args, driver):
             if custom:
                 record.update(stage=stage, mp=mp, optimizer=optimizer_name, lr=opt.param_groups[0]["lr"])
                 last_seconds = record["seconds"]
+            if graph is not None:
+                rate = opt.param_groups[0]["lr"]
+                # Keep both ends of constant-rate segments when the UI downsamples long runs.
+                sample_rate = (rate != previous_rate or step == offset + 2 or step % 20 == 0
+                               or (custom and step in boundaries) or step == limit)
+                graph.add(step, visit.epoch + 1, record["loss"], rate if sample_rate else None)
+                graph.flush()
+                previous_rate = rate
             fork = sweep and step == reinforcement.FORK * per_epoch
             boundary = (custom and step in boundaries) or fork or (continuing and step == 10 * per_epoch)
             if boundary or step % (4 * per_epoch) == 0 or step == limit:

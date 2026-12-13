@@ -20,6 +20,16 @@ def loss_path(output_dir, output_name):
     return os.path.join(output_dir, f".fizgig_loss_{output_name}.jsonl")
 
 
+def graph_path(output_dir, output_name):
+    """Older progressive runs only wrote the research log in their dedicated work directory."""
+    path = loss_path(output_dir, output_name)
+    folder = os.path.normpath(output_dir)
+    if (output_name.startswith("Progressive-") and os.path.basename(folder) == "Progressive"
+            and os.path.basename(os.path.dirname(folder)) == output_name and not os.path.isfile(path)):
+        return os.path.join(folder, "work", "steps.jsonl")
+    return path
+
+
 class StepLog:
     def __init__(self, output_dir, output_name, start_step=0):
         self.path = loss_path(output_dir, output_name)
@@ -163,11 +173,24 @@ def _read_uncached(path, max_points=4000):
     keep their shape), and "stop": where an early stop finished the run ({step, epoch, best_step, best_epoch,
     best}) or None}."""
     rows, val, stop, pf, vgroups = [], [], None, [], []
+    progressive = os.path.basename(path) == "steps.jsonl"
+    default_lr = None
+    if progressive:
+        try:
+            with open(os.path.join(os.path.dirname(path), "config.json"), encoding="utf-8") as config:
+                settings = json.load(config)
+            if settings.get("optimizer") == "MuonME":
+                default_lr = float(settings["lr"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:
                 try:
                     d = json.loads(line)
+                    if progressive and "step" in d:
+                        rows.append([int(d["step"]), int(d["epoch"]), float(d["loss"]), d.get("lr", default_lr)])
+                        continue
                     if d.get("k") == "stop":
                         stop = {"step": int(d["s"]), "epoch": int(d["e"]), "best_step": int(d["bs"]),
                                 "best_epoch": int(d["be"]), "best": float(d["v"])}

@@ -1928,7 +1928,7 @@ def _run_list_details(runs, ids=None):
         details = {"id": r.get("id"),
                    "image_loss": bool(owners.get(r.get("id")) and d is not None and getattr(d, "loss_watch", False)),
                    "train_maps": owns and _maps_has(r.get("output_dir"), r.get("lora")),
-                   "loss_graph": owns and os.path.isfile(step_log.loss_path(r.get("output_dir") or "", r.get("lora") or "")),
+                   "loss_graph": owns and os.path.isfile(step_log.graph_path(r.get("output_dir") or "", r.get("lora") or "")),
                    "continue": _continue_point(r, directory_entries=directory_entries) if owns else None}
         out.append({**r, **details} if ids is None else details)
     return out
@@ -4546,7 +4546,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 rec = history.get((qs.get("id") or [""])[0]) or {}
                 folder, name = rec.get("output_dir") or "", rec.get("lora") or ""
-            data = step_log.read(step_log.loss_path(folder, name)) if folder and name else None
+            data = step_log.read(step_log.graph_path(folder, name)) if folder and name else None
             if live and data:
                 from fizgig.training.best_checkpoint import retained_checkpoint
                 data["best_checkpoint"] = retained_checkpoint(folder, name, best_mode, run_id=best_run_id) if best_run_id else None
