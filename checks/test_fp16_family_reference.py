@@ -14,6 +14,45 @@ def test_explicit_family_precision(key):
     assert get(key).load_driver().compute_dtype == torch.bfloat16
 
 
+@pytest.mark.parametrize("key", list(FAMILIES))
+def test_family_shared_update_contract_and_bf16_isolation(key):
+    """Exercise the real driver hooks for every registered family, not just dtype dispatch."""
+    fp16 = get(key).load_driver()
+    bf16 = get(key).load_driver()
+    fp16.configure_execution(ExecutionPolicy("fp16", "fp16"))
+    fp16.enable_loss_scaling("cpu")
+    bf16.enable_loss_scaling("cpu")
+    tx = fp16._loss_scale_transaction
+    assert tx is not None
+    assert bf16._loss_scale_transaction is None
+    p = torch.nn.Parameter(torch.ones(2, dtype=torch.float32))
+    q = torch.nn.Parameter(p.detach().clone())
+    opt = torch.optim.SGD([p], lr=.125, momentum=.9)
+    control = torch.optim.SGD([q], lr=.125, momentum=.9)
+    initial_scale = tx.scaler.get_scale()
+
+    # An overflow must not mutate weights or create optimizer state.
+    fp16.backward_loss(p.sum())
+    p.grad[0] = float("inf")
+    assert not tx.prepare(opt)
+    assert p.grad is None and not opt.state
+    assert torch.equal(p, q)
+    assert tx.scaler.get_scale() == initial_scale / 2
+
+    # The next finite update must be identical to an unscaled control.
+    fp16.backward_loss(p.sum())
+    bf16.backward_loss(q.sum())
+    assert tx.prepare(opt)
+    assert torch.equal(p.grad, q.grad)
+    opt.step()
+    tx.finish()
+    control.step()
+    assert torch.equal(p, q)
+    assert torch.equal(opt.state[p]["momentum_buffer"], control.state[q]["momentum_buffer"])
+    assert tx.state_dict()["scale"] == initial_scale / 2
+    assert bf16.compute_dtype == torch.bfloat16
+
+
 def test_convrot_fp16_rescale_before_output_cast():
     from fizgig.minimax.convrot import ConvRotInt8Linear
     layer = ConvRotInt8Linear(64, 4, rot=1, compute_dtype=torch.float16)
