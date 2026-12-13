@@ -93,6 +93,8 @@ def test_actual_optimizer_overflow_accumulation_and_resume(kind, args, paired):
         assert _step(tx2, opt2, resumed, seeds)
     assert all(torch.equal(p, q) for p, q in zip(params, resumed))
     assert tx.state_dict() == tx2.state_dict()
+    assert tx.committed_updates == tx2.committed_updates == 4
+    assert tx.overflow_updates == tx2.overflow_updates == 1
     compare(opt.state_dict(), opt2.state_dict())
 
 
@@ -309,3 +311,22 @@ def test_zimage_fp16_miniature_training_graph():
         assert all(torch.equal(p, q) for p, q in zip(model.parameters(), initial))
     else:
         pytest.fail("FP16 Z-Image did not recover after dynamic scaling backoff")
+
+
+def test_old_scaler_state_and_invalid_transaction_counters():
+    p = torch.nn.Parameter(torch.ones(2))
+    opt = torch.optim.SGD([p], lr=.1)
+    tx = LossScaleTransaction("cpu", init_scale=16.)
+    tx.scale_loss(p.sum()).backward()
+    assert tx.prepare(opt)
+    opt.step()
+    tx.finish()
+    saved = tx.state_dict()
+    assert saved["committed_updates"] == 1 and saved["overflow_updates"] == 0
+    legacy = {k: v for k, v in saved.items() if k not in ("committed_updates", "overflow_updates")}
+    restored = LossScaleTransaction("cpu")
+    restored.load_state_dict(legacy)
+    assert restored.scaler.get_scale() == 16.
+    assert restored.committed_updates == restored.overflow_updates == 0
+    with pytest.raises(ValueError, match="counters"):
+        restored.load_state_dict({**saved, "committed_updates": -1})
