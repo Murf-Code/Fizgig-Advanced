@@ -88,3 +88,28 @@ def test_execution_cache_namespace_blueprints(tmp_path, explicit, holdout):
         execution_cache_directory(cache, images, "auto")
     with pytest.raises(ValueError, match="dataset directory"):
         execution_cache_directory(None, None, "fp16")
+
+
+def test_internal_fp16_qualification_is_explicit_and_cuda_only(monkeypatch):
+    from fizgig.training.execution_precision import resolve_run_execution
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (7, 5))
+    assert resolve_run_execution("auto", "cuda").resolved == "bf16"
+    assert resolve_run_execution("bf16", "cuda").resolved == "bf16"
+    with pytest.raises(RuntimeError, match="qualification"):
+        resolve_run_execution("fp16", "cuda")
+    assert resolve_run_execution("fp16", "cuda", qualification_run=True).resolved == "fp16"
+    for request in ("auto", "bf16"):
+        with pytest.raises(ValueError, match="explicit"):
+            resolve_run_execution(request, "cuda", qualification_run=True)
+    with pytest.raises(RuntimeError, match="SM75"):
+        resolve_run_execution("fp16", "cpu", qualification_run=True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (7, 0))
+    with pytest.raises(RuntimeError, match="SM75"):
+        resolve_run_execution("fp16", "cuda", qualification_run=True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (8, 9))
+    monkeypatch.setattr(torch.version, "hip", "mock")
+    with pytest.raises(RuntimeError, match="NVIDIA"):
+        resolve_run_execution("fp16", "cuda", qualification_run=True)
