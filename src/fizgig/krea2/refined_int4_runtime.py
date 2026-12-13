@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from torch.autograd.function import once_differentiable
 
 from .refined_int4_archive import ARCHIVE_PROTOCOL as NAME, REPLAY_CACHE_MIB
+from fizgig.training.execution_precision import bf16_bits_to_fp32, fp16_matmul_fp32_output
 
 try:
     import triton
@@ -47,6 +48,27 @@ def decode(p,s,i,j):
     code=torch.stack((v&15,v>>4),dim=-1).reshape(j-i,n//64,64).bfloat16()-7
     return (code*sc[i:j,:,None]).reshape(j-i,n)
 
+def decode_fp16(p, s, i, j, *, slab_bytes=8 * 2**20):
+    """Reference FP16 reconstruction from the existing nibble/BF16 scale archive.
+
+    Bound the FP32 decode scratch by rows. No BF16 arithmetic or Triton required.
+    """
+    q, sc = parts(p, s)
+    m, n = s["shape"]
+    if not 0 <= i < j <= m or slab_bytes <= 0:
+        raise ValueError("invalid FP16 decode range or slab budget")
+    out = torch.empty((j-i, n), dtype=torch.float16, device=p.device)
+    # Conservative allowance for the integer codes and FP32 multiplication.
+    rows = max(1, slab_bytes // (12 * n))
+    for start in range(i, j, rows):
+        end = min(start + rows, j)
+        v = q[start:end]
+        codes = torch.stack((v & 15, v >> 4), dim=-1).reshape(end-start, n//64, 64)
+        scales = bf16_bits_to_fp32(sc[start:end].contiguous().view(torch.int16))
+        out[start-i:end-i].copy_(((codes.float()-7) * scales[..., None]).reshape(end-start,n))
+    return out
+
+
 def fused_decode(p,s,i,j):
     q,sc=parts(p,s)
     m,n=s["shape"]
@@ -69,20 +91,36 @@ def matrices(device):
     return h,hb
 
 
+@lru_cache(maxsize=4)
+def fp16_matrices(device):
+    # No BF16 tensor construction on the compatibility path.
+    h = torch.ones((1,1), dtype=torch.float32, device="cpu")
+    for _ in range(6):
+        h = torch.cat((torch.cat((h,h),1),torch.cat((h,-h),1)),0)
+    h = (h/8).to(device)
+    hh = h.half()
+    if h.is_cuda:
+        torch.cuda.current_stream(h.device).synchronize()
+    return h, hh
+
+
 def rotate(x):
+    if x.dtype == torch.float16:
+        _, hh = fp16_matrices(x.device)
+        return (x.reshape(-1,64) @ hh).reshape(x.shape)
     h,hb=matrices(x.device)
     if x.dtype==torch.bfloat16:
         return (x.reshape(-1,64)@hb).reshape(x.shape)
     if x.dtype==torch.float32:
         return (x.reshape(-1,64)@h).reshape(x.shape)
-    raise ValueError("fast Q4 requires BF16 or FP32 rotation")
+    raise ValueError("fast Q4 requires BF16, FP16 or FP32 rotation")
 
-def training_input(x):
-    if x.dtype==torch.bfloat16:
+def training_input(x, dtype=torch.bfloat16):
+    if x.dtype == dtype:
         return x
-    if x.dtype==torch.float32 and torch.is_autocast_enabled(x.device.type) and torch.get_autocast_dtype(x.device.type)==torch.bfloat16:
-        return x.bfloat16()
-    raise ValueError("packed H64 training requires BF16 or active BF16 autocast")
+    if x.dtype == torch.float32 and torch.is_autocast_enabled(x.device.type) and torch.get_autocast_dtype(x.device.type) == dtype:
+        return x.to(dtype)
+    raise ValueError(f"packed H64 training requires {dtype} or matching autocast")
 
 _budget = ContextVar("refined_int4_replay_budget", default=None)
 _rotation = ContextVar("refined_int4_rotation_scope", default=None)
@@ -99,7 +137,7 @@ def rotation_scope():
 def forward_rotate(x):
     slot = _rotation.get()
     identity = None
-    if slot is not None and x.dtype == torch.bfloat16:
+    if slot is not None and x.dtype in (torch.bfloat16, torch.float16):
         try:
             stream = torch.cuda.current_stream(x.device).cuda_stream if x.is_cuda else None
             identity = (x._version, stream)
@@ -142,15 +180,24 @@ def dense(p, s, backend):
         return fused_decode(p, s, 0, m)
     if backend == "torch" and not p.is_cuda:
         return decode(p, s, 0, m)
+    if backend == "torch_fp16":
+        return decode_fp16(p, s, 0, m)
     raise ValueError("unsupported Refined INT4 decode backend")
 
 
 def action(x, p, s, back=False, backend="triton", cached=None):
-    if x.dtype != torch.bfloat16 or p.device != x.device:
-        raise ValueError("same-device BF16 required")
+    dtype = torch.float16 if backend == "torch_fp16" else torch.bfloat16
+    if x.dtype != dtype or p.device != x.device:
+        raise ValueError(f"same-device {dtype} required")
     with torch.autocast(x.device.type, enabled=False):
         w = cached if cached is not None else dense(p, s, backend)
         if back:
+            if dtype == torch.float16:
+                # Keep the GEMM output in FP32 until after inverse H64.
+                g = fp16_matmul_fp32_output(x.reshape(-1, x.shape[-1]), w)
+                h, _ = fp16_matrices(x.device)
+                g = (g.reshape(-1, 64) @ h).reshape(*x.shape[:-1], w.shape[-1])
+                return g.to(dtype)
             return rotate((x @ w).float()).to(x.dtype)
         return F.linear(forward_rotate(x), w)
 
@@ -173,12 +220,14 @@ class Frozen(torch.autograd.Function):
 
 
 def _forward(self, x):
-    y = Frozen.apply(training_input(x), self.weight.data, self._refined_int4_spec, self._refined_int4_backend)
+    backend = self._refined_int4_backend
+    dtype = torch.float16 if backend == "torch_fp16" else torch.bfloat16
+    y = Frozen.apply(training_input(x, dtype), self.weight.data, self._refined_int4_spec, backend)
     return y if self.bias is None else y + self.bias.to(y.dtype)
 
 
 def install(mod, p, s, backend="triton"):
-    if backend not in ("triton", "torch"):
+    if backend not in ("triton", "torch", "torch_fp16"):
         raise ValueError("unsupported Refined INT4 backend")
     if s["shape"] != [mod.out_features, mod.in_features]:
         raise ValueError("shape mismatch")

@@ -67,3 +67,30 @@ def test_packed_shape_guard():
         rt.parts(p[:-1], spec)
     with pytest.raises(ValueError, match="shape mismatch"):
         rt.install(torch.nn.Linear(64, 16), p, spec, backend="torch")
+
+@pytest.mark.parametrize("cache_mib", [0, 256])
+def test_fp16_reference_forward_backward(cache_mib):
+    p, spec, codes, scales = payload()
+    w = ((codes.reshape(16, 2, 64).float() - 7) * scales.float()[..., None]).reshape(16, 128).half()
+    assert torch.equal(rt.decode_fp16(p, spec, 0, 16, slab_bytes=128), w)
+    x = torch.randn(3, 128, generator=torch.Generator().manual_seed(91)).half().requires_grad_()
+    dy = torch.randn(3, 16, generator=torch.Generator().manual_seed(92)).half()
+    mod = torch.nn.Linear(128, 16, bias=False)
+    rt.install(mod, p, spec, backend="torch_fp16")
+    h, hh = rt.fp16_matrices(x.device)
+    with rt.replay_scope(cache_mib):
+        y = mod(x)
+        assert torch.equal(y, torch.nn.functional.linear((x.detach().reshape(-1,64) @ hh).reshape(x.shape), w))
+        y.backward(dy)
+    expected = ((dy.float() @ w.float()).reshape(-1,64) @ h).reshape(x.shape).half()
+    assert torch.equal(x.grad, expected)
+    assert mod.weight.grad is None
+    assert rt._budget.get() is None
+
+
+def test_fp16_reference_rejects_bf16_input():
+    p, spec, _, _ = payload()
+    mod = torch.nn.Linear(128, 16, bias=False)
+    rt.install(mod, p, spec, backend="torch_fp16")
+    with pytest.raises(ValueError, match="requires"):
+        mod(torch.ones(1, 128, dtype=torch.bfloat16))

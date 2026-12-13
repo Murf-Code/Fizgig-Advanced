@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 
 import torch
+from fizgig.training.execution_precision import rescale_int_accumulator
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -102,7 +103,8 @@ def _int_mm_padded(a_i8, b_kn_t):
 
 def _quant_per_token(t: torch.Tensor):
     """Symmetric per-row int8 quantisation. Returns (int8 tensor, fp32 scale of shape (M,1))."""
-    scale = t.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8).to(torch.float32) / 127.0
+    scale = (t.float().abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) if t.dtype == torch.float16
+             else t.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8).to(torch.float32)) / 127.0
     q = (t.to(torch.float32) / scale).round_().clamp_(-127, 127).to(torch.int8)
     return q, scale
 
@@ -130,7 +132,7 @@ class _Int8FrozenLinear(torch.autograd.Function):
                 acc = acc[:m]
             # Scale in the compute dtype: an fp32 (M,N) intermediate is 4x the bytes and this
             # step is bandwidth-bound, not arithmetic-bound.
-            out = acc.to(x.dtype) * a_scale.to(x.dtype) * w_scale_1n.to(x.dtype)
+            out = rescale_int_accumulator(acc, a_scale, w_scale_1n, x.dtype)
             ctx._fell_back = False
         except Exception:
             # _int_mm requires M > 16 (and dislikes some alignments), so short sequences land

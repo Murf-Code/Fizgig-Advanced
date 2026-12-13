@@ -18,6 +18,7 @@ import math
 import re
 
 import torch
+from fizgig.training.execution_precision import fp16_matmul_fp32_output
 import torch.nn as nn
 
 TRAINABLE = "lora"
@@ -129,6 +130,13 @@ class _LoraLowp(torch.autograd.Function):
         g = g.to(x.dtype) * ctx.scale
         gxd = g @ wu.to(x.dtype)
         g2, xd2, gxd2, x2 = (a.reshape(-1, a.shape[-1]) for a in (g, xd, gxd, x))
+        if x.dtype == torch.float16:
+            # The adapter gradients must not overflow in FP16 before conversion
+            # into their FP32 master parameter dtype.
+            with torch.autocast(x.device.type, enabled=False):
+                return (gxd @ wd.to(x.dtype),
+                        fp16_matmul_fp32_output(gxd2.t(), x2).to(wd.dtype),
+                        fp16_matmul_fp32_output(g2.t(), xd2).to(wu.dtype), None)
         return (gxd @ wd.to(x.dtype), (gxd2.t() @ x2).to(wd.dtype), (g2.t() @ xd2).to(wu.dtype), None)
 
 
