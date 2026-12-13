@@ -56,6 +56,17 @@ class LoKR(nn.Module):
         matmuls, which in fp32 made LoKR 3.7x slower than LoRA on Qwen (7.46 vs 2.04 s/step). The weights stay fp32
         for the optimizer; autograd casts the gradients back."""
         from fizgig.networks.lora import _lokr_forward_update
+        fp16_compute = (x.dtype == torch.float16 or
+                        (torch.is_autocast_enabled(x.device.type)
+                         and torch.get_autocast_dtype(x.device.type) == torch.float16))
+        if fp16_compute and (self.lokr_w1.requires_grad or self.lokr_w2.requires_grad):
+            # Autograd through FP16 factor casts accumulates the factor
+            # gradients in FP16 before reaching FP32 masters. Preserve the
+            # full range in both Kronecker GEMMs and their backward.
+            with torch.autocast(x.device.type, enabled=False):
+                out = _lokr_forward_update(x.float(), self.lokr_w1.float(), self.lokr_w2.float(),
+                                           self.a, self.b, self.c, self.d)
+            return out.to(torch.float16)
         return _lokr_forward_update(x, self.lokr_w1.to(x.dtype), self.lokr_w2.to(x.dtype), self.a, self.b, self.c,
                                     self.d)
 
