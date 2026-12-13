@@ -261,7 +261,10 @@ def run_for(desc, values, files, *, margin_gb=None):
         accumulation = max(1, int(float(values.get("GRADIENT_ACCUMULATION") or 1)))
     except (ValueError, TypeError, OverflowError):
         accumulation = 1
+    from fizgig.execution_preferences import PIN_KEY, normalize_execution_precision
+    requested_execution = normalize_execution_precision(values.get(PIN_KEY, values.get("execution_precision")))
     return {"dit_path": dit, "network_type": "lokr" if lokr else "lora",
+            "execution_precision": "fp16" if requested_execution == "fp16" else "bf16",
             "network_alpha": values.get("NETWORK_ALPHA"),
             "portable_reference_ordinary": (desc.key in ("anima", "sdxl") and not lokr
                 and form._kind(desc, values) == "standard" and not launch.dop_on(desc, values)
@@ -343,19 +346,19 @@ def _run(key, family, req, env, run=None, preview=False):
             _preview_changed.notify_all()
 
 
-def execution_preview_problem(values):
+def execution_preview_problem(values, desc=None):
     """Do not advertise BF16-calibrated VRAM numbers as FP16 measurements."""
     from fizgig.execution_preferences import PIN_KEY, normalize_execution_precision
     value = normalize_execution_precision(values.get(PIN_KEY, values.get("execution_precision")))
-    if value == "fp16":
-        return "FP16 memory figures are not yet calibrated; BF16 estimates are not applicable."
+    if value == "fp16" and getattr(desc, "key", None) != "krea2":
+        return "FP16 memory figures are not yet calibrated for this model."
     return ""
 
 
 def line(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """(note or "", pending) for the Batch size row. busy: a run is training on this card now, so its free memory
     says nothing about an empty card's - no note. files: models(desc, ...), for an own_plan family."""
-    problem = execution_preview_problem(values)
+    problem = execution_preview_problem(values, desc)
     if problem:
         return problem, False
     req = None if busy else request(desc, values)
@@ -377,7 +380,10 @@ def line(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=
         return "Working out what this batch needs on this card…", True
     if not got:
         return "", False
-    return note(desc, tuple(got[0]), tuple(got[1]), req[3]), False
+    message = note(desc, tuple(got[0]), tuple(got[1]), req[3])
+    if run.get("execution_precision") == "fp16":
+        message = "FP16 reference estimate (not calibrated). " + message.replace(" fits as ", " is estimated to fit as ")
+    return message, False
 
 
 def preview_display(desc, req, got, *, auto_batch=False):
@@ -632,7 +638,7 @@ def refined_preview_issue(desc, values, req, run):
 def preview(desc, values, env, busy=False, files=None, margin_gb=None, cache_epoch=None):
     """Cached shared-planner estimate, also for batch one and manual swap."""
     global _preview_running
-    problem = execution_preview_problem(values)
+    problem = execution_preview_problem(values, desc)
     if problem:
         return {"unavailable": True, "reason": problem, "execution_precision": "fp16"}, False
     if busy:
@@ -884,7 +890,7 @@ if __name__ == "__main__":        # the subprocess: [family, precision, blocks_t
         if run and not result.get("unavailable"):
             try:
                 from fizgig.families import memory_calibration as mc
-                if run.get("finetune") or run.get("video_reference") or mc.still_lora(desc.key, run):
+                if run.get("execution_precision") != "fp16" and (run.get("finetune") or run.get("video_reference") or mc.still_lora(desc.key, run)):
                     mc.annotate(result, mc.profile(desc.key, run, result, float(mp), int(batch), mc.hardware()))
             except Exception:
                 pass  # local observations never block the planner
