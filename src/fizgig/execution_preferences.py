@@ -34,3 +34,21 @@ def require_live_execution(value):
         raise RuntimeError("FP16 compatibility is still under qualification on this research branch. "
                            "Use Auto or BF16 for normal training.")
     return value
+
+
+def execution_cache_directory(cache_directory, image_directory, resolved):
+    """Keep legacy BF16 caches in place; isolate FP16 encoder output.
+
+    Pass the resolved precision, never the user's unresolved Auto preference.
+    Derive the directory before dataset construction so hold-outs, tag
+    variants and auxiliary conditioning inherit the same namespace.
+    """
+    import os
+    if resolved == "bf16":
+        return cache_directory
+    if resolved != "fp16":
+        raise ValueError("Cache identity requires a resolved execution precision")
+    root = cache_directory or image_directory
+    if not root:
+        raise ValueError("FP16 cache identity requires a dataset directory")
+    return os.path.join(root, "_fizgig_fp16_v1")
