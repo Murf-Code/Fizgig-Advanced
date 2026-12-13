@@ -629,6 +629,8 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swa
         payload["memory_schema"] = 2
         payload["swap"] = swap
         payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
+    if run.get("execution_precision") == "fp16":
+        payload["execution_precision"] = "fp16"
     if run.get("ema_on_cpu"):
         payload["ema_on_cpu"] = True
     # Preserve the historic default fingerprint; explicit compile overrides
@@ -638,6 +640,39 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swa
         payload["compile_blocks"] = compile_mode
     token = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return key(desc_key, precision, run.get("network_type"), run.get("optimizer_type")) + "|" + token
+
+
+def fp16_reference_terms(run, megapixels, pictures, *, previews=False):
+    """Engineering allowances, not measured FP16 peaks or guaranteed upper bounds."""
+    if run.get("execution_precision") != "fp16":
+        return []
+    # Storage width is unchanged. Budget for FP32 reconstruction, reductions,
+    # and the temporary input/factor-gradient work of the correctness paths.
+    area = max(0., float(megapixels)) * max(1, int(pictures))
+    terms = [("FP16 provisional workspace", .5 + .25 * area)]
+    if str(run.get("network_type", "")).lower() == "lokr":
+        terms.append(("FP16 LoKR FP32 workspace", .5 * area))
+    if previews:
+        terms.append(("FP16 FP32 VAE preview allowance", .5))
+    return terms
+
+
+def fp16_reference_result(result):
+    """Expose the modeled peak without claiming a measured FP16 fit."""
+    result = dict(result)
+    result.update(execution_precision="fp16", provisional=True,
+                  reference_only=True, phase_estimate_source="fp16_bf16_reference",
+                  reference_reason="FP16 estimate uses BF16 memory references plus provisional FP32 workspace allowances. Actual FP16 peaks are not calibrated.",
+                  measured_phase_reference=None, measured_hint_scope=None,
+                  portable_memory_reference=None, display_calibration=None,
+                  batch_memory_calibrated=False)
+    result["reason"] = result["reference_reason"] + " " + str(result.get("reason") or "")
+    result["breakdown"] = [[str(label).replace("Dec 9 calibrated", "BF16 reference").replace("Measured family baseline", "BF16 family reference"), amount]
+                           for label, amount in (result.get("breakdown") or [])]
+    if result.get("peak_gb") is not None:
+        result["display_peak_gb"] = result["peak_gb"]
+        result["display_breakdown"] = [row for row in result["breakdown"] if row[0] != "Safety margin"]
+    return result
 
 
 def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
@@ -687,6 +722,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             perf_terms.append(("Unpadded attention provisional reserve", 0.9))
         if parse_background_kept(options.get("background_kept")) < 1:
             perf_terms.append(("Background thinning provisional reserve", 1.0))
+    fp16_reference = desc.key == "krea2" and run.get("execution_precision") == "fp16"
+    if fp16_reference:
+        perf_terms.extend(fp16_reference_terms(run, megapixels, pictures, previews=previews))
     perf_reserve = sum(value for _, value in perf_terms)
     replay_history = desc.key == "krea2"
     def keys_for(n):
@@ -1152,6 +1190,10 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         peak = estimated.gpu_peak_gib if estimated is not None else measured_peak + correction_value
         total = peak + safety
         breakdown = [["Dec 9 calibrated incremental device peak", measured_peak]]
+        if fp16_reference and estimated is not None:
+            # The joint candidate already included the engineering allowances.
+            # Expose them explicitly without charging the peak twice.
+            breakdown = [["BF16 reference peak", peak - perf_reserve - correction_value], *perf_terms]
         if correction_value:
             breakdown.append(["Learned upward adjustment", correction_value])
         breakdown.append(["Safety margin", safety])
@@ -1216,7 +1258,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     portable_reference = (portable_memory_reference(desc.key, p, n, run, megapixels, pictures,
         previews=previews, card_gb=card_gb, free_gb=free_gb, margin_gb=safety)
         if include_adapter and not auto_requested and p == precision and n == swap else None)
-    return dict(portable_memory_reference=portable_reference,
+    result = dict(portable_memory_reference=portable_reference,
                 measured_phase_reference=measured_phases,
                 measured_hint_scope=(desc.key if desc.key in ("krea2","anima") and dec9.same_card(gpu, card_gb) else None),
                 measured_gpu_allowance_gib=(max(dec9.TRAIN_ALLOWANCE, dec9.LOAD_ALLOWANCE) if measured_phases is not None and desc.key == "krea2" else .50 if measured_phases is not None else None),
@@ -1258,6 +1300,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 history_keys=keys, target_inventory=inventory,
                 training_reference_gib=train_reference, preview_reference_gib=preview_reference,
                 fits=bool(not eligibility_reason and exact and census and total is not None and free_gb is not None and total <= free_gb and host_fit is not False and gpu_storage_fit is not False and (estimated is None or estimated.status == "fits")))
+    return fp16_reference_result(result) if fp16_reference else result
 
 
 def optimizer_workspace_reference(opt, rank, args):
