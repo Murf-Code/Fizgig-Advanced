@@ -2376,7 +2376,9 @@ def _start_patch_queue(body):
                 or (_run["proc"] is not None and _run["proc"].poll() is None)):
             raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
     output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
-    if "progressive" in body or body.get("reinforcement"):
+    if body.get("retention"):
+        jobs = patch_queue.retention_batch(folder, output)
+    elif "progressive" in body or body.get("reinforcement"):
         paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
         # Validate both requests before persisting the queue or starting the control.
         jobs = []
@@ -5856,7 +5858,10 @@ class Handler(BaseHTTPRequestHandler):
                 if what not in ("sample", "save", "reclaim"):
                     raise ValueError("Unknown request.")
                 with _lock:
-                    running = _run["proc"] is not None and _run["proc"].poll() is None and _run["stage"] == "Training"
+                    progressive = (what == "reclaim" and _run["stage"] == "FaPS training"
+                                   and _run["values"].get("FAPS_PROGRESSIVE"))
+                    running = (_run["proc"] is not None and _run["proc"].poll() is None
+                               and (_run["stage"] == "Training" or progressive))
                     out, fam, vals = _run["output_dir"], _run["family"], dict(_run["values"])
                 if not running or not out:
                     return self.json({"error": "Nothing is training right now."}, 400)

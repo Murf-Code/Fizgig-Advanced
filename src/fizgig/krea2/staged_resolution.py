@@ -175,6 +175,8 @@ def evaluate(driver, model, net, args, count, info, data, device):
     if args.swap:
         driver.block_swap_mode(model, True)
     sweep = info.get("reinforcement", False)
+    if sweep:
+        root = args.cache.parent
     conditioning = args.cache if sweep else root / "conditioning"
     negative = load_file(str(conditioning / "prompt-0.safetensors"))
     metrics = {}
@@ -203,7 +205,7 @@ def evaluate(driver, model, net, args, count, info, data, device):
                 if not torch.isfinite(z).all():
                     raise ValueError("Nonfinite rare tag preview")
                 save_file({"z": z.cpu().contiguous()}, str(args.output / f"{epoch}-rare-{i}.safetensors"))
-        if epoch == 8:
+        if epoch == 8 or info.get("retention"):
             continue
         for n in (range(1, len(data["pairs"])+1) if sweep else PAIRS):
             seed = data["pairs"][n-1][2]

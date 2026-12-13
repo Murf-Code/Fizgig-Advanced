@@ -1,6 +1,7 @@
 """Progressive Krea 2 schedules. The queue can validate these without importing Torch."""
 import math
 import random
+from statistics import median
 
 
 def normalize(raw):
@@ -63,22 +64,64 @@ def assignments(plan, count, seed):
 
 
 class Placement:
-    """Probe one more resident block after stable headroom. Reset for every MP increase."""
+    """Learn per-grid placements from stable steps within this run only."""
     def __init__(self):
-        self.mp = None
-        self.stable = 0
-        self.floor = 14
+        self.best = {}
+        self.reset()
 
-    def target(self, mp, swapped, free):
+    def reset(self):
+        # Keep timings, but recheck available memory after reclaim or a grid change.
+        self.mp = None
+        self.samples = []
+        self.initial_free = 0
+
+    def target(self, mp, swapped, free, seconds=None):
         if self.mp != mp:
             self.mp, self.stable, self.floor = mp, 0, 14
+            self.samples = []
+            self.restore = mp in self.best
+            self.headroom = []
+            self.settled = False
             return 26
         if free < 768 * 1024**2:
             self.stable = 0
+            self.samples.clear()
             self.floor = min(26, swapped+1)
+            self.best.pop(mp, None)
+            self.restore = self.settled = False
             return self.floor
+        if self.settled:
+            return swapped
         self.stable = self.stable+1 if free > 1536 * 1024**2 else 0
+        if self.restore:
+            self.headroom.append(free)
+        if self.restore and len(self.headroom) >= 3:
+            _, previous, required = self.best[mp]
+            self.restore = False
+            # Compare headroom at the same 26-block placement before jumping back.
+            if min(self.headroom) >= max(required, 1536 * 1024**2):
+                self.settled = True
+                return previous
+            self.best.pop(mp)
+        if seconds is not None:
+            self.samples.append((seconds, free))
+        if len(self.samples) >= 8:
+            window = self.samples[2:]
+            self.samples.clear()
+            speed = median(t for t, _ in window)
+            if swapped == 26:
+                self.initial_free = min(f for _, f in window)
+            best = self.best.get(mp)
+            if best is None or speed < best[0]:
+                self.best[mp] = speed, swapped, self.initial_free
+            elif swapped < best[1] and speed > best[0]*1.03:
+                self.settled = True
+                return best[1]
+            if swapped == self.floor:
+                self.settled = True
+                return self.best[mp][1]
         if self.stable >= 8 and swapped > self.floor:
             self.stable = 0
+            self.samples.clear()
             return swapped-1
         return swapped

@@ -653,3 +653,55 @@ def test_reinforcement_then_progressive(setup, cpu_pilot, fake_tagger, monkeypat
         assert not any(n.endswith((".pt", ".safetensors", ".zip")) or "/inputs/" in n or "/cache/" in n for n in names)
         assert set(json.loads(review.read("reinforcement/unblind-key.json"))) == {
             n.removeprefix("reinforcement/") for n in names if n.startswith("reinforcement/pair-")}
+
+
+def test_detail_retention(setup, cpu_pilot, fake_tagger, monkeypatch):
+    runner, driver, seen, folder = cpu_pilot
+    setup["values"]["MASKED_TRAINING"] = False
+    monkeypatch.setattr(driver, "encode_images", lambda _, imgs: [torch.randn(2, 8, 8)])
+    (folder / "portrait.txt").write_text("solo, wolf, bara, character name")
+    response = server._start_patch_queue(dict(**setup, reinforcement=True))
+    source = Path(response["output"])
+    for _ in range(4):
+        queue.start_next(server._queue_starter)
+    original = (source / "comparison.json").read_bytes()
+    response = server._start_patch_queue(dict(**setup, retention=True))
+    assert response.get("ok"), response
+    root = Path(response["output"])
+    for _ in range(2):
+        queue.start_next(server._queue_starter)
+        assert not queue.status()["held"], queue.status()
+    assert seen[-3:] == ["Whole0", "Whole10", "Detail10"]
+    assert original == (source / "comparison.json").read_bytes()
+    with ZipFile(folder / f"FaPS-review-{root.name}.zip") as z:
+        assert z.testzip() is None
+        study = json.loads(z.read("comparison.json"))
+        assert set(study["arms"]) == {"Full16", *"ABCDE"}
+        assert study["arms"]["A"]["crops"] == study["arms"]["B"]["crops"] == 0
+        assert study["arms"]["E"]["whole"] == 0
+        assert len(json.loads(z.read("unblind-key.json"))) == 42
+        assert "bara" not in z.read("prompts.json").decode()
+        assert len([n for n in z.namelist() if n.startswith("details/")]) == 42
+        assert not any(n.endswith((".pt", ".safetensors")) for n in z.namelist())
+    (source / "R00/work/step-32.safetensors").write_bytes(b"bad")
+    from fizgig.krea2.detail_retention import check
+    with pytest.raises(ValueError, match="control R00"):
+        check(root)
+
+
+def test_progressive_placement_reuses_verified_speed_after_reclaim():
+    from fizgig.krea2.progressive import Placement
+    p = Placement()
+    free = 3 * 1024**3
+    cur = p.target(.25, 26, free)
+    for seconds in (3.2, 3.0, 3.4):
+        for _ in range(8):
+            cur = p.target(.25, cur, free, seconds)
+    assert cur == 25
+    assert p.target(1, cur, free) == 26
+    p.reset()
+    assert p.target(.25, 26, free) == 26
+    assert [p.target(.25, 26, free, 3.2) for _ in range(3)] == [26, 26, 25]
+    p.reset()
+    assert all(p.target(.25, 26, free-1024**3, 3.2) == 26 for _ in range(4))
+    assert p.target(.25, 25, 512*1024**2, 4) == 26

@@ -5847,7 +5847,7 @@ function showStoppingRun() {
   S.stopPending = true;
   const b = $("btnStop");
   if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
-  for(const id of ["btnStart","btnProgressive","btnFaps","btnFapsReview","btnFapsRatios","btnStages","btnReinforce","btnCombined","btnSwapProbe","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+  for(const id of ["btnStart","btnProgressive","btnFaps","btnFapsReview","btnFapsRatios","btnStages","btnRetention","btnReinforce","btnCombined","btnSwapProbe","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
     const node=$(id);if(node)node.disabled=true;
   }
   for(const id of ["runBadge","runCardBadge"]){
@@ -5988,8 +5988,8 @@ async function pollRun(signal) {
   const moveBusy = !!(r.move && ["moving", "back", "moved"].includes(r.move.state));
   $("btnStart").disabled = live || moveBusy || !!S.starting || ctxKind() === "run";
   $("btnFaps").style.display = S.family === "krea2" && !S.editQueue && ctxKind() !== "run" ? "" : "none";
-  $("btnProgressive").style.display = $("btnReinforce").style.display = $("btnCombined").style.display = $("btnSwapProbe").style.display = $("btnStages").style.display = $("btnFapsRatios").style.display = $("btnFapsReview").style.display = $("btnFaps").style.display;
-  $("btnProgressive").disabled = $("btnReinforce").disabled = $("btnCombined").disabled = $("btnSwapProbe").disabled = $("btnStages").disabled = $("btnFapsRatios").disabled = $("btnFapsReview").disabled = $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
+  $("btnProgressive").style.display = $("btnRetention").style.display = $("btnReinforce").style.display = $("btnCombined").style.display = $("btnSwapProbe").style.display = $("btnStages").style.display = $("btnFapsRatios").style.display = $("btnFapsReview").style.display = $("btnFaps").style.display;
+  $("btnProgressive").disabled = $("btnRetention").disabled = $("btnReinforce").disabled = $("btnCombined").disabled = $("btnSwapProbe").disabled = $("btnStages").disabled = $("btnFapsRatios").disabled = $("btnFapsReview").disabled = $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
   startResumeNote(live);
   // Pause, pressed again while the pause waits for the epoch's end: Save & stop - a restore point after the current
   // step, then the run stops (a fine-tune stops at whole rotations only: it just waits)
@@ -6053,7 +6053,9 @@ async function pollRun(signal) {
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
   const nowOk = !!(r.running && r.stage === "Training" && runDesc && !runDesc.no_pause && !ftRun);
   for (const id of ["btnSampleNow", "btnSaveNow", "btnReclaimNow"]) $(id).style.display = nowOk ? "" : "none";
-  if (!nowOk) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
+  const progressiveReclaim = r.running && r.stage === "FaPS training" && r.values?.FAPS_PROGRESSIVE;
+  if (progressiveReclaim) $("btnReclaimNow").style.display = "";
+  if (!nowOk && !progressiveReclaim) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
   // Move to…: a LoRA run training or paused here goes on on another computer, and comes back the same way
   const mv = r.move || null, moving = mv && ["moving", "back", "moved"].includes(mv.state);
   const moveOk = !!(runDesc && !runDesc.no_pause && !ftRun && !moving &&
@@ -25124,14 +25126,14 @@ function wire() {
   $("outFrom").addEventListener("change", renderOutputs);
   $("outTo").addEventListener("change", renderOutputs);
   $("btnStart").addEventListener("click", () => start("/api/start"));
-  for (const button of [$("btnFaps"), $("btnFapsReview"), $("btnFapsRatios"), $("btnStages"), $("btnReinforce"), $("btnCombined"), $("btnSwapProbe")]) button.addEventListener("click", async () => {
+  for (const button of [$("btnFaps"), $("btnFapsReview"), $("btnFapsRatios"), $("btnStages"), $("btnRetention"), $("btnReinforce"), $("btnCombined"), $("btnSwapProbe")]) button.addEventListener("click", async () => {
     if (S.starting) return;
     const label = button.textContent;
     S.starting = true;
     button.disabled = true;
     button.textContent = "Queuing FaPS…";
     try {
-      const r = await api("/api/queue/faps", {...runBody(), review:button.id === "btnFapsReview", ratios:button.id === "btnFapsRatios", staged:button.id === "btnStages", reinforcement:button.id === "btnReinforce", combined:button.id === "btnCombined", swap_benchmark:button.id === "btnSwapProbe"});
+      const r = await api("/api/queue/faps", {...runBody(), review:button.id === "btnFapsReview", ratios:button.id === "btnFapsRatios", staged:button.id === "btnStages", retention:button.id === "btnRetention", reinforcement:button.id === "btnReinforce", combined:button.id === "btnCombined", swap_benchmark:button.id === "btnSwapProbe"});
       showProblems(r.problems || (r.error ? [r.error] : []));
       if (r.ok) {
         if (S.viewJob) viewJob(null);

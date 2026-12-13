@@ -247,3 +247,27 @@ Edit the first row to set the starting MP and number of epochs. Add or remove la
 With an idle trainer and empty queue, open **Progressive resolution**, configure the schedule and check **Run reinforcement test first**. **Start all 6 runs** queues Full16, R00, R05, R10, R20 and then the custom progressive run. Both use the selected dataset and output parent. The comparison keeps its own 24-image limit, fixed swap and epoch 10 checkpoint. The progressive run starts fresh in a separate folder using the schedule selected at launch. It does not select a winner from the comparison. A failed stage holds the queue. The checkbox resets when the dialog reopens.
 
 After the last report, the log prints **FaPS review ZIP ready** and the path to FaPS-review-*.zip in the selected output directory. Only this file is needed for review. It contains the two reports, schedules, tagged prompt sources, crop audits, step logs, available run console logs, validation, blind samples with scoring sheet and key, and progressive previews. Check captions, filenames and local paths in logs before sharing. It excludes dataset images, cached tensors, model weights, optimizer state and nested archives. A standalone reinforcement or progressive run also produces its own review ZIP.
+
+## Detail retention after reinforcement
+
+The 2026-12-13 reinforcement archive from run 004923-9aeca9 showed similar four-image validation means for R00 (0.067791), R10 (0.067771) and R20 (0.067767). The two previews suggested changes in shading and markings across all three. This small sample cannot distinguish the effects of lower resolution, detail crops and their filtered captions.
+
+Select Krea 2, the original dataset and the output parent or the specific Reinforcement-* folder. With the queue empty, click **Test detail retention**. Keep the original cache, normalized inputs, view embeddings, model files, step logs, exported weights and Full16/work/epoch10.pt. The review ZIP alone cannot resume training. The queue selects the latest complete matching study by default and checks the source before training. A mismatch stops the queue. The source study stays intact.
+
+| Label | Low-resolution updates | Whole 1 MP | Source |
+| --- | --- | --- | --- |
+| Epoch10 | None | Initial ten epochs | Original checkpoint |
+| Full16 | None | All | Original control |
+| A | Whole only | 0% | New Whole0 |
+| B | Whole only | About 10% | New Whole10 |
+| C | Half detail | 0% | Original R00 |
+| D | Half detail | About 10% | Original R10 |
+| E | Detail only | About 10% | New Detail10 |
+
+All continuations start from the same epoch 10 optimizer and weights. They keep the original 26 swaps, source order, noise schedule, masks and filtered detail conditioning. With 24 sources, each of the three new runs takes 144 updates. B, D and E share the same 14 native updates. Compare A/C and B/D/E for crop effects, and A/B and C/D for reinforcement effects. Crop effects include caption filtering. The experiment does not isolate the captions themselves.
+
+The last job renders all seven exports with the same three seeds per original dataset caption, including the original seed. Only evaluation drops bara, character name and Ferwildir. In the output parent, FaPS-review-Retention-*.zip contains blind previews, scoring sheet, answer key, step logs, validation and timing data, and twofold enlarged center crops for inspecting linework. These are fixed windows, so features can move outside them. References are downsized versions of the normalized training inputs for the prompts. Check them and the caption data before sharing. No model weights or latent caches are included.
+
+### Separate progressive placement update
+
+The same review's 32-image progressive run spent 55.6 seconds changing placement. Only Progressive resolution uses the new timing memory. It compares median step times within a resolution after two settling steps per eight-step window. A slowdown above 3% triggers a return to the best observed setting. On a grid change or manual VRAM reclaim, first return to 26 and sample free memory for three steps before reusing the remembered count. Low free memory invalidates the selection. The memory lasts for one run. These heuristics need GPU verification.

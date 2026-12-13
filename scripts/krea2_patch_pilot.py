@@ -151,7 +151,8 @@ def train(args, driver):
         expected.update(f"prompt-{i}.safetensors" for i in range(len(plan["prompts"])+1))
     if set(plan["files"]) != expected or sorted(s["index"] for s in plan["sources"].values()) != list(range(len(plan["sources"]))):
         raise ValueError("invalid cache inventory")
-    sweep = args.arm in reinforcement.RATES
+    retention = args.arm in reinforcement.RETENTION
+    sweep = retention or args.arm in reinforcement.RATES
     continuing = args.arm in staged.ARMS + staged.COMBINED
     ratio = args.arm in ("C25", "C75", "C100")
     for name, checksum in plan["files"].items():
@@ -162,6 +163,8 @@ def train(args, driver):
     if custom:
         visits, custom_steps = progressive_cache.visits_for(plan)
         placement = progressive.Placement()
+        last_seconds = None
+        reclaim = args.output.parent / ".reclaim_now"
         boundaries = set()
         end = 0
         for spec in plan["progressive"]["stages"]:
@@ -175,9 +178,10 @@ def train(args, driver):
     if sweep:
         if cycles != 2 or args.steps or not args.queue_name or bool(args.resume) != (args.arm != "Full16"):
             raise ValueError("Expected full control or matched epoch 10 continuation")
-        stage_root = args.output.parent.parent
+        stage_root = args.cache.parent
         stage_info = json.loads((stage_root / "stages.json").read_text(encoding="utf8"))
         stage_info["reinforcement"] = True
+        stage_info["retention"] = retention
         stage_data = dict(pairs=[(i, *p) for i, p in enumerate(plan["prompts"], 1)])
         for name, signature in stage_info["files"].items():
             if digest(stage_root / "views" / name) != signature:
@@ -272,8 +276,15 @@ def train(args, driver):
                 mp = int(view.removeprefix("detail").removeprefix("whole"))/100
                 if step == 1 or custom_steps[step-2][0] != stage:
                     print(f"Stage {stage} · {plan['progressive']['stages'][stage-1]} · {per_epoch} steps per epoch", flush=True)
+                if reclaim.is_file():
+                    reclaim.unlink(missing_ok=True)
+                    opt.zero_grad(set_to_none=True)
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    placement.reset()
+                    print("VRAM reclaimed · checking placement after warmup", flush=True)
                 if args.swap and plan["progressive"]["adaptive"]:
-                    target = placement.target(mp, model.blocks_to_swap, torch.cuda.mem_get_info()[0])
+                    target = placement.target(mp, model.blocks_to_swap, torch.cuda.mem_get_info()[0], last_seconds)
                     if target != model.blocks_to_swap:
                         opt.zero_grad(set_to_none=True)
                         switch_seconds = swap_calibration.change_swap(driver, model, params, target, device)
@@ -343,6 +354,7 @@ def train(args, driver):
                 record.update(epoch=visit.epoch+1, swap=model.blocks_to_swap, switch_seconds=switch_seconds, width=latent.shape[-1]*8, height=latent.shape[-2]*8)
             if custom:
                 record.update(stage=stage, mp=mp)
+                last_seconds = record["seconds"]
             fork = sweep and step == reinforcement.FORK * per_epoch
             boundary = (custom and step in boundaries) or fork or (continuing and step == 10 * per_epoch)
             if boundary or step % (4 * per_epoch) == 0 or step == limit:
@@ -382,8 +394,7 @@ def train(args, driver):
 @torch.no_grad()
 def review(root, driver):
     """Re-encode image tags and reuse final exports. Never open optimizer state."""
-    from fizgig.families.quant import load_base
-    from fizgig.krea2.patch_experiment import dataset_prompts, encode_prompts, read, save
+    from fizgig.krea2.patch_experiment import dataset_prompts, read, save
 
     source = root.parent
     cache = source / "cache"
@@ -424,6 +435,14 @@ def review(root, driver):
                                    updates=updates, base=reference["base"], plan=reference["plan"],
                                    exports={a: digest(p) for a, p in exports.items()},
                                    arms={a: previous["arms"][a] for a in exports}))
+    render_review(root, driver, models, reference, prompts, pairs, exports, ["base", *exports])
+
+
+@torch.no_grad()
+def render_review(root, driver, models, reference, prompts, pairs, exports, groups):
+    from fizgig.families.quant import load_base
+    from fizgig.krea2.patch_experiment import encode_prompts
+
     encoder = driver.load_text_encoder(models["krea2_text_encoder"], "cuda")
     try:
         encode_prompts(driver, encoder, root, prompts)
@@ -446,12 +465,12 @@ def review(root, driver):
     if swap:
         driver.block_swap_mode(model, True)
     negative = load_file(str(root / "prompt-0.safetensors"))
-    for j, group in enumerate(["base", *exports]):
+    for j, group in enumerate(groups):
         if group != "base" and net.load_trainable(str(exports[group])) != len(net.parameters()) // 2:
             raise ValueError(f"Incomplete adapter {group}")
         net.set_trainable_multiplier(0. if group == "base" else 1.)
         for n, (i, _, seed) in enumerate(pairs, 1):
-            print(f"FaPS review {j*len(pairs)+n}/{5*len(pairs)} · {group} · seed {seed}", flush=True)
+            print(f"FaPS review {j*len(pairs)+n}/{len(groups)*len(pairs)} · {group} · seed {seed}", flush=True)
             cond = load_file(str(root / f"prompt-{i}.safetensors"))
             z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5, neg_cond=negative)
             if not torch.isfinite(z).all():
@@ -474,7 +493,7 @@ def main():
     run = sub.add_parser("train")
     run.add_argument("cache", type=Path)
     run.add_argument("dit", type=Path)
-    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS, *staged.COMBINED[1:], *reinforcement.RATES, "Progressive"])
+    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS, *staged.COMBINED[1:], *reinforcement.RATES, *reinforcement.RETENTION, "Progressive"])
     run.add_argument("output", type=Path)
     run.add_argument("--method", choices=("global_replay", "standard"), default="global_replay")
     run.add_argument("--swap", type=int, choices=range(27), default=26)
@@ -498,6 +517,8 @@ def main():
     rp = sub.add_parser("ratio-prepare")
     rp.add_argument("root", type=Path)
     rp.add_argument("review")
+    for action in ("retention-check", "retention-render", "retention-report"):
+        sub.add_parser(action).add_argument("root", type=Path)
     sub.add_parser("progressive-prepare").add_argument("root", type=Path)
     custom_report = sub.add_parser("progressive-report")
     custom_report.add_argument("root", type=Path)
@@ -544,6 +565,13 @@ def main():
     if args.command == "queue-report":
         from fizgig.krea2.patch_experiment import report
         return report(args.root, args.arm, args.name, KREA2.load_driver())
+    if args.command.startswith("retention-"):
+        from fizgig.krea2 import detail_retention as detail
+        if args.command == "retention-check":
+            return detail.check(args.root)
+        if args.command == "retention-report":
+            return detail.report(args.root, KREA2.load_driver())
+        return detail.render(args.root, KREA2.load_driver(), render_review)
     if args.command in ("progressive-prepare", "progressive-report"):
         from fizgig.krea2 import progressive_cache
         if args.command == "progressive-prepare":

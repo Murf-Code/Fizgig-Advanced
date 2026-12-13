@@ -59,6 +59,8 @@ def batch(folder, output, models, values, trigger, *, reinforcement=False):
 
 def launch_plan(item, repo):
     pilot = item["pilot"]
+    if pilot.get("experiment") == "retention":
+        return retention_plan(item, repo)
     if pilot.get("experiment") == "progressive":
         return progressive_plan(item, repo)
     if pilot.get("experiment") == "reinforcement":
@@ -338,7 +340,7 @@ def progressive_batch(folder, output, models, values, raw):
     pilot.update(root=str(root), experiment="progressive", arm="Progressive")
     job.update(lora=root.name, output_dir=out)
     job["values"].update(LORA_NAME=root.name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=settings["epochs"],
-                         DATASET_MEGAPIXELS=settings["peak"])
+                         DATASET_MEGAPIXELS=settings["peak"], FAPS_PROGRESSIVE=True)
     return [job]
 
 
@@ -359,4 +361,55 @@ def progressive_plan(item, repo):
         Stage("Progressive report", base + ["progressive-report", str(root), root.name])])
     plan.console.append(" → ".join(f"{s['epochs']} epochs at {s['mp']} MP" for s in settings["stages"]))
     plan.console.append(str(root))
+    return None, item["values"], plan
+
+
+def retention_batch(folder, output):
+    """Pin the latest completed reinforcement run for this dataset or an explicit root."""
+    parent = Path(output).resolve()
+    candidates = [parent] if (parent / "experiment.json").exists() else sorted(parent.glob("Reinforcement-*"), reverse=True)
+    for source in candidates:
+        if not (source / "comparison.json").is_file() or not (source / "images.zip").is_file():
+            continue
+        cfg = json.loads((source / "experiment.json").read_text(encoding="utf8"))
+        if Path(cfg["folder"]).resolve() != Path(folder).resolve():
+            continue
+        if all((source / name).is_file() for name in ("Full16/work/epoch10.pt", "cache/ready.json", "stages.json")):
+            break
+    else:
+        raise ValueError("Choose the original dataset and the completed Reinforcement-* folder with its cache and epoch 10 checkpoint.")
+    root = source / (time.strftime("Retention-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6])
+    jobs = []
+    for arm in ("Whole0", "Whole10", "Detail10"):
+        out = str(root / arm)
+        name = f"{root.name}-{arm}"
+        values = dict(LORA_NAME=name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=16, NETWORK_DIM=32,
+                      NETWORK_ALPHA=32, LEARNING_RATE=.00045, BLOCKS_SWAP=26, SEED=42, OPTIMIZER_TYPE="muon_me",
+                      BATCH_SIZE=1, KREA2_TRAINING_METHOD="Global replay", FAMILY_PRECISION="INT8",
+                      MASKED_TRAINING=cfg["masked"], FAMILY_EMA="Off", SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024,
+                      SAMPLE_STEPS=28, SAMPLE_SEED=cfg["sample_seed"])
+        jobs.append(dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=out, values=values,
+                         image_folder=folder, queued_at=time.strftime("%Y-%m-%d %H:%M"),
+                         pilot=dict(experiment="retention", arm=arm, root=str(root))))
+    return jobs
+
+
+def retention_plan(item, repo):
+    pilot = item["pilot"]
+    root, arm = Path(pilot["root"]), pilot["arm"]
+    source, out = root.parent, root / arm
+    if arm not in ("Whole0", "Whole10", "Detail10") or str(out) != item["output_dir"] or out.exists():
+        raise ValueError("Invalid detail retention destination.")
+    models = json.loads((source / "experiment.json").read_text(encoding="utf8"))["models"]
+    base = [sys.executable, "-u", str(Path(repo) / "scripts/krea2_patch_pilot.py")]
+    plan = LaunchPlan(dirs=[str(out)])
+    if arm == "Whole0":
+        plan.stages.append(Stage("Verify retention controls", base + ["retention-check", str(root)]))
+    plan.stages.append(Stage("FaPS training", base + ["train", str(source / "cache"), models["krea2_raw_dit"],
+                            arm, str(out / "work"), "--resume", str(source / "Full16/work/epoch10.pt"),
+                            "--queue-name", item["lora"]]))
+    if arm == "Detail10":
+        plan.stages.extend([Stage("FaPS matched previews", base + ["retention-render", str(root)]),
+                            Stage("Detail retention ZIP", base + ["retention-report", str(root)])])
+    plan.console.append(f"Detail retention · {arm} · epochs 11–16 · {root}")
     return None, item["values"], plan

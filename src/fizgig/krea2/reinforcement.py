@@ -2,12 +2,16 @@
 import random
 
 RATES = {"Full16": 100, "R00": 0, "R05": 5, "R10": 10, "R20": 20}
+RETENTION = {"Whole0": "R00", "Whole10": "R10", "Detail10": "R10"}
 FORK = 10
 END = 16
 
 
 def views(arm, count, seed):
     """Nest correction bursts at epochs 12 and 16. Keep all unaffected views identical."""
+    if arm in RETENTION:
+        low = "detail" if arm == "Detail10" else "small"
+        return ["native" if v == "native" else low for v in views(RETENTION[arm], count, seed)]
     rate = RATES[arm]
     if count < 1:
         raise ValueError("No sources for reinforcement")
