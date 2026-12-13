@@ -85,3 +85,75 @@ def test_fp16_planner_does_not_reuse_bf16_estimates():
     note, pending = batch_plan.line(None, vals, {})
     assert "not yet calibrated" in note and not pending
     assert batch_plan.execution_preview_problem({PIN_KEY: "bf16"}) == ""
+    from fizgig.families.registry import get
+    assert batch_plan.execution_preview_problem(vals, get("krea2")) == ""
+
+
+def test_fp16_reference_memory_history_isolated():
+    from fizgig.families.vram_plan import recipe_key, fp16_reference_terms
+    run = {"network_type": "lora", "network_dim": 32, "optimizer_type": "muon_me"}
+    def key(mode):
+        return recipe_key("krea2", "int8", {**run, **mode}, [],
+                          megapixels=1., pictures=1, swap=26)
+    assert key({}) == key({"execution_precision": "bf16"})
+    assert key({"execution_precision": "fp16"}) != key({})
+    assert fp16_reference_terms(run, 1., 1) == []
+    def allowance(mp, batch, **extra):
+        return sum(v for _, v in fp16_reference_terms(
+            {**run, "execution_precision": "fp16"}, mp, batch, **extra))
+    assert allowance(.25, 1) < allowance(1., 1) < allowance(1., 2)
+    assert allowance(1., 1, previews=True) > allowance(1., 1)
+
+
+@pytest.mark.parametrize("precision,swap", [("bf16", 26), ("int8", 22), ("nf4", 0),
+                                           ("refined_int4", 26), ("auto", -1)])
+@pytest.mark.parametrize("batch", [1, 2])
+def test_krea_fp16_shared_memory_plan(tmp_path, monkeypatch, precision, swap, batch):
+    from fizgig.families import vram_plan, quant, hardware_plan
+    from fizgig.families.registry import get
+    from fizgig.krea2 import refined_int4_archive
+
+    desc = get("krea2")
+    driver = desc.load_driver()
+    shapes = {"attn.wq": (6144,6144), "attn.wk": (1536,6144),
+              "attn.wv": (1536,6144), "attn.gate": (6144,6144),
+              "attn.wo": (6144,6144), "mlp.up": (16384,6144),
+              "mlp.gate": (16384,6144), "mlp.down": (6144,16384)}
+    inventory = [(f"blocks.{i}.{name}", shape)
+                 for i in range(28) for name, shape in shapes.items()]
+    model = tmp_path / "header.safetensors"
+    model.write_bytes(b"test")
+    # Mock header/telemetry only; run the real candidate and memory formulas.
+    monkeypatch.setattr(vram_plan, "target_inventory", lambda *a, **k: inventory)
+    monkeypatch.setattr(vram_plan.os.path, "getsize", lambda p: int(24.48 * 2**30))
+    monkeypatch.setattr(quant, "card_gb", lambda: 24.)
+    monkeypatch.setattr(quant, "pin_swap_requested", lambda: False)
+    monkeypatch.setattr(driver, "precision_problem", lambda *a: "")
+    monkeypatch.setattr(refined_int4_archive, "auto_device_supported", lambda: True)
+    monkeypatch.setattr(hardware_plan, "host_memory_snapshot",
+                        lambda: {"host_total_gib": 64., "host_available_gib": 48.})
+    run = {"dit_path": str(model), "network_type": "lora", "network_dim": 32,
+           "optimizer_type": "muon_me", "ema_decay": .98,
+           "global_replay": precision in ("int8", "refined_int4"),
+           "estimate_without_archive": True, "compile_blocks": "off"}
+    def plan(mode, mp):
+        return vram_plan.shared_plan(desc, driver, precision, swap,
+            run={**run, "execution_precision": mode}, megapixels=mp,
+            pictures=batch, free_gb=22., card_gb=24., margin_gb=.3,
+            previews=True, use_history=False)
+    ref = plan("bf16", 1.)
+    actual = plan("fp16", 1.)
+    assert actual["precision"] != "auto" and actual["swap"] >= 0
+    assert actual["peak_gb"] is not None
+    assert actual["total_gb"] == pytest.approx(actual["peak_gb"] + .3)
+    assert actual["reference_only"] and actual["provisional"]
+    assert actual["measured_phase_reference"] is None
+    assert actual["phase_estimate_source"] == "fp16_bf16_reference"
+    assert actual["display_peak_gb"] == actual["peak_gb"]
+    assert actual["history_keys"][actual["precision"]] != ref["history_keys"][actual["precision"]]
+    assert any("FP16 provisional workspace" == row[0] for row in actual["breakdown"])
+    if precision != "auto":
+        assert actual["peak_gb"] >= ref["peak_gb"]
+    assert hardware_plan.enforce_launch_assessment(actual, advisory_estimates=True) in (
+        "estimated_fit", "estimate_warning")
+
