@@ -45,8 +45,9 @@ def cached_still(tmp_path):
 
     save()
 
-    def inspect(cfg=None, held=None):
-        return scan(desc, cfg or config, held_paths=held, vae_model=str(vae), text_model=str(text))
+    def inspect(cfg=None, held=None, execution="bf16"):
+        return scan(desc, cfg or config, held_paths=held, vae_model=str(vae), text_model=str(text),
+                    execution_precision=execution)
 
     return SimpleNamespace(image=picture, caption=caption, latent=latent, txtcache=txtcache,
                            cache=cache, vae=vae, text=text, config=config, inspect=inspect, save=save)
@@ -171,3 +172,36 @@ def test_vae_same_size_and_mtime_replacement(cached_still):
     cached_still.vae.write_bytes(b"vae version 2")
     os.utime(cached_still.vae, ns=(st.st_atime_ns, st.st_mtime_ns))
     assert cached_still.inspect() == {"checked": 1, "latents": 1, "text": 0}
+
+
+def test_precision_preflight_and_resume_never_cross_reuse(cached_still):
+    import shutil
+    from fizgig.families.launch import uncached_pictures
+    assert cached_still.inspect(execution="bf16") == {"checked": 1, "latents": 0, "text": 0}
+    assert cached_still.inspect(execution="fp16") == {"checked": 1, "latents": 1, "text": 1}
+    assert uncached_pictures(cached_still.config, execution_precision="bf16") == 0
+    assert uncached_pictures(cached_still.config, execution_precision="fp16") == 1
+    fp16 = cached_still.cache / "_fizgig_fp16_v1"
+    fp16.mkdir()
+    # Synthetic valid headers exercise the namespace, not actual encoding parity.
+    for p in (cached_still.latent, cached_still.txtcache):
+        shutil.copyfile(p, fp16 / p.name)
+    assert cached_still.inspect(execution="fp16") == {"checked": 1, "latents": 0, "text": 0}
+    assert uncached_pictures(cached_still.config, execution_precision="fp16") == 0
+    cached_still.latent.unlink()
+    assert cached_still.inspect(execution="bf16")["latents"] == 1
+    assert cached_still.inspect(execution="fp16")["latents"] == 0
+
+
+def test_fp16_holdout_preflight_uses_nested_precision_namespace(cached_still):
+    import shutil
+    from fizgig.training.holdout import HOLDOUT_CACHE
+    from fizgig.families.launch import uncached_pictures
+    held = [str(cached_still.image)]
+    fp16_held = cached_still.cache / "_fizgig_fp16_v1" / HOLDOUT_CACHE
+    fp16_held.mkdir(parents=True)
+    for p in (cached_still.latent, cached_still.txtcache):
+        shutil.copyfile(p, fp16_held / p.name)
+    assert cached_still.inspect(held=held, execution="fp16") == {"checked": 1, "latents": 0, "text": 0}
+    assert cached_still.inspect(held=held, execution="bf16") == {"checked": 1, "latents": 1, "text": 1}
+    assert uncached_pictures(cached_still.config, held_paths=held, execution_precision="fp16") == 0
