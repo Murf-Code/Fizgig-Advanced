@@ -281,6 +281,11 @@ class BlueprintGenerator:
                 ImageDatasetParams,
                 [dataset_config, general_config, argparse_config, runtime_params],
             )
+            # The execution policy is a runtime identity, never a TOML override.
+            from fizgig.execution_preferences import execution_cache_directory
+            params.cache_directory = execution_cache_directory(
+                params.cache_directory, params.image_directory,
+                runtime_params.get("execution_precision", "bf16"))
             dataset_blueprints.append(DatasetBlueprint(params))
 
         dataset_group_blueprint = DatasetGroupBlueprint(dataset_blueprints)
