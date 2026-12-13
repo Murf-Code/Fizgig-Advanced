@@ -570,7 +570,7 @@ def preview_plan_result(desc, driver, run, req, shared, *, free, card_gb):
                                   reference_reason=f"Vimoo clip {video.get('duration_source', 'scenario')}: {video['pixel_frames']} pixel frames ({video['latent_frames']} latent) at {video['spatial_mp']:g} MP. Token-load extrapolation; actual cached shapes, preview peaks and fit are unverified.")
             if run.get("reference_only"):
                 result.update(reference_only=True, fits=None, auto_no_fit=False, manual_vram_advisory=False,
-                              reference_reason="Reference LoRA memory only; LoKR-specific runtime and optimizer memory are not calibrated.")
+                              reference_reason=(str(result.get("reference_reason") or "") + " Reference LoRA memory only; LoKR-specific runtime and optimizer memory are not calibrated.").strip())
             if result.get("total_gb") is None:
                 result.update(unavailable=True, reason="No calibrated memory figure for the resolved precision and configuration.")
         if not isinstance(result, dict):
