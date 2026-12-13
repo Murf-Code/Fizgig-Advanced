@@ -155,24 +155,23 @@ def test_tiled_fp32_gemm_fallback_preserves_large_intermediate_and_odd_shapes(mo
         _cuda_fp16_mm_fp32(a, b)
 
 
-def test_internal_desktop_opt_in_is_process_local(monkeypatch):
+def test_desktop_fp16_enabled_without_environment_opt_in(monkeypatch):
     from fizgig.execution_preferences import internal_fp16_enabled, launch_execution_args, require_live_execution
 
     monkeypatch.delenv("FIZGIG_INTERNAL_FP16", raising=False)
-    assert not internal_fp16_enabled()
+    assert internal_fp16_enabled()
     assert launch_execution_args("auto") == []
     assert launch_execution_args("bf16") == ["--execution_precision", "bf16"]
-    with pytest.raises(RuntimeError, match="qualification"):
-        launch_execution_args("fp16")
-    monkeypatch.setenv("FIZGIG_INTERNAL_FP16", "true")
-    assert not internal_fp16_enabled()
-    monkeypatch.setenv("FIZGIG_INTERNAL_FP16", "1")
-    assert internal_fp16_enabled()
     assert launch_execution_args("fp16") == [
         "--execution_precision", "fp16", "--fp16_qualification_run"
     ]
-    assert launch_execution_args("auto") == []
-    assert launch_execution_args("bf16") == ["--execution_precision", "bf16"]
-    # The ordinary direct CLI still has a distinct admission contract.
+    # Legacy environment settings do not change branch availability.
+    for value in ("0", "true", "1"):
+        monkeypatch.setenv("FIZGIG_INTERNAL_FP16", value)
+        assert internal_fp16_enabled()
+        assert launch_execution_args("fp16") == [
+            "--execution_precision", "fp16", "--fp16_qualification_run"
+        ]
+    # Direct low-level CLI still uses the existing qualification contract.
     with pytest.raises(RuntimeError, match="qualification"):
         require_live_execution("fp16")
