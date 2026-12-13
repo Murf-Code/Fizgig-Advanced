@@ -128,6 +128,7 @@ def test_turing_newton_schulz_no_bf16_dependency(monkeypatch, scale):
     ("came", "", .00045), ("adafactor", "", .00045),
     ("soap", "", .00025), ("puresoap", "", .00025),
     ("automagic3", "", 1e-6), ("automagic4", "", 1e-6), ("prodigy", "", 1.0),
+    ("prodigyplus", "", 1.0),
 ])
 @pytest.mark.parametrize("method", ["standard", "global_replay"])
 def test_fp16_real_krea_optimizer_updates(kind, args, lr, method, monkeypatch):
