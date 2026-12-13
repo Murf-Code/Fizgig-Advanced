@@ -85,3 +85,17 @@ def test_zimage_half_rmsnorm_finite(magnitude):
     assert torch.isfinite(y).all() and torch.allclose(y.float(), ref, rtol=.002, atol=.001)
     y.float().sum().backward()
     assert torch.isfinite(x.grad).all() and torch.isfinite(norm.weight.grad).all()
+
+
+def test_refined_reference_backend_selection(monkeypatch):
+    from fizgig.krea2 import refined_int4_loader as loader
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(loader.runtime, "triton", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (7, 5))
+    assert loader.check_device("cuda", torch.float16) == "torch_fp16"
+    with pytest.raises(RuntimeError, match="BF16"):
+        loader.check_device("cuda", torch.bfloat16)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (7, 0))
+    with pytest.raises(RuntimeError, match="SM75"):
+        loader.check_device("cuda", torch.float16)

@@ -264,6 +264,7 @@ def main():
     p.add_argument("--dataset_config", required=True)
     p.add_argument("--model", required=True, help="the VAE (latents) or text encoder (text) file")
     p.add_argument("--device", default=None)
+    p.add_argument("--execution_precision", choices=("auto", "bf16", "fp16"), default="auto")
     p.add_argument("--batch_size", type=int, default=None)
     p.add_argument("--num_workers", type=int, default=None)
     p.add_argument("--skip_existing", action="store_true")
@@ -276,6 +277,9 @@ def main():
     p.add_argument("--aux", action="append", default=[], metavar="KEY=VALUE",
                    help="a further model file or option for the family's own caching (e.g. audio_vae=PATH)")
     args = p.parse_args()
+    from fizgig.execution_preferences import require_live_execution
+    from fizgig.training.execution_precision import ExecutionPolicy
+    execution = require_live_execution(args.execution_precision)
     from fizgig.families.quant import apply_vram_cap
     apply_vram_cap()                # FIZGIG_SIM_VRAM_GB: behave like a smaller card
 
@@ -283,6 +287,7 @@ def main():
     if desc is None or not desc.training_ready:
         raise SystemExit(f"unknown or untrainable family {args.family!r}")
     driver = desc.load_driver()
+    driver.configure_execution(ExecutionPolicy(execution, "bf16"))
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     blueprint = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(args.dataset_config), args,
                                                                architecture=desc.arch_id)

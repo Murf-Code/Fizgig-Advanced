@@ -1293,6 +1293,10 @@ def cache_command(desc, inputs, stage, config=""):
     model = _model(inputs, desc, "vae" if stage == "latents" else "text_encoder")
     cmd = [inputs["python"], os.path.join(inputs["repo_dir"], desc.cache_script), "--family", desc.key,
            "--stage", stage, "--dataset_config", config or inputs["DATASET_CONFIG"], "--model", model]
+    from fizgig.execution_preferences import require_live_execution
+    execution = require_live_execution(inputs.get("execution_precision"))
+    if execution != "auto":
+        cmd += ["--execution_precision", execution]
     cmd += option_tokens(desc, inputs)[1]
     # latents: validated against the current bucket; text: against the caption it was encoded from (an edited
     # caption is encoded again)

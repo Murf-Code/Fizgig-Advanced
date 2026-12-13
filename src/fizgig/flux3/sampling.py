@@ -10,6 +10,8 @@ Schedule: t from 1 (noise) to 0 (clean), shifted by alpha (6.93 in the reference
 Base: Euler on the velocity, CFG on a two-sample pack [unconditional, conditional] (unconditional = the empty prompt).
 Distilled: a flow map - each step jumps to the next time, told the target time, no CFG.
 """
+from contextlib import nullcontext
+
 import torch
 
 from fizgig.flux3.model import IN_CHANNELS, MODES, Packed
@@ -116,7 +118,8 @@ def sample(dit, txt, height, width, *, steps, seed, cfg=1.0, neg_txt=None, noise
     text = [text_item(neg_txt, device, dtype), text_item(txt, device, dtype)] if use_cfg else [text_item(txt, device, dtype)]
     packed = pack([[t, cond, (x, ids)] for t in text], dtype=dtype)
     n = len(sched) - 1
-    with torch.autocast(x.device.type, dtype=dtype, enabled=x.is_cuda or dtype == torch.float16):
+    with (torch.autocast(x.device.type, dtype=dtype)
+          if x.is_cuda or dtype == torch.float16 else nullcontext()):
         for step in range(n):
             if on_step is not None:
                 on_step(step, n)

@@ -61,11 +61,19 @@ def archive_manifest(packed):
     return specs, raw_sha
 
 
-def check_device(device):
-    """Reject unsupported hardware before dataset/model preparation."""
+def check_device(device, dtype=torch.bfloat16):
+    """Select the explicit reference backend; live FP16 admission remains separate."""
+    if dtype == torch.float16:
+        if (torch.device(device).type != "cuda" or not torch.cuda.is_available()
+                or torch.version.hip is not None or torch.cuda.get_device_capability(device) < (7, 5)):
+            raise RuntimeError("Refined INT4 FP16 reference requires NVIDIA CUDA SM75 or later")
+        return "torch_fp16"
+    if dtype != torch.bfloat16:
+        raise ValueError("Unsupported Refined INT4 execution dtype")
     if (runtime.triton is None or not torch.cuda.is_available()
             or torch.version.hip is not None or torch.cuda.get_device_capability(device)[0] < 8):
         raise RuntimeError("Refined INT4 qualification requires NVIDIA CUDA with BF16 support and Triton")
+    return "triton"
 
 
 @torch.no_grad()
@@ -85,7 +93,7 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
             or not 0 <= swap <= driver.max_blocks_to_swap()
             or (swap and not send_only)):
         raise ValueError("Refined INT4 requires CUDA, Krea 2 training and H2D-only swapping")
-    check_device(device)
+    backend = check_device(device, driver.compute_dtype)
     def file_identity(path):
         st = os.stat(path)
         return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
@@ -123,7 +131,7 @@ def load_refined_base(driver, raw_path, archive_path, device, blocks_to_swap,
                     if name + ".bias" in keys:
                         module.bias = torch.nn.Parameter(read(name + ".bias"), requires_grad=False)
                     payload = packed.get_tensor(key).clone()
-                    runtime.install(module, payload, specs[key])
+                    runtime.install(module, payload, specs[key], backend=backend)
                     if not swap:
                         module.to(device)
                 else:

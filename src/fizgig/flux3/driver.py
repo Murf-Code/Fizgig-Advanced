@@ -12,6 +12,8 @@ Not built yet: sliders' pair weighting, fine-tune, compile.
 import logging
 
 import numpy as np
+from contextlib import nullcontext
+
 import torch
 import torch.nn.functional as F
 
@@ -187,7 +189,8 @@ class Flux3Driver(FamilyDriver):
             ids = ids.index_select(0, keep.to(ids.device))
         packed = S.pack([[S.text_item(cond["tokens"], device, self.compute_dtype), ref, (xt, ids)]], dtype=self.compute_dtype)
         packed.timesteps["image"].fill_(t)
-        with torch.autocast(xt.device.type, dtype=self.compute_dtype, enabled=xt.is_cuda or self.execution_policy.needs_loss_scaling):
+        with (torch.autocast(xt.device.type, dtype=self.compute_dtype)
+              if xt.is_cuda or self.execution_policy.needs_loss_scaling else nullcontext()):
             if dit.flow_map:   # a distilled DiT predicts the jump to a target time; training uses the Base
                 raise RuntimeError("Flux 3 trains on the Base checkpoint, not the distilled one")
             return dit(packed)
@@ -277,7 +280,8 @@ class Flux3Driver(FamilyDriver):
                          for c, xt in zip(cond["items"], xts)], dtype=self.compute_dtype)
         for (a, b), (t, _) in zip(packed.mode_indices["image"], ts):
             packed.timesteps["image"][a:b] = t
-        with torch.autocast(latents.device.type, dtype=self.compute_dtype, enabled=latents.is_cuda or self.execution_policy.needs_loss_scaling):
+        with (torch.autocast(latents.device.type, dtype=self.compute_dtype)
+              if latents.is_cuda or self.execution_policy.needs_loss_scaling else nullcontext()):
             if dit.flow_map:
                 raise RuntimeError("Flux 3 trains on the Base checkpoint, not the distilled one")
             pred = dit(packed)
