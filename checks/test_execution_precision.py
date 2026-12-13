@@ -52,3 +52,39 @@ def test_int8_rescale_before_fp16_cast():
                        torch.tensor([[10., -10.]], dtype=torch.float16))
     assert torch.equal(rescale_int_accumulator(acc, a, w, torch.bfloat16),
                        acc.bfloat16() * a.bfloat16() * w.bfloat16())
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("holdout", [False, True])
+def test_execution_cache_namespace_blueprints(tmp_path, explicit, holdout):
+    import argparse
+    from pathlib import Path
+    from fizgig.dataset.config import BlueprintGenerator, ConfigSanitizer
+    from fizgig.execution_preferences import execution_cache_directory
+
+    images = str(tmp_path / "images")
+    cache = str(tmp_path / "cache") if explicit else None
+    entry = {"image_directory": images}
+    if explicit:
+        entry["cache_directory"] = cache
+    config = {"general": {}, "datasets": [entry]}
+    generator = BlueprintGenerator(ConfigSanitizer())
+
+    def params(**runtime):
+        return generator.generate(
+            config, argparse.Namespace(), architecture="krea2drv",
+            holdout_only=holdout, **runtime
+        ).dataset_group.datasets[0].params
+
+    legacy = params()
+    bf16 = params(execution_precision="bf16")
+    fp16 = params(execution_precision="fp16")
+    assert legacy.cache_directory == bf16.cache_directory == cache
+    assert Path(fp16.cache_directory) == Path(cache or images) / "_fizgig_fp16_v1"
+    assert fp16.image_directory == bf16.image_directory == images
+    assert fp16.holdout_only == bf16.holdout_only == holdout
+    assert config["datasets"][0] == entry
+    with pytest.raises(ValueError, match="resolved"):
+        execution_cache_directory(cache, images, "auto")
+    with pytest.raises(ValueError, match="dataset directory"):
+        execution_cache_directory(None, None, "fp16")
