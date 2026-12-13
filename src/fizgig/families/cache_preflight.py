@@ -97,7 +97,7 @@ def _text_ok(path, caption, arch, encoder_stamp):
                  or (arch != "krea2drv" and not md.get("text_encoder"))))
 
 
-def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
+def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model="", execution_precision="bf16"):
     """Return {checked, latents, text}, or None when a fast decision would be unsafe.
 
     Counters are the *number of items needing a stage*, not the number of bytes to encode.
@@ -137,6 +137,8 @@ def scan(desc, toml_text, *, held_paths=None, vae_model="", text_model=""):
             folder, cache_dir = ds.get("image_directory"), ds.get("cache_directory")
             if not folder or not cache_dir or not os.path.isdir(folder):
                 return None
+            from fizgig.execution_preferences import execution_cache_directory
+            cache_dir = execution_cache_directory(cache_dir, folder, execution_precision)
             # The same picture list as the dataset worker, including captionless filtering and
             # the superseded-image exclusion used by Image Prep.
             paths = glob_images(folder, caption_extension=ext)
