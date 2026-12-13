@@ -2814,6 +2814,18 @@ def plan(desc, inputs):
         resolved = resolve_state(requested)
         if resolved is not None:
             inputs["RESUME_TRAINING"] = resolved
+    if requested and not ft_on(desc, inputs):
+        header = os.path.join(_s(inputs.get("RESUME_TRAINING")), "training_state.json")
+        if os.path.isfile(header):
+            import json
+            from fizgig.execution_preferences import resume_execution_precision
+            try:
+                with open(header, encoding="utf-8") as f:
+                    metadata = json.load(f)
+                inputs["execution_precision"] = resume_execution_precision(
+                    inputs.get("execution_precision"), metadata)
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                return LaunchPlan(problems=[f"Resume execution precision: {exc}"])
     if desc.key == "krea2":
         _family_values = inputs.get("FAMILY_OPTIONS") or {}
         _calibration_on = (_family_values.get("KREA2_DIRECTION_EDIT")
