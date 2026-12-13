@@ -245,6 +245,42 @@ def test_all_stages_one_click(setup, monkeypatch):
         assert sum(r["view"] == "native" for r in records) == {"Full":16, "Reinforced":2}.get(arm, 0)
         assert all((stages / arm / "work" / f"step-{n}.safetensors").exists() for n in (20, 24, 32))
     assert sum(s["crops"] for s in report["arms"]["Crops"]["stages"].values()) == 8
+    from fizgig.dataset import taggers
+    from fizgig.krea2 import swap_calibration as swap
+
+    class FakeTagger:
+        categories = {"fox": 0, "jumping": 0, "sleeping": 0}
+
+        def __init__(self, folder):
+            pass
+
+        def scores(self, image):
+            return dict(fox=.9, jumping=.8, sleeping=.6)
+
+        def close(self):
+            pass
+
+    fake = SimpleNamespace(Tagger=FakeTagger, KEEP_SCORE=.2)
+    monkeypatch.setattr(taggers, "research_tagger", lambda: ("fake", fake, "fake"))
+    monkeypatch.setattr(swap, "hardware", lambda: "cpu")
+    monkeypatch.setattr(swap, "profile_for", lambda *args: dict(folder="cpu", hardware="cpu",
+                                                                swaps=dict.fromkeys(swap.GRIDS, 0)))
+    response = server._start_patch_queue({**setup, "combined": True})
+    assert response.get("ok"), response
+    combined = Path(response["output"])
+    for _ in range(5):
+        queue.start_next(server._queue_starter)
+        assert not queue.status()["held"], queue.status()
+    assert seen[-6:] == list(patch_queue.COMBINED)
+    comparison = json.loads((combined / "comparison.json").read_text())
+    assert set(comparison["arms"]) == set(patch_queue.COMBINED)
+    assert {p["tag"] for p in comparison["rare"]} == {"jumping", "sleeping"}
+    assert len(json.loads((combined / "rare/unblind-key.json").read_text())) == 14
+    assert len(json.loads((combined / "unblind-key.json").read_text())) == 38
+    for arm in seen[-5:]:
+        stages = comparison["arms"][arm]["stages"].values()
+        assert sum(s["crops"] for s in stages) == 7
+        assert sum(s["full"] for s in stages) == 2
     (folder / "portrait.txt").unlink()
     (folder / "second.txt").write_text("testfox,", encoding="utf8")
     with pytest.raises(ValueError, match="No descriptive image tags"):
@@ -342,3 +378,40 @@ def test_swap_benchmark_queue(setup, monkeypatch, tmp_path):
     assert response["ok"] and commands[0][3] == "swap-prepare"
     assert [c[-1] for c in commands[1:]] == [str(n) for n in swap.COUNTS] + ["verify"]
     assert Path(response["output"]).parent == source
+
+
+def test_combined_schedule_matches_crops_and_reinforcements():
+    from fizgig.krea2.staged_resolution import COMBINED, combined_views, view_grid
+    visits = [SimpleNamespace(epoch=e, source=str(i)) for e in range(8, 16) for i in range(24)]
+    views = {a: combined_views(a, visits, 42) for a in COMBINED}
+    assert views["Full"] == ["native"] * 192
+    for arm, plan in list(views.items())[1:]:
+        assert len(plan) == 192 and plan.count("native") == 20
+        assert sum(v.startswith(("crop", "detail")) for v in plan) == 86
+        assert [v == "native" for v in plan] == [v == "native" for v in views["StageA"]]
+        assert [v.startswith(("crop", "detail")) for v in plan] == [
+            v.startswith(("crop", "detail")) for v in views["StageA"]]
+        grids = [view_grid(plan[i]) for i in (0, 48, 96)]
+        assert grids == (["75", "50", "25"] if arm == "StageA" else
+                         ["50", "50", "25"] if arm in ("StageB", "StageD") else ["25"]*3)
+        assert any("Rare" in v for v in plan) == (arm in ("StageD", "StageE"))
+
+
+def test_rare_tag_ranking_and_mask():
+    from collections import Counter
+    from fizgig.krea2.combined_crops import candidates, judge
+    image = Image.new("RGB", (128, 128))
+    image.paste("red", (64, 64, 128, 128))
+    tagger = SimpleNamespace(categories={"hat": 0, "coat": 0, "fox": 0},
+                             scores=lambda im: {"fox": 1., "hat": im.getpixel((0, 0))[0]/255, "coat": .05})
+
+    def rate(pic):
+        return judge(tagger, .2, "trigger, fox, hat, coat", pic, Counter(fox=10, hat=1, coat=4), 10)
+
+    options = candidates(image, None, 25, (0, 0), rate)
+    assert options[0]["caption"] == "trigger, fox"
+    best = max(options, key=lambda c: c["score"])
+    assert best["box"] == (64, 64, 128, 128) and best["visible"] == {"hat": 1.}
+    mask = Image.new("L", image.size)
+    mask.putpixel((0, 0), 255)
+    assert candidates(image, mask, 25, (0, 0), rate) == options[:1]

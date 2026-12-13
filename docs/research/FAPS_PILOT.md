@@ -163,3 +163,27 @@ The benchmark selects a large real bucket and uses whole images at approximately
 A candidate needs at least 512 MiB of sampled free memory, matched loss and gradient norm, and a median time improvement above 3%. A CUDA out-of-memory failure during a candidate grid ends that worker and retains smaller completed grids. A final process checks the selected counts in descending resolution order and restores 26 for evaluation. The profile falls back to 26 for a grid if switching costs outweigh the projected savings over the original stage length. Results are in Swap-*/comparison.json. A baseline or verification failure stops calibration.
 
 Descending and Crops change placement at resolution boundaries. Full and Reinforced use the measured 1 MP placement throughout because Reinforced can receive a 1 MP example in any stage. Stage timings include placement changes. The total includes restoring the preview placement. Calibration screens one bucket, so actual multi-bucket continuation runs remain the end-to-end test.
+
+## Combined continuation and rare features
+
+Select the original Krea 2 folder and completed FaPS pilot with its tagged review. Keep the pilot models, cache, A/work/resume.pt, exports and comma-separated sidecars for every selected image. Download JTP-3 Hydra or WD EVA02 in the Crop Tool. With an empty queue click **Run combined FaPS test**. Full runs calibration first, reusing a verified profile when the hardware, settings and checkpoint match. Fresh calibration writes a sibling Swap-* directory. A failure holds the queue. The original pilot and earlier Stages-* studies remain intact.
+
+| Arm | Epochs 9–10 | Epochs 11–12 | Epochs 13–16 | Crop selection |
+| --- | --- | --- | --- | --- |
+| Full | 1 MP | 1 MP | 1 MP | Whole only |
+| StageA | 0.75 MP | 0.5 MP | 0.25 MP | Original C50 regions |
+| StageB | 0.5 MP | 0.5 MP | 0.25 MP | Original C50 regions |
+| StageC | 0.25 MP | 0.25 MP | 0.25 MP | Original C50 regions |
+| StageD | 0.5 MP | 0.5 MP | 0.25 MP | Rare-tag C50 |
+| StageE | 0.25 MP | 0.25 MP | 0.25 MP | Rare-tag C50 |
+
+All six restore A's epoch 8 weights, optimizer and RNG state. Each uses the same eight further epochs, source order, learning rate, noise seeds and timesteps. A–E reserve approximately 10% of updates for whole 1 MP reinforcement, grouped at the ends of epochs 10, 12 and 16 to limit placement changes. Cumulative counts round to even pairs. With 24 images that gives 4, 6 and 10 full updates, 86 crops and 86 resized whole images. Crop positions match across arms and are balanced per source to within one visit per interval. The GPU placement follows the actual grid, including reinforcement. Output sample dimensions remain 1024 square.
+
+Before training, the installed Crop Tool tagger (JTP-3 preferred) checks original and candidate boxes with its default keep threshold and category rules. The trigger or first tag and unknown tags retain the Crop Tool protections. Whole views keep the pilot conditioning. All crop arms use the filtered sidecar conditioning. D and E consider the original, four corners and center at each lower scale, skipping empty masks. Each recognized surviving general, character or species tag seen on fewer than all pilot images contributes confidence divided by the number of pilot images with that tag. The original wins ties. This uses image-level confidence within a box, without object localization. It changes crop choice while keeping image exposure fixed. Compare D to B and E to C. Full versus A–E also includes the effect of crop caption changes.
+
+Inspect these files under the pilot's new Combined-* directory.
+
+- **comparison.json** records continuation and total training savings against Full, validation losses, placement overhead and peak memory. Total includes the shared original eight epochs. Preparation, calibration and sampling are separate from training time. Check whether later training saves at least 30% while retaining detail.
+- **images.zip** compares the two original dataset-tag probes at epoch 8 and all six arms at 10, 12 and 16. **rare/images.zip** compares epoch 8 and each final export on two rare-tag probes. If only one qualifying caption is available, two seeds use that caption. Score before opening each directory's unblind-key.json.
+- **crop-audit.json** gives source names, pilot frequencies, thresholds, boxes in pixels, scores, dropped tags and selected captions. Check that targeted crops actually changed and inspect uncertain tags. Cached latents and text tensors live in views. The source images and sidecars stay unchanged.
+- Each arm's **work/steps.jsonl** records source, view, loss, dimensions, swap count and timings. Compare fixed-noise validation and blind samples for retention. Training losses across different resolutions alone cannot establish retention.

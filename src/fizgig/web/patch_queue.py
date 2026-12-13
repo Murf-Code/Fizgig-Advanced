@@ -173,14 +173,21 @@ def ratio_plan(item, repo):
     return None, item["values"], plan
 
 
-def staged_batch(folder, output):
+STAGED = ("Full", "Descending", "Crops", "Reinforced")
+COMBINED = ("Full", "StageA", "StageB", "StageC", "StageD", "StageE")
+
+
+def staged_batch(folder, output, combined=False):
     source, cfg = _completed_pilot(folder, output, "ABC")
     review = tagged_review(source)
     if not (source / "A/work/resume.pt").is_file():
         raise ValueError("Select the original pilot with its epoch 8 A/work/resume.pt optimizer checkpoint.")
-    tag = time.strftime("Stages-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    if combined:
+        from fizgig.dataset.taggers import research_tagger
+        research_tagger()
+    tag = time.strftime(("Combined-" if combined else "Stages-") + "%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     jobs = []
-    for arm in ("Full", "Descending", "Crops", "Reinforced"):
+    for arm in (COMBINED if combined else STAGED):
         name = f"{tag}-{arm}"
         out = str(source / tag / arm)
         values = dict(LORA_NAME=name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=16, FAMILY_PRECISION="INT8",
@@ -190,7 +197,7 @@ def staged_batch(folder, output):
                       SAMPLE_STEPS=28)
         jobs.append(dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=out, values=values,
                          image_folder=folder, queued_at=time.strftime("%Y-%m-%d %H:%M"),
-                         pilot=dict(experiment="staged", arm=arm, root=str(source / tag), review=review.name)))
+                         pilot=dict(experiment="staged", combined=combined, arm=arm, root=str(source / tag), review=review.name)))
     return jobs
 
 
@@ -198,12 +205,19 @@ def staged_plan(item, repo):
     pilot = item["pilot"]
     root, arm = Path(pilot["root"]), pilot["arm"]
     source, out = root.parent, root / arm
-    if arm not in ("Full", "Descending", "Crops", "Reinforced") or str(out) != item["output_dir"] or out.exists():
+    combined = pilot.get("combined", False)
+    if arm not in (COMBINED if combined else STAGED) or str(out) != item["output_dir"] or out.exists():
         raise ValueError("Invalid or already used continuation destination.")
     base = [sys.executable, "-u", str(Path(repo) / "scripts" / "krea2_patch_pilot.py")]
     plan = LaunchPlan(dirs=[str(out)])
     if arm == "Full":
+        if combined:
+            swap = source / root.name.replace("Combined-", "Swap-", 1)
+            plan.dirs.append(str(swap))
+            add_calibration(plan, base, swap, reuse=True)
         plan.stages.append(Stage("Prepare resolution stages", base + ["stage-prepare", str(root), pilot["review"]]))
+        if combined:
+            plan.stages.append(Stage("Verify rare crop tags", base + ["combined-crops", str(root)]))
     elif not (root / "Full/result.json").is_file():
         raise ValueError("The full-resolution continuation must finish first.")
     cfg = json.loads((source / "experiment.json").read_text(encoding="utf8"))
@@ -244,9 +258,15 @@ def swap_plan(item, repo):
         raise ValueError("Invalid or already used swap benchmark folder.")
     base = [sys.executable, "-u", str(Path(repo) / "scripts/krea2_patch_pilot.py")]
     plan = LaunchPlan(dirs=[str(root)])
-    plan.stages.append(Stage("FaPS swap calibration", base + ["swap-prepare", str(root)]))
-    for count in range(26, 13, -2):
-        plan.stages.append(Stage(f"Benchmark {count} swapped blocks", base + ["swap-test", str(root), str(count)]))
-    plan.stages.append(Stage("Verify adaptive swapping", base + ["swap-test", str(root), "verify"]))
+    add_calibration(plan, base, root)
     plan.console.append(f"Krea 2 swap calibration · four resolutions · disposable updates · {root}")
     return None, item["values"], plan
+
+
+def add_calibration(plan, base, root, reuse=False):
+    flags = ["--reuse"] if reuse else []
+    plan.stages.append(Stage("FaPS swap calibration", base + ["swap-prepare", str(root)] + flags))
+    for count in range(26, 13, -2):
+        cmd = base + ["swap-test", str(root), str(count)] + flags
+        plan.stages.append(Stage(f"Benchmark {count} swapped blocks", cmd))
+    plan.stages.append(Stage("Verify adaptive swapping", base + ["swap-test", str(root), "verify"] + flags))

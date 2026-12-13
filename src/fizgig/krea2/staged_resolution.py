@@ -17,8 +17,41 @@ from fizgig.krea2.patch_ratios import checksum, load_ratio, prepare_ratios
 from fizgig.krea2.patch_sampling import seed_for
 
 ARMS = ("Full", "Descending", "Crops", "Reinforced")
+COMBINED = ("Full", "StageA", "StageB", "StageC", "StageD", "StageE")
 EPOCHS = (10, 12, 16)
 PAIRS = (1, 4)
+
+
+def combined_views(arm, visits, seed):
+    """Matched bursts at stage boundaries, exact C50 among remaining visits."""
+    if arm == "Full":
+        return ["native"] * len(visits)
+    grids = {"StageA": (75, 50, 25), "StageB": (50, 50, 25), "StageC": (25, 25, 25),
+             "StageD": (50, 50, 25), "StageE": (25, 25, 25)}[arm]
+    result = []
+    for start, end, grid in zip((8, 10, 12), EPOCHS, grids):
+        rows = [v for v in visits if start <= v.epoch < end]
+        burst = 2 * (round(len(visits)*.05* (end-8)/8) - round(len(visits)*.05* (start-8)/8))
+        groups = {}
+        for i, visit in enumerate(rows[:len(rows)-burst]):
+            groups.setdefault(visit.source, []).append(i)
+        rng = random.Random(seed_for(seed, start, "combined"))
+        odd = [key for key, slots in groups.items() if len(slots) % 2]
+        extra = set(rng.sample(odd, len(odd)//2))
+        crops = {i for key, slots in groups.items() for i in rng.sample(slots, len(slots)//2 + (key in extra))}
+        crop = "detail" if grid == 25 else f"crop{grid}"
+        if arm in ("StageD", "StageE"):
+            crop = f"cropRare{grid}"
+        whole = "small" if grid == 25 else f"whole{grid}"
+        result.extend(crop if i in crops else whole for i in range(len(rows)-burst))
+        result.extend(["native"] * burst)
+    return result
+
+
+def view_grid(view):
+    if view == "native":
+        return "100"
+    return "25" if view in ("detail", "small") else view[-2:]
 
 
 def stage_view(arm, visit, position, seed):
@@ -161,6 +194,13 @@ def evaluate(driver, model, net, args, count, info, data, device):
             noise = torch.randn(z.shape, generator=torch.Generator().manual_seed(1234+i))
             losses[name] = float(driver.loss_at(model, z, noise, torch.tensor([.5]), cond))
         metrics[epoch] = losses
+        if epoch in (8, 16):
+            for i, probe in enumerate(info.get("rare", [])):
+                cond = load_file(str(root / "views" / f"rare-{i}.safetensors"))
+                z = driver.generate(model, cond, 1024, 1024, steps=28, seed=probe["seed"], cfg=4.5, neg_cond=negative)
+                if not torch.isfinite(z).all():
+                    raise ValueError("Nonfinite rare tag preview")
+                save_file({"z": z.cpu().contiguous()}, str(args.output / f"{epoch}-rare-{i}.safetensors"))
         if epoch == 8:
             continue
         for n in PAIRS:
@@ -187,12 +227,17 @@ def report(out, driver):
         raise ValueError("Incomplete continuation")
     samples = out / "sample"
     samples.mkdir()
+    arms = COMBINED if info.get("rare") else ARMS
+    for epoch in ((8, 16) if arm == "Full" else (16,)):
+        for i in range(len(info.get("rare", []))):
+            z = load_file(str(work / f"{epoch}-rare-{i}.safetensors"))["z"]
+            driver.decode(vae, z, 1024, 1024).save(samples / f"{epoch}-rare-{i}.png")
     times = {}
     previous = 0
     for epoch in EPOCHS:
         rows = [r for r in steps if previous < r["epoch"] <= epoch]
         times[epoch] = dict(seconds=sum(r["seconds"] + r["switch_seconds"] for r in rows), updates=len(rows),
-                            swap=rows[0]["swap"], switch_seconds=sum(r["switch_seconds"] for r in rows),
+                            swap=rows[0]["swap"], swaps=sorted({r["swap"] for r in rows}), switch_seconds=sum(r["switch_seconds"] for r in rows),
                             crops=sum(r["view"].startswith(("detail", "crop")) for r in rows),
                             full=sum(r["view"] == "native" for r in rows))
         previous = epoch
@@ -206,14 +251,14 @@ def report(out, driver):
     save(out / "result.json", dict(stages=times, continuation_seconds=elapsed, total_seconds=shared+elapsed,
          peak_allocated=max(r["allocated"] for r in steps), peak_reserved=max(r["reserved"] for r in steps),
          validation=json.loads(read(work / "validation.json")), export=checksum(work / f"step-{2*len(steps)}.safetensors")))
-    results = {a: json.loads(read(root / a / "result.json")) for a in ARMS if (root / a / "result.json").exists()}
+    results = {a: json.loads(read(root / a / "result.json")) for a in arms if (root / a / "result.json").exists()}
     for result in results.values():
         for field in ("continuation", "total"):
             result[field+"_savings_pct"] = 100*(1-result[field+"_seconds"]/results["Full"][field+"_seconds"])
     save(root / "comparison.json", dict(source=data["source"], checkpoint=info["resume"], shared_seconds=shared,
          prepare_seconds=info["prepare_seconds"], validation_images=info["validation"], swap_profile=info.get("swap_profile"), arms=results,
-         pairs=[data["pairs"][n-1] for n in PAIRS]))
-    if len(results) < len(ARMS):
+         rare=info.get("rare", []), pairs=[data["pairs"][n-1] for n in PAIRS]))
+    if len(results) < len(arms):
         return
 
     def image(label, i):
@@ -226,5 +271,15 @@ def report(out, driver):
         with Image.open(path) as im:
             return im.copy()
 
-    labels = ["Epoch8"] + [f"{a}-{e}" for a in ARMS for e in EPOCHS]
+    labels = ["Epoch8"] + [f"{a}-{e}" for a in arms for e in EPOCHS]
     blind_archive(root, [data["pairs"][n-1] for n in PAIRS], labels, image)
+    if info.get("rare"):
+        def rare_image(label, i):
+            group, epoch = ("Full", 8) if label == "Epoch8" else (label, 16)
+            with Image.open(root / group / "sample" / f"{epoch}-rare-{i-1}.png") as im:
+                return im.copy()
+
+        rare = root / "rare"
+        rare.mkdir()
+        pairs = [(i, p["caption"], p["seed"]) for i, p in enumerate(info["rare"], 1)]
+        blind_archive(rare, pairs, ["Epoch8", *arms], rare_image)

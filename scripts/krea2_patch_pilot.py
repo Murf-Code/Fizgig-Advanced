@@ -138,7 +138,7 @@ def train(args, driver):
         expected.update(f"prompt-{i}.safetensors" for i in range(len(plan["prompts"])+1))
     if set(plan["files"]) != expected or sorted(s["index"] for s in plan["sources"].values()) != list(range(len(plan["sources"]))):
         raise ValueError("invalid cache inventory")
-    continuing = args.arm in staged.ARMS
+    continuing = args.arm in staged.ARMS + staged.COMBINED
     ratio = args.arm in ("C25", "C75", "C100")
     for name, checksum in plan["files"].items():
         if (ratio or continuing) and name.startswith("prompt-"):
@@ -210,6 +210,8 @@ def train(args, driver):
     profile = stage_info.get("swap_profile") if continuing else None
     if profile and profile["hardware"] != swap_calibration.hardware():
         raise ValueError("GPU changed since staged preparation. Start a new staged comparison.")
+    combined = continuing and bool(stage_info.get("rare"))
+    views = staged.combined_views(args.arm, visits[offset:limit], plan["seed"]) if combined else None
     train_start = perf_counter()
     with (args.output / "steps.jsonl").open("x", encoding="utf8") as log:
         for step, visit in enumerate(visits[offset:limit], offset + 1):
@@ -218,8 +220,11 @@ def train(args, driver):
                 print(f"[training-progress] epoch {visit.epoch+1}/{cycles*8} start step "
                       f"{step-1}/{limit}, 0/{per_epoch} in epoch", flush=True)
             switch_seconds = 0.
-            if profile and (step - 1) % per_epoch == 0:
-                target = swap_calibration.count_for(profile, args.arm, visit.epoch)
+            if combined:
+                view = views[step-offset-1]
+            if profile and (combined or (step - 1) % per_epoch == 0):
+                target = (profile["swaps"][staged.view_grid(view)] if combined else
+                          swap_calibration.count_for(profile, args.arm, visit.epoch))
                 if target != model.blocks_to_swap:
                     opt.zero_grad(set_to_none=True)
                     switch_seconds = swap_calibration.change_swap(driver, model, params, target, device)
@@ -228,12 +233,16 @@ def train(args, driver):
             source = plan["sources"][visit.source]
             folder = args.cache / str(source["index"])
             if continuing:
-                view = staged.stage_view(args.arm, visit, step-offset, plan["seed"])
+                if not combined:
+                    view = staged.stage_view(args.arm, visit, step-offset, plan["seed"])
             elif ratio:
                 view = ratio_view(visit, plan["seed"], args.arm)
             else:
                 view = visit.view(args.arm)
-            cond = load_file(str(folder / "cond.safetensors"))
+            conditioning = folder / "cond.safetensors"
+            if combined and view.startswith(("crop", "detail")):
+                conditioning = stage_root / "views" / str(source["index"]) / f"{view}-cond.safetensors"
+            cond = load_file(str(conditioning))
             if continuing and view.startswith(("whole", "crop")):
                 folder = stage_root / "views" / str(source["index"])
             batch = load_file(str(folder / (view + ".safetensors")))
@@ -394,7 +403,7 @@ def main():
     run = sub.add_parser("train")
     run.add_argument("cache", type=Path)
     run.add_argument("dit", type=Path)
-    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS])
+    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS, *staged.COMBINED[1:]])
     run.add_argument("output", type=Path)
     run.add_argument("--method", choices=("global_replay", "standard"), default="global_replay")
     run.add_argument("--swap", type=int, choices=range(27), default=26)
@@ -403,9 +412,13 @@ def main():
     run.add_argument("--steps", type=int)
     run.add_argument("--resume", type=Path)
     run.add_argument("--queue-name")
-    sub.add_parser("swap-prepare").add_argument("root", type=Path)
+    sub.add_parser("combined-crops").add_argument("root", type=Path)
+    swap_prep = sub.add_parser("swap-prepare")
+    swap_prep.add_argument("root", type=Path)
+    swap_prep.add_argument("--reuse", action="store_true")
     bench = sub.add_parser("swap-test")
     bench.add_argument("root", type=Path)
+    bench.add_argument("--reuse", action="store_true")
     bench.add_argument("trial", choices=[str(n) for n in swap_calibration.COUNTS] + ["verify"])
     prep_stages = sub.add_parser("stage-prepare")
     prep_stages.add_argument("root", type=Path)
@@ -423,9 +436,21 @@ def main():
     for command in ("review", "review-report"):
         sub.add_parser(command).add_argument("root", type=Path)
     args = parser.parse_args()
+    if args.command == "combined-crops":
+        from fizgig.krea2 import combined_crops
+        return combined_crops.prepare(args.root, KREA2.load_driver())
     if args.command == "swap-prepare":
+        if args.reuse:
+            work = args.root.parent / "A/work"
+            profile = swap_calibration.profile_for(args.root.parent, json.loads((work / "config.json").read_text()),
+                                                   digest(work / "resume.pt"))
+            if profile:
+                print(f"Reusing calibrated swap profile {profile['folder']}", flush=True)
+                return write(args.root / "reuse.json", profile)
         return swap_calibration.prepare(args.root, KREA2.load_driver())
     if args.command == "swap-test":
+        if args.reuse and (args.root / "reuse.json").is_file():
+            return
         return swap_calibration.run(args.root, args.trial, KREA2.load_driver())
     if args.command == "stage-prepare":
         return staged.prepare(args.root, args.review, KREA2.load_driver())
