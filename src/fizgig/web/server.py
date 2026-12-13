@@ -2504,6 +2504,7 @@ def _run_stages(stages, out_dir):
                 _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
                 return
             _run["stage"] = stage.name
+            _run["auto_swap_status"] = ""
             activity.reset()
             _run["validation_active"] = False
             _run["activity"] = ""
@@ -2546,6 +2547,9 @@ def _run_stages(stages, out_dir):
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
             append_log(line)
+            if "Auto VRAM · " in line:
+                with _lock:
+                    _run["auto_swap_status"] = line.split("Auto VRAM · ", 1)[1].strip()[:160]
             previous_activity = activity.current
             if activity.consume(line):
                 with _lock:

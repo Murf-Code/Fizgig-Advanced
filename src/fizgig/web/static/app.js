@@ -6680,7 +6680,7 @@ function runSummary() {
       yes("ADAPTIVE_LR") ? `Adaptive LR from ${v.LEARNING_RATE}` :
       v.LEARNING_RATE ? `from ${v.LEARNING_RATE}` : ""].filter(Boolean).join(" · ")),
     cell("Network", net.filter(Boolean).join(" · ")),
-    cell("Memory", [v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",
+    cell("Memory", [r.running && r.auto_swap_status ? "Auto VRAM · "+r.auto_swap_status : v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",
       v.GRADIENT_ACCUMULATION && String(v.GRADIENT_ACCUMULATION) !== "1" ? `accumulation ${v.GRADIENT_ACCUMULATION}` : ""]
       .filter(Boolean).join(" · ")),
   ], spec);
