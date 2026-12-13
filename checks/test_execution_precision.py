@@ -113,3 +113,18 @@ def test_internal_fp16_qualification_is_explicit_and_cuda_only(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", "mock")
     with pytest.raises(RuntimeError, match="NVIDIA"):
         resolve_run_execution("fp16", "cuda", qualification_run=True)
+
+
+def test_resume_execution_uses_checkpoint_not_unresolved_preference():
+    from fizgig.execution_preferences import resume_execution_precision
+
+    assert resume_execution_precision("auto", {}) == "bf16"
+    assert resume_execution_precision("auto", {"execution_precision": "fp16"}) == "fp16"
+    assert resume_execution_precision("fp16", {"execution_precision": "fp16"}) == "fp16"
+    with pytest.raises(ValueError, match="Resume checkpoint uses BF16"):
+        resume_execution_precision("fp16", {})
+    with pytest.raises(ValueError, match="Resume checkpoint uses FP16"):
+        resume_execution_precision("bf16", {"execution_precision": "fp16"})
+    for invalid in ("auto", None, "int8"):
+        with pytest.raises(ValueError, match="invalid execution precision"):
+            resume_execution_precision("auto", {"execution_precision": invalid})
