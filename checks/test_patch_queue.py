@@ -224,6 +224,27 @@ def test_all_stages_one_click(setup, monkeypatch):
     (ratios / "conditioning/prompt-1.safetensors").write_bytes(b"changed")
     with pytest.raises(ValueError, match="inputs changed"):
         load_ratio(ratios, result["plan"])
+    calls.clear()
+    Image.new("RGB", (1024, 1024), "blue").save(folder / "unused.png")
+    (root / "selection.json").write_text(json.dumps({"unused": ["unused.png"]}))
+    response = server._start_patch_queue({**setup, "staged": True})
+    assert response.get("ok"), response
+    stages = Path(response["output"])
+    for _ in range(3):
+        queue.start_next(server._queue_starter)
+        assert not queue.status()["held"], queue.status()
+    assert seen[-4:] == ["Full", "Descending", "Crops", "Reinforced"]
+    assert calls == [expected[0], expected[3]] * 12
+    report = json.loads((stages / "comparison.json").read_text())
+    assert report["validation_images"] == ["unused.png"]
+    assert "unused.png" in report["arms"]["Full"]["validation"]["8"]
+    assert len(json.loads((stages / "unblind-key.json").read_text())) == 26
+    for arm in seen[-4:]:
+        records = [json.loads(line) for line in (stages / arm / "work/steps.jsonl").read_text().splitlines()]
+        assert [r["step"] for r in records] == list(range(17, 33))
+        assert sum(r["view"] == "native" for r in records) == {"Full":16, "Reinforced":2}.get(arm, 0)
+        assert all((stages / arm / "work" / f"step-{n}.safetensors").exists() for n in (20, 24, 32))
+    assert sum(s["crops"] for s in report["arms"]["Crops"]["stages"].values()) == 8
     (folder / "portrait.txt").unlink()
     (folder / "second.txt").write_text("testfox,", encoding="utf8")
     with pytest.raises(ValueError, match="No descriptive image tags"):

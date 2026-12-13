@@ -17,6 +17,7 @@ import torch
 
 from fizgig.families.krea2 import KREA2
 from fizgig.families.lora import FamilyLoRA
+from fizgig.krea2 import staged_resolution as staged
 from fizgig.krea2.patch_sampling import Visit, pixel_views, ratio_view, schedule, seed_for, visit_loss
 from fizgig.training.muon_me import MuonME
 
@@ -137,9 +138,10 @@ def train(args, driver):
         expected.update(f"prompt-{i}.safetensors" for i in range(len(plan["prompts"])+1))
     if set(plan["files"]) != expected or sorted(s["index"] for s in plan["sources"].values()) != list(range(len(plan["sources"]))):
         raise ValueError("invalid cache inventory")
+    continuing = args.arm in staged.ARMS
     ratio = args.arm in ("C25", "C75", "C100")
     for name, checksum in plan["files"].items():
-        if ratio and name.startswith("prompt-"):
+        if (ratio or continuing) and name.startswith("prompt-"):
             continue  # Replaced by the verified dataset-tag review embeddings.
         if digest(args.cache / name) != checksum:
             raise ValueError(f"cache changed: {name}")
@@ -147,6 +149,11 @@ def train(args, driver):
     cycles, remainder = divmod(len(visits), 8 * len(plan["sources"]))
     if remainder or visits != list(schedule(plan["sources"], plan["seed"], cycles, plan.get("tokens", 4096))):
         raise ValueError("schedule does not reproduce from cache manifest")
+    if continuing:
+        if cycles != 1 or not args.resume or args.steps or not args.queue_name:
+            raise ValueError("Staged runs require the complete epoch 8 pilot checkpoint")
+        cycles = 2
+        visits = list(schedule(plan["sources"], plan["seed"], cycles, plan["tokens"]))
     if args.steps and args.steps > len(visits):
         raise ValueError("step budget exceeds prepared schedule")
     limit = args.steps or len(visits)
@@ -163,6 +170,9 @@ def train(args, driver):
         if not args.queue_name or cycles != 1 or limit != len(visits) or args.resume:
             raise ValueError("Ratio tests require a full eight-epoch queue run")
         ratio_data = load_ratio(args.output.parent.parent, config["plan"])
+    if continuing:
+        stage_root = args.output.parent.parent
+        stage_info, stage_data = staged.continuation(stage_root, config, args.resume)
     write(args.output / "config.json", config)
     device = torch.device("cuda")
     driver.set_options({"training_method": args.method})
@@ -183,7 +193,10 @@ def train(args, driver):
     offset = 0
     if args.resume:
         state = torch.load(args.resume, map_location="cpu", weights_only=True)
-        if state["config"] != config or not 0 < state["step"] < limit:
+        expected_config = reference if continuing else config
+        if continuing and state["step"] != limit // 2:
+            raise ValueError("Expected epoch 8 resume state")
+        if state["config"] != expected_config or not 0 < state["step"] < limit:
             raise ValueError("resume configuration or cursor mismatch")
         with torch.no_grad():
             for name, p in net.named_parameters():
@@ -204,16 +217,26 @@ def train(args, driver):
             t0 = perf_counter()
             source = plan["sources"][visit.source]
             folder = args.cache / str(source["index"])
-            view = ratio_view(visit, plan["seed"], args.arm) if ratio else visit.view(args.arm)
-            batch = load_file(str(folder / (view + ".safetensors")))
+            if continuing:
+                view = staged.stage_view(args.arm, visit, step-offset, plan["seed"])
+            elif ratio:
+                view = ratio_view(visit, plan["seed"], args.arm)
+            else:
+                view = visit.view(args.arm)
             cond = load_file(str(folder / "cond.safetensors"))
+            if continuing and view.startswith(("whole", "crop")):
+                folder = stage_root / "views" / str(source["index"])
+            batch = load_file(str(folder / (view + ".safetensors")))
             torch.cuda.reset_peak_memory_stats()
             opt.zero_grad(set_to_none=True)
             latent = batch["latent"].unsqueeze(0).to(device)
             marks = [torch.cuda.Event(enable_timing=True) for _ in range(4)]
             marks[0].record()
-            loss = visit_loss(driver, model, visit, args.arm, latent, cond, source["origin"], batch.get("mask"),
-                              full_hw=source.get("full_hw", (128, 128)), seed=plan["seed"])
+            if continuing:
+                loss = staged.step_loss(driver, model, visit, latent, cond, batch.get("mask"))
+            else:
+                loss = visit_loss(driver, model, visit, args.arm, latent, cond, source["origin"], batch.get("mask"),
+                                  full_hw=source.get("full_hw", (128, 128)), seed=plan["seed"])
             marks[1].record()
             if not torch.isfinite(loss).item():
                 raise FloatingPointError(f"nonfinite loss at {step}")
@@ -233,7 +256,10 @@ def train(args, driver):
                           loss=loss.item(), grad_norm=norm.item(), seconds=perf_counter() - t0,
                           forward_ms=phases[0], backward_ms=phases[1], optimizer_ms=phases[2],
                           allocated=torch.cuda.max_memory_allocated(), reserved=torch.cuda.max_memory_reserved())
-            if step % (4 * len(plan["sources"])) == 0 or step == limit:
+            if continuing:
+                record.update(epoch=visit.epoch+1, width=latent.shape[-1]*8, height=latent.shape[-2]*8)
+            boundary = continuing and step == 10 * per_epoch
+            if boundary or step % (4 * per_epoch) == 0 or step == limit:
                 net.save(str(args.output / f"step-{step}.safetensors"), {"ss_steps": step})
                 tmp = args.output / "pending.pt"
                 torch.save(dict(config=config, step=step, weights=dict(net.named_parameters()),
@@ -252,6 +278,8 @@ def train(args, driver):
         opt.zero_grad(set_to_none=True)
         del opt, loss, latent, cond
         torch.cuda.empty_cache()
+        if continuing:
+            return staged.evaluate(driver, model, net, args, per_epoch, stage_info, stage_data, device)
         if ratio:
             plan["prompts"] = [pair[1:] for pair in ratio_data["pairs"]]
             args.cache = args.output.parent.parent / "conditioning"
@@ -353,7 +381,7 @@ def main():
     run = sub.add_parser("train")
     run.add_argument("cache", type=Path)
     run.add_argument("dit", type=Path)
-    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100"])
+    run.add_argument("arm", choices=list("ABMCD") + ["C25", "C75", "C100", *staged.ARMS])
     run.add_argument("output", type=Path)
     run.add_argument("--method", choices=("global_replay", "standard"), default="global_replay")
     run.add_argument("--swap", type=int, choices=range(27), default=26)
@@ -362,6 +390,10 @@ def main():
     run.add_argument("--steps", type=int)
     run.add_argument("--resume", type=Path)
     run.add_argument("--queue-name")
+    prep_stages = sub.add_parser("stage-prepare")
+    prep_stages.add_argument("root", type=Path)
+    prep_stages.add_argument("review")
+    sub.add_parser("stage-report").add_argument("out", type=Path)
     rp = sub.add_parser("ratio-prepare")
     rp.add_argument("root", type=Path)
     rp.add_argument("review")
@@ -374,6 +406,10 @@ def main():
     for command in ("review", "review-report"):
         sub.add_parser(command).add_argument("root", type=Path)
     args = parser.parse_args()
+    if args.command == "stage-prepare":
+        return staged.prepare(args.root, args.review, KREA2.load_driver())
+    if args.command == "stage-report":
+        return staged.report(args.out, KREA2.load_driver())
     if args.command == "ratio-prepare":
         from fizgig.krea2.patch_ratios import prepare_ratios
         return prepare_ratios(args.root, args.review)

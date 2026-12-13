@@ -1,0 +1,222 @@
+"""Fork the completed eight-epoch full-resolution pilot and measure retention."""
+import hashlib
+import json
+import random
+from pathlib import Path
+import shutil
+from time import perf_counter
+
+import numpy as np
+from PIL import Image, ImageOps
+from safetensors.torch import load_file, save_file
+import torch
+
+from fizgig.dataset.image_dataset import BucketSelector
+from fizgig.krea2.patch_experiment import blind_archive, read, save
+from fizgig.krea2.patch_ratios import checksum, load_ratio, prepare_ratios
+from fizgig.krea2.patch_sampling import seed_for
+
+ARMS = ("Full", "Descending", "Crops", "Reinforced")
+EPOCHS = (10, 12, 16)
+PAIRS = (1, 4)
+
+
+def stage_view(arm, visit, position, seed):
+    if arm == "Full" or (arm == "Reinforced" and position % 10 == 5):
+        return "native"
+    start, length, scale = ((8, 2, 75) if visit.epoch < 10 else
+                            (10, 2, 50) if visit.epoch < 12 else (12, 4, 25))
+    rng = random.Random(seed_for(seed, visit.source, start, "staged"))
+    crop = arm != "Descending" and visit.epoch in rng.sample(range(start, start + length), length // 2)
+    if scale == 25:
+        return "detail" if crop else "small"
+    return f"crop{scale}" if crop else f"whole{scale}"
+
+
+def encode(driver, vae, image, mask=None):
+    latent, = driver.encode_images(vae, [np.array(image)])
+    if not torch.isfinite(latent).all():
+        raise ValueError("Nonfinite staged latent")
+    tensors = {"latent": latent.contiguous()}
+    if mask is not None:
+        weight = mask.resize(latent.shape[-2:][::-1], Image.Resampling.BOX)
+        if not weight.getbbox():
+            raise ValueError("Empty staged crop mask")
+        tensors["mask"] = torch.from_numpy(np.array(weight)).float()[None, None] / 255
+    return tensors
+
+
+@torch.no_grad()
+def prepare(root, review, driver):
+    start = perf_counter()
+    source = root.parent
+    prepare_ratios(root, review)
+    cfg = json.loads(read(source / "experiment.json"))
+    cache = source / "cache"
+    plan = json.loads(read(cache / "ready.json"))
+    path = cfg["models"]["krea2_vae"]
+    if checksum(Path(path)) != plan["vae"]:
+        raise ValueError("Pilot VAE changed")
+    info = dict(resume=checksum(source / "A/work/resume.pt"), offsets={}, validation=[])
+    vae = driver.load_vae(path, "cuda")
+    torch.manual_seed(plan["seed"])
+    dest = root / "views"
+    dest.mkdir()
+    for row in json.loads(read(source / "sources.json")):
+        item = plan["sources"][row["image"]]
+        index = item["index"]
+        image = Image.open(cache / str(index) / "native.png").convert("RGB")
+        if hashlib.sha256(image.tobytes()).hexdigest() != item["pixels"]:
+            raise ValueError("Changed native image")
+        mask = None
+        if item["mask"]:
+            if checksum(source / row["mask"]) != item["mask"]:
+                raise ValueError("Changed source mask")
+            mask = Image.open(source / row["mask"]).convert("L")
+        folder = dest / str(index)
+        folder.mkdir()
+        offsets = info["offsets"][str(index)] = {}
+        for scale in (75, 50):
+            size = tuple(max(16, round(n * (scale / 100)**.5 / 16) * 16) for n in image.size)
+            # Anchor each larger crop around the fixed quarter-area detail box.
+            x, y = [min(n - w, max(0, round((a + n/4 - w/2) / 16) * 16))
+                    for n, w, a in zip(image.size, size, item["origin"])]
+            box = x, y, x + size[0], y + size[1]
+            for crop in (False, True):
+                view = f"crop{scale}" if crop else f"whole{scale}"
+                pixels = image.crop(box) if crop else image.resize(size, Image.Resampling.LANCZOS)
+                weight = mask.crop(box) if crop and mask is not None else mask
+                save_file(encode(driver, vae, pixels, weight), str(folder / f"{view}.safetensors"))
+                offsets[view] = [x//8, y//8] if crop else [0, 0]
+        print(f"Prepared staged views {index+1}/{len(plan['sources'])}", flush=True)
+
+    # The original pilot used a common trigger when available. Reuse its exact conditioning.
+    captions = {s["caption"] for s in plan["sources"].values()}
+    seen = {s["pixels"] for s in plan["sources"].values()}
+    buckets = BucketSelector((1024, 1024), reso_steps=32)
+    if len(captions) == 1:
+        for name in json.loads(read(source / "selection.json"))["unused"]:
+            path = Path(cfg["folder"]) / name
+            if not path.is_file():
+                continue
+            with Image.open(path) as im:
+                pic = ImageOps.exif_transpose(im).convert("RGB")
+            size = tuple(map(int, buckets.get_bucket_resolution(pic.size)))
+            frame = ImageOps.fit(pic, size, method=Image.Resampling.LANCZOS)
+            key = hashlib.sha256(frame.tobytes()).hexdigest()
+            if key in seen:
+                continue
+            seen.add(key)
+            idx = len(info["validation"])
+            save_file(encode(driver, vae, frame), str(dest / f"validation-{idx}.safetensors"))
+            info["validation"].append(name)
+            if idx == 3:
+                break
+    info["files"] = {p.relative_to(dest).as_posix(): checksum(p) for p in dest.rglob("*.safetensors")}
+    info["prepare_seconds"] = perf_counter() - start
+    save(root / "stages.json", info)
+
+
+def continuation(root, config, resume):
+    data = load_ratio(root, config["plan"])
+    info = json.loads(read(root / "stages.json"))
+    if data["base"] != config["base"] or checksum(resume) != info["resume"]:
+        raise ValueError("Pilot base or epoch 8 resume checkpoint changed")
+    for name, signature in info["files"].items():
+        if checksum(root / "views" / name) != signature:
+            raise ValueError(f"Changed staged view {name}")
+    return info, data
+
+
+def step_loss(driver, model, visit, latent, cond, mask):
+    # Every stage uses the original visit sigma and a unit-variance draw for its actual grid.
+    noise = torch.randn(latent.shape, generator=torch.Generator().manual_seed(visit.noise_seed))
+    loss_fn = driver._block_local_training_loss if driver.global_replay else driver.loss_at
+    return loss_fn(model, latent, noise, torch.tensor([visit.sigma]), cond, loss_mask=mask)
+
+
+@torch.no_grad()
+def evaluate(driver, model, net, args, count, info, data, device):
+    root = args.output.parent.parent
+    model.eval()
+    if args.swap:
+        driver.block_swap_mode(model, True)
+    negative = load_file(str(root / "conditioning/prompt-0.safetensors"))
+    metrics = {}
+    for epoch in (8, *EPOCHS):
+        if epoch == 8 and args.arm != "Full":
+            continue
+        path = (args.cache.parent / "A/work" if epoch == 8 else args.output) / f"step-{epoch*count}.safetensors"
+        if net.load_trainable(str(path)) != len(net.parameters()) // 2:
+            raise ValueError("Incomplete staged export")
+        losses = {}
+        for i, name in enumerate(info["validation"]):
+            z = load_file(str(root / "views" / f"validation-{i}.safetensors"))["latent"].unsqueeze(0).to(device)
+            cond = load_file(str(args.cache / "0/cond.safetensors"))
+            noise = torch.randn(z.shape, generator=torch.Generator().manual_seed(1234+i))
+            losses[name] = float(driver.loss_at(model, z, noise, torch.tensor([.5]), cond))
+        metrics[epoch] = losses
+        if epoch == 8:
+            continue
+        for n in PAIRS:
+            seed = data["pairs"][n-1][2]
+            cond = load_file(str(root / "conditioning" / f"prompt-{n}.safetensors"))
+            print(f"Rendering {args.arm} epoch {epoch}, seed {seed}", flush=True)
+            z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5, neg_cond=negative)
+            if not torch.isfinite(z).all():
+                raise ValueError("Nonfinite staged preview")
+            save_file({"z": z.cpu().contiguous()}, str(args.output / f"{epoch}-{n}.safetensors"))
+    save(args.output / "validation.json", metrics)
+    shutil.copyfile(path, args.output.parent / (args.queue_name + ".safetensors"))
+
+
+def report(out, driver):
+    root, arm = out.parent, out.name
+    work = out / "work"
+    data = json.loads(read(root / "references.json"))
+    info = json.loads(read(root / "stages.json"))
+    cfg = json.loads(read(root.parent / "experiment.json"))
+    vae = driver.load_vae(cfg["models"]["krea2_vae"], "cuda")
+    steps = [json.loads(line) for line in read(work / "steps.jsonl").splitlines()]
+    if len(steps) != data["updates"]:
+        raise ValueError("Incomplete continuation")
+    samples = out / "sample"
+    samples.mkdir()
+    times = {}
+    previous = 0
+    for epoch in EPOCHS:
+        rows = [r for r in steps if previous < r["epoch"] <= epoch]
+        times[epoch] = dict(seconds=sum(r["seconds"] for r in rows), updates=len(rows),
+                            crops=sum(r["view"].startswith(("detail", "crop")) for r in rows),
+                            full=sum(r["view"] == "native" for r in rows))
+        previous = epoch
+        for n in PAIRS:
+            z = load_file(str(work / f"{epoch}-{n}.safetensors"))["z"]
+            driver.decode(vae, z, 1024, 1024).save(samples / f"{epoch}-{n}.png")
+    elapsed = steps[-1]["training_elapsed"]
+    shared = data["arms"]["A"]["training_elapsed"]
+    save(out / "result.json", dict(stages=times, continuation_seconds=elapsed, total_seconds=shared+elapsed,
+         peak_allocated=max(r["allocated"] for r in steps), peak_reserved=max(r["reserved"] for r in steps),
+         validation=json.loads(read(work / "validation.json")), export=checksum(work / f"step-{2*len(steps)}.safetensors")))
+    results = {a: json.loads(read(root / a / "result.json")) for a in ARMS if (root / a / "result.json").exists()}
+    for result in results.values():
+        for field in ("continuation", "total"):
+            result[field+"_savings_pct"] = 100*(1-result[field+"_seconds"]/results["Full"][field+"_seconds"])
+    save(root / "comparison.json", dict(source=data["source"], checkpoint=info["resume"], shared_seconds=shared,
+         prepare_seconds=info["prepare_seconds"], validation_images=info["validation"], arms=results,
+         pairs=[data["pairs"][n-1] for n in PAIRS]))
+    if len(results) < len(ARMS):
+        return
+
+    def image(label, i):
+        n = PAIRS[i-1]
+        if label == "Epoch8":
+            path = root / "conditioning" / f"A-{n}.png"
+        else:
+            group, epoch = label.split("-")
+            path = root / group / "sample" / f"{epoch}-{n}.png"
+        with Image.open(path) as im:
+            return im.copy()
+
+    labels = ["Epoch8"] + [f"{a}-{e}" for a in ARMS for e in EPOCHS]
+    blind_archive(root, [data["pairs"][n-1] for n in PAIRS], labels, image)

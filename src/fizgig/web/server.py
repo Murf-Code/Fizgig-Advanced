@@ -2376,7 +2376,9 @@ def _start_patch_queue(body):
                 or (_run["proc"] is not None and _run["proc"].poll() is None)):
             raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
     output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
-    if body.get("ratios"):
+    if body.get("staged"):
+        jobs = patch_queue.staged_batch(folder, output)
+    elif body.get("ratios"):
         jobs = patch_queue.ratio_batch(folder, output)
     elif body.get("review"):
         jobs = patch_queue.comparison(folder, output)

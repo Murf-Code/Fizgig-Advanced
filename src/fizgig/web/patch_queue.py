@@ -54,6 +54,8 @@ def batch(folder, output, models, values, trigger):
 
 def launch_plan(item, repo):
     pilot = item["pilot"]
+    if pilot.get("experiment") == "staged":
+        return staged_plan(item, repo)
     if pilot.get("experiment") == "patch-ratios":
         return ratio_plan(item, repo)
     if pilot.get("experiment") == "patch-review":
@@ -128,11 +130,7 @@ def comparison(folder, output):
 
 def ratio_batch(folder, output):
     source, cfg = _completed_pilot(folder, output, "ABC")
-    review = next((p for p in sorted(source.glob("Review-*"), reverse=True)
-                   if all((p / f).is_file() for f in ("prompt-sources.json", "images.zip",
-                                                       "review.json", "unblind-key.json"))), None)
-    if review is None:
-        raise ValueError("Run Compare FaPS exports with dataset tags first. Keep its complete Review folder.")
+    review = tagged_review(source)
     tag = time.strftime("Ratios-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     root = source / tag
     jobs = []
@@ -171,3 +169,55 @@ def ratio_plan(item, repo):
         Stage("FaPS ratio report", base + ["queue-report", str(root), arm, item["lora"]])])
     plan.console.append(f"FaPS {arm} · fixed crops · 8 epochs · using {pilot['review']} · {root}")
     return None, item["values"], plan
+
+
+def staged_batch(folder, output):
+    source, cfg = _completed_pilot(folder, output, "ABC")
+    review = tagged_review(source)
+    if not (source / "A/work/resume.pt").is_file():
+        raise ValueError("Select the original pilot with its epoch 8 A/work/resume.pt optimizer checkpoint.")
+    tag = time.strftime("Stages-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    jobs = []
+    for arm in ("Full", "Descending", "Crops", "Reinforced"):
+        name = f"{tag}-{arm}"
+        out = str(source / tag / arm)
+        values = dict(LORA_NAME=name, LORA_OUTPUT_DIR=out, MAX_TRAIN_EPOCHS=16, FAMILY_PRECISION="INT8",
+                      NETWORK_DIM=32, NETWORK_ALPHA=32, LEARNING_RATE=.00045, BLOCKS_SWAP=26,
+                      SEED=42, OPTIMIZER_TYPE="muon_me", BATCH_SIZE=1, KREA2_TRAINING_METHOD="Global replay",
+                      MASKED_TRAINING=cfg["masked"], FAMILY_EMA="Off", SAMPLE_WIDTH=1024, SAMPLE_HEIGHT=1024,
+                      SAMPLE_STEPS=28)
+        jobs.append(dict(id=uuid.uuid4().hex[:10], family="krea2", lora=name, output_dir=out, values=values,
+                         image_folder=folder, queued_at=time.strftime("%Y-%m-%d %H:%M"),
+                         pilot=dict(experiment="staged", arm=arm, root=str(source / tag), review=review.name)))
+    return jobs
+
+
+def staged_plan(item, repo):
+    pilot = item["pilot"]
+    root, arm = Path(pilot["root"]), pilot["arm"]
+    source, out = root.parent, root / arm
+    if arm not in ("Full", "Descending", "Crops", "Reinforced") or str(out) != item["output_dir"] or out.exists():
+        raise ValueError("Invalid or already used continuation destination.")
+    base = [sys.executable, "-u", str(Path(repo) / "scripts" / "krea2_patch_pilot.py")]
+    plan = LaunchPlan(dirs=[str(out)])
+    if arm == "Full":
+        plan.stages.append(Stage("Prepare resolution stages", base + ["stage-prepare", str(root), pilot["review"]]))
+    elif not (root / "Full/result.json").is_file():
+        raise ValueError("The full-resolution continuation must finish first.")
+    cfg = json.loads((source / "experiment.json").read_text(encoding="utf8"))
+    plan.stages.extend([
+        Stage("FaPS training", base + ["train", str(source / "cache"), cfg["models"]["krea2_raw_dit"],
+                                       arm, str(out / "work"), "--resume", str(source / "A/work/resume.pt"),
+                                       "--queue-name", item["lora"]]),
+        Stage("Retention report", base + ["stage-report", str(out)])])
+    plan.console.append(f"Epochs 9–16 · {arm} · from A epoch 8 · {root}")
+    return None, item["values"], plan
+
+
+def tagged_review(source):
+    review = next((p for p in sorted(source.glob("Review-*"), reverse=True)
+                   if all((p / f).is_file() for f in ("prompt-sources.json", "images.zip",
+                                                       "review.json", "unblind-key.json"))), None)
+    if review is None:
+        raise ValueError("Run Compare FaPS exports with dataset tags first. Keep its complete Review folder.")
+    return review

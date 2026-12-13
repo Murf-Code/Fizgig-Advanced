@@ -130,3 +130,26 @@ Select Krea 2, the original image folder and the same output folder. Click **Tes
 Counts are per image. The original static draw order determines nested crop visits. All three new jobs start from the same base and use the pilot's original eight epochs, training captions, masks, noise fields, timesteps, crop coordinates and sample order. Each job reloads its exported adapter and renders six images at the two review captions and three seeds each. The results reuse 18 original images and add 18 renders. M, D and the untrained base are excluded.
 
 Look in the original pilot's new **Ratios-*** directory for **images.zip**, **comparison.json**, **prompt-sources.json** and **unblind-key.json**. Score each of the six shuffled sets before opening the key. Compare detail, overall framing and prompt adherence separately. Timing savings use training elapsed relative to A and exclude rendering. A failed job holds the queue. A fresh click after clearing incomplete jobs creates a new directory.
+
+## Crop captions for staged-resolution follow-up
+
+Reuse Fizgig's existing Crop Tool when preparing detail crops for the later staged-resolution experiments. Before training, pass each exact crop and its source image's original tag list to the vision model. Keep tags that meet the configured confidence threshold for that crop. Save the filtered tags alongside the crop and keep the original captions for whole-image views. Record the crop coordinates, confidence threshold and retained tags so a run can be reproduced without rescoring during training.
+
+To measure the effect of caption filtering, start both continuations from the same 1 MP checkpoint and match the resolution schedule, crop boxes and update count. Use inherited captions in one run and the prefiltered crop captions in the other. Compare both against the starting checkpoint for retention of identifying details and correct placement of those details. Record preprocessing time separately from training time.
+
+## Epoch 8 retention experiment
+
+Use **Test staged resolution** in Krea 2 Training with the same dataset and original pilot output selected and the queue empty. The latest completed two-caption dataset-tag review supplies the prompts and existing epoch 8 samples. Keep the original pilot cache, models, A/work/resume.pt, A/B/C exports, review embeddings and source folder. The ratio jobs are optional.
+
+Each job restores the original epoch 8 A weights, Muon-ME state and RNG position. Each continues independently for eight more epochs using the second cycle of the original matched source order and noise schedule. The shared 1 MP timestep distribution isolates the change in image size. Whole images and crops use the original training conditioning, including the original common trigger where applicable.
+
+| Continuation | Epochs 9–10 | Epochs 11–12 | Epochs 13–16 |
+| --- | --- | --- | --- |
+| Full | 1 MP | 1 MP | 1 MP |
+| Descending | 0.75 MP | 0.5 MP | 0.25 MP |
+| Crops | 0.75 MP | 0.5 MP | 0.25 MP |
+| Reinforced | 0.75 MP | 0.5 MP | 0.25 MP |
+
+Crops replaces half of each image's visits in each stage with fixed native-detail crops centered around the original detail region. Reinforced follows that same pattern with every tenth visit replaced by a full-resolution update starting at update five. Actual dimensions follow the aspect bucket rounded to a 16-pixel grid. C50 is provisional. The first matched tag review and available ratio samples favored it by mean pixel proximity to A. C100 had 192 updates in the supplied log but lacked a finished sample set.
+
+In Stages-* each job exports checkpoints at epochs 10, 12 and 16. Each checkpoint renders the first matched seed of each dataset caption at 1024 square. The blind archive contains 24 new images plus two reused starting references. Compare traits visible at epoch 8 against the control at each boundary. Distinguish loss of existing markings from slower improvement. Check the original loss, texture and composition separately. The comparison report includes measured training time with and without the shared phase, excluding previews and cache preparation. Per-stage seconds are sums of timed steps. Per-image fixed-noise loss uses sigma 0.5 on up to four distinct unused images at approximately 1 MP when a common training caption is available. An empty validation list means the comparison is visual only.

@@ -5837,7 +5837,7 @@ function showStoppingRun() {
   S.stopPending = true;
   const b = $("btnStop");
   if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
-  for(const id of ["btnStart","btnFaps","btnFapsReview","btnFapsRatios","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+  for(const id of ["btnStart","btnFaps","btnFapsReview","btnFapsRatios","btnStages","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
     const node=$(id);if(node)node.disabled=true;
   }
   for(const id of ["runBadge","runCardBadge"]){
@@ -5977,8 +5977,8 @@ async function pollRun(signal) {
   const moveBusy = !!(r.move && ["moving", "back", "moved"].includes(r.move.state));
   $("btnStart").disabled = live || moveBusy || !!S.starting || ctxKind() === "run";
   $("btnFaps").style.display = S.family === "krea2" && !S.editQueue && ctxKind() !== "run" ? "" : "none";
-  $("btnFapsRatios").style.display = $("btnFapsReview").style.display = $("btnFaps").style.display;
-  $("btnFapsRatios").disabled = $("btnFapsReview").disabled = $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
+  $("btnStages").style.display = $("btnFapsRatios").style.display = $("btnFapsReview").style.display = $("btnFaps").style.display;
+  $("btnStages").disabled = $("btnFapsRatios").disabled = $("btnFapsReview").disabled = $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
   startResumeNote(live);
   // Pause, pressed again while the pause waits for the epoch's end: Save & stop - a restore point after the current
   // step, then the run stops (a fine-tune stops at whole rotations only: it just waits)
@@ -25096,14 +25096,14 @@ function wire() {
   $("outFrom").addEventListener("change", renderOutputs);
   $("outTo").addEventListener("change", renderOutputs);
   $("btnStart").addEventListener("click", () => start("/api/start"));
-  for (const button of [$("btnFaps"), $("btnFapsReview"), $("btnFapsRatios")]) button.addEventListener("click", async () => {
+  for (const button of [$("btnFaps"), $("btnFapsReview"), $("btnFapsRatios"), $("btnStages")]) button.addEventListener("click", async () => {
     if (S.starting) return;
     const label = button.textContent;
     S.starting = true;
     button.disabled = true;
     button.textContent = "Queuing FaPS…";
     try {
-      const r = await api("/api/queue/faps", {...runBody(), review:button.id === "btnFapsReview", ratios:button.id === "btnFapsRatios"});
+      const r = await api("/api/queue/faps", {...runBody(), review:button.id === "btnFapsReview", ratios:button.id === "btnFapsRatios", staged:button.id === "btnStages"});
       showProblems(r.problems || (r.error ? [r.error] : []));
       if (r.ok) {
         if (S.viewJob) viewJob(null);
