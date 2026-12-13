@@ -159,3 +159,29 @@ def test_fp16_real_krea_optimizer_updates(kind, args, lr, method, monkeypatch):
         assert all(torch.isfinite(p).all() for p in ps)
     assert tx.committed_updates == 3
     assert any(not torch.equal(p, old) for p, old in zip(ps, before))
+
+
+@pytest.mark.parametrize("blockwise", [False, True])
+def test_native_krea_fp8_projection_preserves_small_scales(blockwise):
+    from fizgig.krea2.fp8_optimization_utils import apply_fp8_monkey_patch
+    from fizgig.krea2.utils import _make_krea2_comfy_fp8_split_hook
+
+    model = torch.nn.Sequential(torch.nn.Linear(4, 2, bias=False))
+    weights = torch.full((2, 4), 448.).to(torch.float8_e4m3fn)
+    scale = torch.full((2, 2, 1) if blockwise else (2,), 1e-9, dtype=torch.float32)
+    hook = _make_krea2_comfy_fp8_split_hook(torch.float16, expected={"0.weight"})
+    keys, values = hook("0.weight_scale", scale)
+    assert keys == ["0.scale_weight"] and values[0].dtype == torch.float32
+    state = {"0.weight": weights, keys[0]: values[0]}
+    apply_fp8_monkey_patch(model, state, compute_dtype=torch.float16)
+    model.requires_grad_(False)
+    model.load_state_dict(state, assign=True)
+    assert model[0].weight.dtype == torch.float8_e4m3fn
+    assert model[0].scale_weight.dtype == torch.float32
+    x = torch.full((3, 4), 100., dtype=torch.float16, requires_grad=True)
+    expected = (weights.float() * 1e-9).half()
+    y = model(x)
+    assert torch.equal(y, torch.nn.functional.linear(x, expected))
+    assert (y > 0).all() and y.dtype == torch.float16
+    y.sum().backward()
+    assert torch.equal(x.grad, torch.ones_like(y) @ expected)
