@@ -2342,7 +2342,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     # completed pass proved, and takes the new ones when the Training stage starts (in _run_stages)
     recaching = resuming and _rebuilding_cache(plan)
     with _lock:
-        _run.update(state="starting", stage="", patch_pilot=bool(pilot), lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
+        _run.update(state="starting", stage="", progressive_step=None, patch_pilot=bool(pilot), lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
                     training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
@@ -2526,6 +2526,12 @@ def _resume_failed_before_training(out_dir):
         return _run["state"] == "paused"
 
 
+_PROGRESSIVE_STEP = re.compile(
+    r"\[FaPS\] Stage (?P<stage>\d+) · (?P<mp>\d+(?:\.\d+)?) MP · (?P<optimizer>Polaris-ME|Muon-ME) · "
+    r"LR (?P<lr>[0-9.eE+-]+) · (?P<swap>\d+) blocks swapped"
+)
+
+
 def _run_stages(stages, out_dir):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
@@ -2612,7 +2618,10 @@ def _run_stages(stages, out_dir):
         for line in proc.stdout:
             append_log(line)
             if pilot_run and line.startswith("[FaPS] "):
+                placement = _PROGRESSIVE_STEP.fullmatch(line.strip())
                 with _lock:
+                    if placement and stage.name == "FaPS training":
+                        _run["progressive_step"] = placement.groupdict()
                     _run["progress"] = {**(_run.get("progress") or _progress_dict({})),
                                         "note": line.removeprefix("[FaPS] ").strip()}
                 continue  # Phase messages have their own format and must not replace training counts.

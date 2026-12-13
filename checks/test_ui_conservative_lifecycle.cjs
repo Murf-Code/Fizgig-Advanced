@@ -115,6 +115,17 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(box._summaryView.body,body);assert.equal(box.rebuilds,1);
   S.rsSpec=false;render();assert.ok(!box.contains(full));
   S.rsSpec=true;render();assert.notEqual(box._summaryView.full,full);
+  Object.assign(S.run.values,{FAPS_PROGRESSIVE:true,BLOCKS_SWAP:26,DATASET_MEGAPIXELS:1});
+  S.run.progressive_step={stage:"3",mp:"0.25",optimizer:"Muon-ME",lr:"0.00045",swap:"19"};
+  render();
+  const cells=()=>box._summaryView.liveSections[2].children[1].children.map(c=>c.children[1].textContent);
+  assert.match(cells()[2],/Stage 3 · 0.25 MP/);
+  assert.equal(cells()[3],"Muon-ME · LR 0.00045");
+  assert.equal(cells()[5],"block swap 19");
+  S.run.progressive_step.swap="18";
+  render();
+  assert.equal(cells()[5],"block swap 18");
+  assert.equal(S.run.values.BLOCKS_SWAP,26);
   S.run.lora="another";render();assert.equal(box.rebuilds,2);assert.notEqual(box._summaryView.body,body);
   console.log("Run summary preserves full spec and selection nodes across live refresh, fold and elapsed changes.");
 })();

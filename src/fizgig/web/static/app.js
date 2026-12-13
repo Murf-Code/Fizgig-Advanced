@@ -6620,6 +6620,7 @@ function runSummary() {
   }
   if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=true;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
+  const current = v.FAPS_PROGRESSIVE && r.progressive_step;
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
     return h ? `${h}h ${m}m` : `${m}m ${sec % 60}s`; };
@@ -6629,7 +6630,7 @@ function runSummary() {
   const fam=(S.schema.families.find(f=>f.key===r.family)||{}).display_name||r.family;
   // Use the rendered time strings, not the continuously changing wall clock.
   // Fold/spec changes and every input used by the existing summary invalidate it.
-  const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,
+  const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,current,
     live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec]);
   if(box._summarySignature===signature && box.firstElementChild){
     box.style.display="";
@@ -6655,7 +6656,7 @@ function runSummary() {
       live ? p.eta : (p.total_steps ? `${p.step} of ${p.total_steps}` : "")),
   ]);
   const lk = S.likeSummary;
-  const lrCell = cell("Learning rate", p.lr);
+  const lrCell = cell("Learning rate", current?.lr ?? p.lr);
   if (String(v.OPTIMIZER_TYPE || "").toLowerCase() === "automagic4") lrCell.title = "Automagic v4 sets its own " +
     "rate and slows each weight's step by how sensitive that weight is. This is its working rate: its rate times " +
     "that slowdown on average, so the weights' real movement. The epoch lines in the log give both parts.";
@@ -6678,13 +6679,14 @@ function runSummary() {
     cell("Model", fam + (v.FAMILY_PRECISION ? ` · ${first(v.FAMILY_PRECISION)}` : "")),
     cell("Dataset", String(r.image_folder || "").split(/[\\/]/).filter(Boolean).pop()),
     cell("Training", [v.MAX_TRAIN_EPOCHS ? `${v.MAX_TRAIN_EPOCHS} epochs` : "", p.total_steps ? `${p.total_steps} steps` : "",
-      `batch ${v.BATCH_SIZE || 1}`, v.DATASET_MEGAPIXELS ? `${v.DATASET_MEGAPIXELS} MP` : "",
+      `batch ${v.BATCH_SIZE || 1}`, current ? `Stage ${current.stage} · ${current.mp} MP` :
+      v.DATASET_MEGAPIXELS ? `${v.DATASET_MEGAPIXELS} MP` : "",
       v.STAGE_MP && v.STAGE_MP !== "Off" ? `${v.STAGE_MP} MP for the first ${v.STAGE_UNTIL || "30%"}` : ""].filter(Boolean).join(" · ")),
-    cell("Optimizer", [yes("FAMILY_FT") ? (v.FAMILY_FT_OPTIMIZER || "Adafactor (recommended)") : v.OPTIMIZER_TYPE,
+    cell("Optimizer", current ? `${current.optimizer} · LR ${current.lr}` : [yes("FAMILY_FT") ? (v.FAMILY_FT_OPTIMIZER || "Adafactor (recommended)") : v.OPTIMIZER_TYPE,
       yes("ADAPTIVE_LR") ? `Adaptive LR from ${v.LEARNING_RATE}` :
       v.LEARNING_RATE ? `from ${v.LEARNING_RATE}` : ""].filter(Boolean).join(" · ")),
     cell("Network", net.filter(Boolean).join(" · ")),
-    cell("Memory", [v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",
+    cell("Memory", [current ? `block swap ${current.swap}` : v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",
       v.GRADIENT_ACCUMULATION && String(v.GRADIENT_ACCUMULATION) !== "1" ? `accumulation ${v.GRADIENT_ACCUMULATION}` : ""]
       .filter(Boolean).join(" · ")),
   ], spec);

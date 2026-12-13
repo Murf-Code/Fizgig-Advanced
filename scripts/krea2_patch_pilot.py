@@ -181,6 +181,7 @@ def train(args, driver):
         visits, custom_steps = progressive_cache.visits_for(plan)
         placement = progressive.Placement()
         last_seconds = None
+        last_placement = None
         reclaim = args.output.parent / ".reclaim_now"
         boundaries = set()
         end = 0
@@ -327,6 +328,11 @@ def train(args, driver):
                         opt.zero_grad(set_to_none=True)
                         switch_seconds = swap_calibration.change_swap(driver, model, params, target, device)
                         print(f"{mp:g} MP · {target} swapped blocks · {switch_seconds:.2f}s", flush=True)
+                placement_now = (stage, mp, optimizer_name, opt.param_groups[0]["lr"], model.blocks_to_swap)
+                if placement_now != last_placement:
+                    print(f"[FaPS] Stage {stage} · {mp:g} MP · {optimizer_name} · "
+                          f"LR {opt.param_groups[0]['lr']} · {model.blocks_to_swap} blocks swapped", flush=True)
+                    last_placement = placement_now
             if combined:
                 view = views[step-offset-1]
             if profile and (combined or (step - 1) % per_epoch == 0):
