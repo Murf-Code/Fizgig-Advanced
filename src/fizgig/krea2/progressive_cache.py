@@ -16,6 +16,14 @@ from fizgig.krea2.patch_sampling import schedule, seed_for, shuffle_epoch
 from fizgig.krea2.staged_resolution import encode, encode_condition
 
 
+# Shared evaluation probe for both optimizer variants of the three-stage study.
+WOLF_PROMPT = (
+    "Ferwildir, solo, anthro, portrait, male, smiling, looking at viewer, vibrant colors, male focus, smile, "
+    "detailed fur, expressive eyes, white fur, wolf, cute, blue eyes, purple background, canine, side view, "
+    "fluffy, blue fur, purple fur, blue hair, spiky hair, upper body, watermark, confident expression, purple eyes"
+)
+
+
 def visits_for(plan):
     sources, seed, settings = plan["sources"], plan["seed"], plan["progressive"]
     epochs = settings["epochs"]
@@ -52,6 +60,14 @@ def prepare(root, driver):
     make_sources(root, cfg)
     rows = json.loads(read(root / "sources.json"))
     prompts = dataset_prompts(root, cfg, root, [seed, seed+1])
+    if [stage["mp"] for stage in settings["stages"]] == [1, .5, .25]:
+        probe_seed = 1236
+        prompts.append([WOLF_PROMPT, probe_seed])
+        path = root / "prompt-sources.json"
+        records = json.loads(read(path))
+        records.append(dict(source="User-supplied wolf prompt", caption=WOLF_PROMPT, seed=probe_seed))
+        save(path, records)
+        print(f"[FaPS] Added wolf comparison preview · seed {probe_seed}", flush=True)
     cache = root / "cache"
     cache.mkdir()
     sources = {r["image"]: dict(index=i, name=r["source"], caption=r["caption"], views={})

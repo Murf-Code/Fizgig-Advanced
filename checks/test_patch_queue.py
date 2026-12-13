@@ -766,4 +766,10 @@ def test_progressive_polaris_handoff(setup, cpu_pilot, fake_tagger, monkeypatch)
     archive, = folder.glob("FaPS-review-*.zip")
     with ZipFile(archive) as review:
         assert json.loads(review.read("progressive/result.json"))["stages"] == stages
+        probes = json.loads(review.read("progressive/prompt-sources.json"))
+        assert len(probes) == 3 and probes[-1]["seed"] == 1236
+        assert probes[-1]["caption"].startswith("Ferwildir, solo, anthro")
+        assert probes[-1]["caption"].endswith("watermark, confident expression, purple eyes")
+        assert any(name.endswith("_1236.png") for name in review.namelist())
+        assert b"Ferwildir" not in review.read("progressive/sources.json")
         assert not any(name.endswith((".safetensors", ".pt")) for name in review.namelist())
