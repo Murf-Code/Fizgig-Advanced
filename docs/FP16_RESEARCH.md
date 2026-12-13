@@ -262,3 +262,61 @@ qualified Auto selection and normal UI admission. The new harness covers
 a smoke subset; it does not yet test hold-out or staged training, compare
 matched BF16 trajectories, or certify sustained training quality. No actual
 GPU reports were available. Production admission must remain closed.
+
+
+## Krea 2 focused qualification — all LoRA features, no full fine-tune
+
+Scope narrowed by request to Krea 2, including LoRA and LoKR, excluding
+full fine-tuning. The existing production FP16 admission gate remains;
+internal desktop/CLI qualification is available under the existing opt-in.
+
+Changes in this pass:
+- Muon and Muon-ME: use FP32 normalization followed by bounded FP16
+  Newton-Schulz on NVIDIA CUDA devices below SM80. Native BF16 and
+  CPU-reference paths retain their historical arithmetic.
+- Trainable LoKR: FP32 Kronecker computations under FP16 execution, so
+  factor-gradient reductions cannot overflow before reaching FP32 masters.
+  This correctness path needs memory/throughput measurement.
+- Krea 2 native FP8 DiT and Qwen3-VL text encoder: keep FP8 codes, retain
+  scales in FP32 and convert otherwise BF16 weights to FP16. The FP16
+  projection reconstructs from FP32 before casting; avoid FP8 scaled-mm.
+- Text-fusion calibration uses the same run's precision-configured driver
+  for text encoding and optional renders (calibration fitting stays FP32).
+- On pre-Ampere CUDA the internal Krea 2 FP16 run explicitly logs an eager
+  fallback for unqualified compilation, instead of attempting unsupported
+  Triton compilation.
+
+CPU coverage added/expanded:
+- Standard and Global Replay real-graph updates for the CPU-compatible
+  built-in optimizer set, including paired ME variants, SOAP and Prodigy.
+- Selective ME optimizer continuation with serialized scaler, batches
+  1/2/4/8; masked prior and soft/hard masks, background thinning,
+  checkpoint recompute, training maps and weighted batched loss.
+- Actual FamilyLoRA native FP32 state and exported adapter reload,
+  LoRA/LoKR continuation, raw and guided miniature sampling.
+- Prompt and image-pair slider gradients, anchors, DOP, masked prior.
+- Turing Newton-Schulz reference and FP16 native FP8 small-scale regression.
+
+The CUDA primitive report now includes native Krea 2 FP8/NF4 projections
+and a case for every entry in the built-in optimizer catalog. Missing
+dependencies or unsupported kernels are recorded as failures; a small
+projection/optimizer test does not establish full-model compatibility or
+paging under memory pressure.
+
+Evidence: both the main Checks workflow (49110470148) and FP16 CPU workflow
+(49110470133) passed at f79a0a4f. The expanded Krea 2 suite was still running
+at audit; all later changes require fresh results. No real CUDA run was
+executed in this environment.
+
+Outstanding before claiming all Krea 2 user features qualified: real
+checkpoint and text/latent cache/preview loading on SM75 and BF16-capable
+control hardware; all base precision paths, ranks, optimizer recipes,
+training methods and batch sizes; actual block swap, H2D, reclaim,
+checkpointing and compilation; slider practice-bank, DOP, validation,
+text-fusion calibration, recaption, live sample overrides, queue/pause
+and resume, EMA, adaptive and scheduled LR, tag variants, staged
+resolutions, sharing (currently excluded from internal FP16 admission),
+and FP16 VRAM calibration/Auto selection. Run sustained quality and
+memory comparisons, on both Windows and Linux. The CPU suite covers
+miniature graphs and contracts, not the entirety of this full-model
+matrix. No full fine-tune work is required for this focused phase.
