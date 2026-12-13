@@ -61,7 +61,8 @@ def _make_krea2_comfy_fp8_split_hook(compute_dtype: "torch.dtype", expected=None
                 return [], None
             if value is None:
                 return [new_key], None
-            return [new_key], [_reshape_prequant_fp8_scale(value).to(compute_dtype)]
+            scale_dtype = torch.float32 if compute_dtype == torch.float16 else compute_dtype
+            return [new_key], [_reshape_prequant_fp8_scale(value).to(scale_dtype)]
         if expected is None:
             return None, None
         if name not in expected:
@@ -269,7 +270,11 @@ def load_krea2_dit(
             weight_transform_hooks=hooks,
             allow_prequantized_fp8=True,
         )
-        apply_fp8_monkey_patch(dit, sd, use_scaled_mm=False)
+        if dtype == torch.float16:
+            for key, value in sd.items():
+                if not key.endswith(".scale_weight") and value.dtype == torch.bfloat16:
+                    sd[key] = value.half()
+        apply_fp8_monkey_patch(dit, sd, use_scaled_mm=False, compute_dtype=dtype)
         if loading_device.type != "cpu":
             for key in sd.keys():
                 sd[key] = sd[key].to(loading_device)
@@ -299,7 +304,13 @@ def load_krea2_dit(
             quantization_mode="tensor" if (fp8_scaled and fp8_fast) else "block",
         )
         if fp8_scaled:
-            apply_fp8_monkey_patch(dit, sd, use_scaled_mm=False, fast=fp8_fast)
+            if dtype == torch.float16:
+                for key, value in sd.items():
+                    if key.endswith(".scale_weight"):
+                        sd[key] = value.float()
+                    elif value.dtype == torch.bfloat16:
+                        sd[key] = value.half()
+            apply_fp8_monkey_patch(dit, sd, use_scaled_mm=False, fast=fp8_fast, compute_dtype=dtype)
         if loading_device.type != "cpu":
             for key in sd.keys():
                 sd[key] = sd[key].to(loading_device)
