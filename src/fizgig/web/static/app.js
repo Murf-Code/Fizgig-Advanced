@@ -5144,13 +5144,13 @@ function executionPrecisionCard() {
   const sel = el("select", {class: "w-combo-lg", id: "pref_execution_precision"},
     el("option", {value: "auto", text: "Auto (Recommended)"}),
     el("option", {value: "bf16", text: "BF16"}),
-    el("option", {value: "fp16", text: S.internalFp16Enabled ? "FP16 (Compatibility — internal testing)" : "FP16 (Compatibility — research)"}));
+    el("option", {value: "fp16", text: "FP16 (Compatibility — experimental)"}));
   sel.value = S.set.execution_precision || "auto";
   const base = "Model execution precision, independent of INT8 / Refined INT4 / NF4 weight storage. ";
   const hint = el("div", {class: "field-hint"});
   const show = () => {
     hint.textContent = base + (sel.value === "fp16"
-      ? (S.internalFp16Enabled ? "Internal qualification is enabled. FP16 is experimental; Start and Resume require a supported NVIDIA CUDA GPU. Full fine-tuning and distributed training are not yet supported." : "FP16 is not yet qualified for live training on this branch; selecting it will prevent a normal run from starting.")
+      ? "FP16 is enabled on this testing branch. Start and Resume require a supported NVIDIA CUDA GPU. Full fine-tuning and distributed training are not yet supported."
       : "Auto currently preserves the existing BF16 training path. Queued and resumed runs retain their selection.");
   };
   show();
