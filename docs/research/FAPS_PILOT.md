@@ -271,3 +271,7 @@ The last job renders all seven exports with the same three seeds per original da
 ### Separate progressive placement update
 
 The same review's 32-image progressive run spent 55.6 seconds changing placement. Only Progressive resolution uses the new timing memory. It compares median step times within a resolution after two settling steps per eight-step window. A slowdown above 3% triggers a return to the best observed setting. On a grid change or manual VRAM reclaim, first return to 26 and sample free memory for three steps before reusing the remembered count. Low free memory invalidates the selection. The memory lasts for one run. These heuristics need GPU verification.
+
+### Training toolbar cleanup
+
+When adding or replacing a FaPS experiment, review the existing training buttons and remove unused or superseded shortcuts. Keep Start Training, Add to queue and active experiments easy to reach. Verify that users can still resume earlier runs and review their results before retiring a shortcut.
