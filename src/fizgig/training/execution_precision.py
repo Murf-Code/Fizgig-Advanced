@@ -127,6 +127,8 @@ class LossScaleTransaction:
         self.scaler = torch.amp.GradScaler(torch.device(device).type,
             init_scale=init_scale, growth_interval=growth_interval)
         self._phase = "idle"
+        self.committed_updates = 0
+        self.overflow_updates = 0
 
     def scale_loss(self, loss):
         if self._phase not in ("idle", "accumulating"):
@@ -161,6 +163,7 @@ class LossScaleTransaction:
         if not finite:
             self.scaler.update()
             optimizer.zero_grad(set_to_none=True)
+            self.overflow_updates += 1
             self._phase = "idle"
             return False
         self._phase = "prepared"
@@ -170,16 +173,24 @@ class LossScaleTransaction:
         if self._phase != "prepared":
             raise RuntimeError("No prepared optimizer update")
         self.scaler.update()
+        self.committed_updates += 1
         self._phase = "idle"
 
     def state_dict(self):
         if self._phase != "idle":
             raise RuntimeError("Cannot checkpoint an unsettled loss-scale window")
-        return self.scaler.state_dict()
+        return {**self.scaler.state_dict(), "committed_updates": self.committed_updates,
+                "overflow_updates": self.overflow_updates}
 
     def load_state_dict(self, state):
         if self._phase != "idle":
             raise RuntimeError("Cannot restore an unsettled loss-scale window")
         if not state:
             raise ValueError("Missing FP16 scaler state")
+        state = dict(state)
+        committed = state.pop("committed_updates", 0)
+        overflow = state.pop("overflow_updates", 0)
+        if any(type(n) is not int or n < 0 for n in (committed, overflow)):
+            raise ValueError("Invalid FP16 update counters")
         self.scaler.load_state_dict(state)
+        self.committed_updates, self.overflow_updates = committed, overflow
