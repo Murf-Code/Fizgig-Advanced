@@ -124,3 +124,34 @@ def test_checkpoint_guard_and_double_unscale():
     opt.step()
     tx.finish()
     assert tx.state_dict()["scale"] == 16.
+
+
+@pytest.mark.parametrize("on_cpu", [False, True])
+def test_overflow_leaves_ema_and_scheduler_at_last_committed_update(on_cpu):
+    from fizgig.training.ema import EMAWeights
+    params = _params()
+    network = torch.nn.ParameterList(params)
+    optimizer = torch.optim.AdamW(network.parameters(), lr=.001)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=.9)
+    ema = EMAWeights(network, decay=.98, on_cpu=on_cpu)
+    tx = LossScaleTransaction("cpu", init_scale=32.)
+    try:
+        assert _step(tx, optimizer, params, [1])
+        scheduler.step()
+        ema.update()
+        before = copy.deepcopy(ema.state_dict())
+        before_scheduler = copy.deepcopy(scheduler.state_dict())
+        # Reference caller contract: only committed updates advance EMA/scheduler.
+        if _step(tx, optimizer, params, [2], overflow=True):
+            scheduler.step()
+            ema.update()
+        assert ema.n == before["n"]
+        assert all(torch.equal(a, b) for a, b in zip(ema.shadow, before["shadow"]))
+        assert scheduler.state_dict() == before_scheduler
+        assert _step(tx, optimizer, params, [3])
+        scheduler.step()
+        ema.update()
+        assert ema.n == before["n"] + 1
+        assert scheduler.last_epoch == before_scheduler["last_epoch"] + 1
+    finally:
+        ema.close()

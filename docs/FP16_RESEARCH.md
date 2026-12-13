@@ -1,7 +1,7 @@
 # FP16 compatibility research
 
 Branch: FP16-Test-Branch, forked from the public fizgig-advanced branch.
-Status: Phase 1 reference primitives only. **No end-to-end training mode is enabled.**
+Status: Phase 2 CPU reference integration. **No end-to-end training mode is enabled.**
 Do not remove existing admission/qualification checks until real runs pass.
 
 ## Architecture contract
@@ -83,3 +83,40 @@ branch. Initial phase-1 CI: 12 passed (run 49101414299).
 
 Do not enable the live preference until trainer transaction integration, cache
 identity, queue snapshot/resume and the remaining family policies are qualified.
+
+## Verified CPU evidence — revision 11034a6
+
+* FP16 research workflow 49102694923: 25 precision/transaction/runtime tests and
+  115 Krea 2 replay tests passed. The latter includes 4 new FP16 cases.
+* Checks workflow 49102694897: all jobs passed, including core, stream,
+  remaining regressions and Windows WebView2 smoke.
+* ME optimizer workflow 49102694943: 392 passed, 1 skipped (overlaps replay).
+* PureSOAP workflow 49102694928: 164 passed.
+* These results qualify CPU reference paths and existing regressions, not a
+  CUDA FP16 training run. Subsequent added cases require their own CI result.
+
+## Remaining model-family audit
+
+The registry currently contains 15 family entries. Krea 2 has an explicit
+reference policy. The following families remain unqualified and must reject
+FP16 until the actual affected paths are adapted and tested:
+
+| Family entries | Precision-sensitive paths |
+| --- | --- |
+| Anima, Anima 2.9B | DiT loading, text cache, VAE, static helpers, FP32 residual path |
+| SDXL | UNet, CLIP/cache, existing FP32 VAE |
+| FLUX Klein, FLUX 3 | BF16 autocast, FP8/native checkpoint loading, reference latents |
+| Z-Image, Z-Image Base | DiT, text encoder and conditioning, shared INT8 encoder |
+| MOSS-Image | Delegated model/encoder loaders and kernels |
+| Qwen-Image 2.1 | Conditioning, timestep/latent casts and delegated loaders |
+| Fibo 2 | Qwen encoder, reference latents and delegated loaders |
+| MiniMax H3, MiniMax H3 Image | Native quantized compute, distillation, reference inputs, video/preview paths |
+| Vimoo | Video latent anchors and hardcoded BF16 casts |
+| ACE-Step | Model, text encoder, guide cache |
+
+The next CPU matrix extends existing packed LoRA + Muon-ME replay tests to
+FP16, including selective replay, batches 1/2/4/8, and reclaim; existing
+H2D ring simulations likewise exercise FP16. EMA and scheduler tests exercise
+the reference caller's overflow contract, not a claim that the live trainer
+already invokes that contract. Actual trainer integration, family adaptation,
+metadata/preferences and CUDA qualification remain open.
