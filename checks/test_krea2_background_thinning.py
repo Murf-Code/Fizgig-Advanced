@@ -131,7 +131,8 @@ def test_masked_prior_reuses_the_same_grid_and_single_batch_reports_per_image():
     assert info["per"].shape == (1,) and torch.equal(info["per"].mean(), batch_mean)
 
 
-def test_standard_checkpoint_backward_does_not_resample_tokens():
+@pytest.mark.parametrize("execution", ["bf16", "fp16"])
+def test_standard_checkpoint_backward_does_not_resample_tokens(execution):
     import copy
 
     latent, cond, mask = data()
@@ -139,6 +140,8 @@ def test_standard_checkpoint_backward_does_not_resample_tokens():
     checkpointed = copy.deepcopy(baseline)
     checkpointed.enable_gradient_checkpointing()
     driver = Krea2Driver()
+    from fizgig.training.execution_precision import ExecutionPolicy
+    driver.configure_execution(ExecutionPolicy(execution, execution))
     driver.set_options({"background_kept": .25})
     def step(model):
         g = gen()
@@ -187,7 +190,8 @@ def test_unsupported_options_throw_instead_of_silently_running_full():
 
 @pytest.mark.parametrize("method", ["global_replay", "selective_global_replay", "selective_global_replay_h2d"])
 @pytest.mark.parametrize("use_prior", [False, True])
-def test_thinned_replay_matches_standard_loss_and_gradients(method, use_prior):
+@pytest.mark.parametrize("execution", ["bf16", "fp16"])
+def test_thinned_replay_matches_standard_loss_and_gradients(method, use_prior, execution):
     import copy
     torch.manual_seed(7)
     latent, cond, raw = data()
@@ -195,6 +199,9 @@ def test_thinned_replay_matches_standard_loss_and_gradients(method, use_prior):
     standard = _tiny_dit(patch=2)
     model = copy.deepcopy(standard)
     direct, replay = Krea2Driver(), Krea2Driver()
+    from fizgig.training.execution_precision import ExecutionPolicy
+    direct.configure_execution(ExecutionPolicy(execution, execution))
+    replay.configure_execution(ExecutionPolicy(execution, execution))
     direct.set_options({"background_kept": .25})
     replay.set_options({"background_kept": .25, "training_method": method})
 
@@ -226,7 +233,7 @@ def test_thinned_replay_matches_standard_loss_and_gradients(method, use_prior):
                                    expected_block.mlp.gate.weight.grad, rtol=2e-2, atol=2e-3)
     with torch.no_grad():
         full, _ = replay.training_loss(model, latent, cond, gen(), loss_mask=mask)
-        baseline, _ = Krea2Driver().training_loss(model, latent, cond, gen(), loss_mask=mask)
+        baseline, _ = direct.training_loss(model, latent, cond, gen(), loss_mask=mask)
     assert torch.equal(full, baseline)
 
 
@@ -240,7 +247,8 @@ def test_equalize_per_picture_keeps_original_tokens():
 
 
 @pytest.mark.parametrize("method", ["standard", "global_replay", "selective_global_replay"])
-def test_thinned_batch_matches_standard_batch_objective(method):
+@pytest.mark.parametrize("execution", ["bf16", "fp16"])
+def test_thinned_batch_matches_standard_batch_objective(method, execution):
     import copy
     torch.manual_seed(7)
     latent, cond, raw = data()
@@ -250,6 +258,9 @@ def test_thinned_batch_matches_standard_batch_objective(method):
     direct_model = _tiny_dit(patch=2)
     model = copy.deepcopy(direct_model)
     direct, driver = Krea2Driver(), Krea2Driver()
+    from fizgig.training.execution_precision import ExecutionPolicy
+    direct.configure_execution(ExecutionPolicy(execution, execution))
+    driver.configure_execution(ExecutionPolicy(execution, execution))
     direct.set_options({"background_kept": .25})
     driver.set_options({"background_kept": .25, "training_method": method})
     a, b = gen(), gen()
