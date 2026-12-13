@@ -1765,7 +1765,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if desc.key == "krea2" and precision == "refined_int4" and refined_int4_on_demand:
         from fizgig.krea2.refined_int4_archive import ensure_local_archive
         from fizgig.krea2.refined_int4_loader import check_device
-        check_device(torch.device("cuda"))
+        check_device(torch.device("cuda"), driver.compute_dtype)
         qualification_recipe(family=desc.key, precision=precision, archive_path=refined_int4_archive,
             global_replay=global_replay, selective=selective_global_replay, optimizer=str(optimizer_type),
             swap=blocks_to_swap, auto_batch=batch_size_auto, auto_reclaim=auto_reclaim_vram,
@@ -1800,7 +1800,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         require_resume_base(saved_base, refined_base)
     if refined_base is not None:
         from fizgig.krea2.refined_int4_loader import check_device
-        check_device(torch.device("cuda"))
+        check_device(torch.device("cuda"), driver.compute_dtype)
         qualify_workload(network_dim, network_alpha, 1.0)
     selective_compensation = str((family_options or {}).get("selective_compensation", "")).strip().lower() in (
         "1", "true", "on", "yes")
@@ -2563,7 +2563,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     auto_reclaim=auto_reclaim_vram)
                 if refined_base is not None:
                     from fizgig.krea2.refined_int4_loader import check_device
-                    check_device(device)
+                    check_device(device, driver.compute_dtype)
                     state_arch += ":refined-int4-v1"
             if planned.get("fits") and planned.get("peak_gb") is not None and planned.get("free_gb") is not None:
                 headroom = planned["free_gb"] - planned["peak_gb"]
