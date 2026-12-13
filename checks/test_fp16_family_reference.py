@@ -138,3 +138,44 @@ def test_refined_reference_backend_selection(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: (7, 0))
     with pytest.raises(RuntimeError, match="SM75"):
         loader.check_device("cuda", torch.float16)
+
+
+def test_int8_fp16_fallback_keeps_fp32_weight_under_outer_autocast(monkeypatch):
+    from fizgig.modules import int8_train as mod
+
+    def unsupported(*args, **kwargs):
+        raise RuntimeError("forced unsupported INT8 kernel")
+
+    monkeypatch.setattr(torch, "_int_mm", unsupported)
+    x = torch.full((2, 64), 30000., dtype=torch.float16)
+    w = torch.full((4, 64), 127, dtype=torch.int8)
+    scale = torch.full((1, 4), 1e-10, dtype=torch.float32)
+    expected = (x.float() @ (w.float() * scale.t()).t()).half()
+    assert (expected > 0).all()
+    with torch.autocast("cpu", dtype=torch.float16):
+        actual = mod._Int8FrozenLinear.apply(x, w, scale, None)
+    assert torch.equal(actual, expected)
+
+
+def test_int8_fp16_rotated_backward_fallback_keeps_accumulator_fp32(monkeypatch):
+    from fizgig.modules import int8_train as mod
+
+    def unsupported(*args, **kwargs):
+        raise RuntimeError("forced unsupported INT8 kernel")
+
+    monkeypatch.setattr(torch, "_int_mm", unsupported)
+    x = torch.zeros(1, 64, dtype=torch.float16, requires_grad=True)
+    w = torch.zeros(64, 64, dtype=torch.int8)
+    scale = torch.ones(1, 64, dtype=torch.float32)
+    rotated = torch.full((64, 64), 127, dtype=torch.int8)
+    rotated_scale = torch.full((1, 64), .001, dtype=torch.float32)
+    dy = torch.zeros(1, 64, dtype=torch.float16)
+    dy[0, 0] = 1.
+    gh = dy.float() @ mod._hadamard(64, dy.device)
+    q, s = mod._quant_per_token(gh)
+    expected = ((q.float() @ rotated.float().t()) * s * rotated_scale).half()
+    assert torch.isfinite(expected).all() and (expected > 0).all()
+    with torch.autocast("cpu", dtype=torch.float16):
+        y = mod._Int8FrozenLinear.apply(x, w, scale, None, rotated, rotated_scale)
+        y.backward(dy)
+    assert torch.equal(x.grad, expected)
