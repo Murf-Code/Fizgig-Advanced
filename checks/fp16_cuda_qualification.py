@@ -145,6 +145,80 @@ def optimizer_transaction(device):
     assert torch.isfinite(p).all() and not torch.equal(p, torch.ones_like(p))
 
 
+def krea_native_fp8(device):
+    from fizgig.krea2.fp8_optimization_utils import apply_fp8_monkey_patch
+    model = torch.nn.Sequential(torch.nn.Linear(64, 32, bias=False)).requires_grad_(False)
+    w = torch.full((32, 64), 448.).to(torch.float8_e4m3fn)
+    scale = torch.full((32, 1), 1e-9)
+    state = {"0.weight": w, "0.scale_weight": scale}
+    apply_fp8_monkey_patch(model, state, compute_dtype=torch.float16)
+    model.load_state_dict(state, assign=True)
+    model.to(device)
+    x = torch.full((23, 64), 100., dtype=torch.float16, device=device, requires_grad=True)
+    y = model(x)
+    ref = (w.float() * scale).half().to(device)
+    torch.testing.assert_close(y, F.linear(x, ref), rtol=.002, atol=1e-6)
+    assert (y > 0).all()
+    y.sum().backward()
+    torch.testing.assert_close(x.grad, torch.ones_like(y) @ ref, rtol=.002, atol=1e-6)
+
+
+def krea_nf4(device):
+    from bitsandbytes.functional import dequantize_nf4
+    from fizgig.modules.nf4 import apply_nf4_quantization
+    model = torch.nn.Sequential(torch.nn.Linear(128, 64, bias=False)).half().requires_grad_(False).to(device)
+    count = apply_nf4_quantization(model, target_keys=("0",), compute_device=device, compute_dtype=torch.float16)
+    assert count == 1 and model[0].weight.numel() == 0
+    x = torch.randn(23, 128, device=device, dtype=torch.float16, requires_grad=True)
+    y = model(x)
+    w = dequantize_nf4(model[0]._nf4_packed, model[0]._nf4_state).half()
+    torch.testing.assert_close(y, F.linear(x, w), rtol=.002, atol=.002)
+    y.backward(torch.ones_like(y))
+    torch.testing.assert_close(x.grad, torch.ones_like(y) @ w, rtol=.002, atol=.002)
+    assert torch.isfinite(x.grad).all()
+
+
+def optimizer_case(kind):
+    """Actual CUDA dispatch for every selectable built-in optimizer.
+
+    Missing dependencies are failures, not silently omitted tests. This
+    tests native update kernels and scaling, not paged memory pressure.
+    """
+    def run(device):
+        from fizgig.families.lora import _LoraLowp
+        from fizgig.training.optimizers import create_optimizer
+        from fizgig.training.optimizer_metadata import PAIR_OPTIMIZERS
+
+        gen = torch.Generator(device="cpu").manual_seed(21)
+        ps = [torch.nn.Parameter((torch.randn(shape, generator=gen) * .025).to(device))
+              for shape in ((64, 128), (128, 64))]
+        pairs = [tuple(ps)]
+        args = "compile=False" if kind in ("polora", "polaris_me") else ""
+        lr = 1. if kind in ("prodigy", "prodigyplus") else .02 if kind in PAIR_OPTIMIZERS else .00025
+        opt, label = create_optimizer(kind, pairs if kind in PAIR_OPTIMIZERS else ps, lr, args)
+        assert "fallback" not in label.lower()
+        tx = LossScaleTransaction(device, init_scale=16.)
+        x = torch.randn(32, 128, generator=gen).to(device, torch.float16)
+        initial = [p.detach().clone() for p in ps]
+        for step in range(4):
+            opt.zero_grad(set_to_none=True)
+            y = _LoraLowp.apply(x, *ps, 1.)
+            tx.scale_loss(y.float().square().mean()).backward()
+            if step == 1:
+                before = [p.detach().clone() for p in ps]
+                ps[0].grad[0, 0] = float("inf")
+                assert not tx.prepare(opt)
+                assert all(torch.equal(p, old) for p, old in zip(ps, before))
+                continue
+            assert tx.prepare(opt)
+            opt.step()
+            tx.finish()
+            assert all(torch.isfinite(p).all() for p in ps)
+        assert tx.committed_updates == 3 and tx.overflow_updates == 1
+        assert any(not torch.equal(p, old) for p, old in zip(ps, initial))
+    return run
+
+
 CASES = {
     "fp16_fp32_output_gemm": gemm,
     "attention_forward_backward": attention,
@@ -152,7 +226,12 @@ CASES = {
     "convrot_int8_forward_backward": convrot,
     "int8_forward_backward": int8,
     "amp_optimizer_transaction": optimizer_transaction,
+    "krea_native_fp8_forward_backward": krea_native_fp8,
+    "krea_nf4_forward_backward": krea_nf4,
 }
+
+from fizgig.training.optimizer_metadata import _CATALOG
+CASES.update({f"optimizer_{name}": optimizer_case(name) for name in _CATALOG})
 
 
 def git_revision():
