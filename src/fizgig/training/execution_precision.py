@@ -58,6 +58,29 @@ def resolve_execution_precision(requested, *, native_bf16, fp16_available,
     return ExecutionPolicy(requested, requested_mode)
 
 
+
+def resolve_run_execution(requested, device, *, qualification_run=False):
+    """Resolve the production contract or an explicit internal CUDA experiment.
+
+    Production admission stays closed to FP16. The research-only CLI route
+    lets internal operators collect real evidence without marking a workload
+    qualified or enabling FP16 in Preferences/queue launches.
+    """
+    from fizgig.execution_preferences import require_live_execution
+
+    if not qualification_run:
+        return ExecutionPolicy(require_live_execution(requested), "bf16")
+    requested = normalize_execution_precision(requested)
+    if requested != "fp16":
+        raise ValueError("Internal FP16 qualification requires explicit FP16 execution")
+    device = torch.device(device)
+    if (device.type != "cuda" or not torch.cuda.is_available()
+            or torch.version.hip is not None
+            or torch.cuda.get_device_capability(device) < (7, 5)):
+        raise RuntimeError("Internal FP16 qualification requires NVIDIA CUDA SM75 or later")
+    return ExecutionPolicy("fp16", "fp16")
+
+
 def bf16_bits_to_fp32(bits):
     """Interpret BF16 scale bits without requiring native BF16 arithmetic."""
     if bits.dtype != torch.int16:
