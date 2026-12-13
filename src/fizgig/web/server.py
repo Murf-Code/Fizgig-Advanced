@@ -2709,7 +2709,15 @@ def _run_stages(stages, out_dir):
     history.end(_run.get("history_id"), "paused" if paused else "finished", _run.get("progress"))
     push_notifications.emit("paused" if paused else "finished", _run.get("lora"))
     webqueue.on_run_ended("paused" if paused else "finished", _run.get("lora"), _queue_starter)
-    append_log(("\n⏸ Restore point saved and training stopped. Resume continues from it.\n" if _run.get("save_stop")
+    if pilot_run and not paused:
+        remaining = webqueue.status()["items"]
+        if remaining:
+            append_log(f"\n✔ {_run['lora']} complete. Next in queue · {remaining[0]['lora']} "
+                       f"({len(remaining)} remaining)\n")
+        else:
+            append_log(f"\n✔ {_run['lora']} complete. FaPS queue finished.\n")
+    else:
+        append_log(("\n⏸ Restore point saved and training stopped. Resume continues from it.\n" if _run.get("save_stop")
                 else "\n⏸ Paused. Resume continues from the saved state.\n") if paused else
                f"\n✔ Run complete. {_run['early_stop']}\n" if _run.get("early_stop") else "\n✔ Run complete.\n")
     from fizgig.web import helpers as _h
@@ -4603,6 +4611,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/run":
             with _lock:
                 r = {k: v for k, v in _run.items() if k != "proc"}
+                r["log_sequence"] = _log_n[0]
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
                 # Stop claims the run before taskkill/termination returns.
                 # Keep the UI in its pending state until the stage watcher

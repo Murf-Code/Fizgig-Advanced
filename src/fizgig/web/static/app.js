@@ -1310,11 +1310,21 @@ function trainingLogStatus() {
     badge.dataset.state=failed?"failed":live?"live":"unread";
     badge.textContent=failed?"Check log":S.logUnread&&(!visible||S.logFollowing===false)?"New output":live?"Live":"New output";
   }
-  if(status)status.textContent=S.logFollowing===false?"Follow paused":live?"Following output":"Latest output";
-  if(jump)jump.hidden=S.logFollowing!==false;
+  if(status){
+    const follow=S.logHeldNeedsClear ? "Waiting for selection to clear" :
+      S.logFollowing===false ? "Follow paused" : live ? "Following output" : "Latest output";
+    const run=S.run;
+    const arm=run?.patch_pilot && live ? run.lora?.split("-").pop() : "";
+    status.textContent=arm ? [arm,run.stage,follow].filter(Boolean).join(" · ") : follow;
+  }
+  if(jump)jump.hidden=S.logFollowing!==false && !S.logHeldNeedsClear;
 }
 function trainingLogJump() {
   const out=$("console");
+  if(S.logHeldNeedsClear && out && selTouches(out)) {
+    window.getSelection().removeAllRanges();
+    S.logQueue?.();
+  }
   S.logFollowing=true;S.logUnread=false;
   if(out&&trainingLogVisible())out.scrollTop=out.scrollHeight;
   trainingLogStatus();
@@ -5963,6 +5973,7 @@ async function pollRun(signal) {
   $("podStopText").textContent = ps.counting ? `Stopping this pod in ${ps.left} s so it stops billing.` : ps.note || "";
   const r = S.run, live = r.running || r.state === "starting";
   if (S.trainingLeafAwaitStart && live) { S.trainingLeafAwaitStart = false; trainingLeaf("training",{restore:false}); S.logFollowing=true; trainingOpenLog(true); }
+  recoverTrainingLog(next.log_sequence);
   trainingStartupRun(r);
   liveNote(live && ctxIsLiveRun());
   $("runPodNote").style.display = S.onPod && live ? "" : "none";     // a pod's run doesn't need this page open
@@ -6368,7 +6379,23 @@ for (const id of ["console", "capLog"]) {
 // the console is a run of text nodes: finished lines are appended and never rewritten, the line still being
 // drawn (a progress bar redraws itself with \r) is the last node, so a selection in older lines survives updates.
 // Lines wait only while a selection touches the live line, or a trim would cut into a selected node.
+function recoverTrainingLog(sequence) {
+  // The run poll can keep working even when a WebView stops delivering SSE.
+  if (!Number.isSafeInteger(sequence) || sequence <= S.logSince) {
+    S.logLag = null;
+    return;
+  }
+  const now = Date.now();
+  if (S.logLag?.cursor !== S.logSince) {
+    S.logLag = {cursor:S.logSince, since:now};
+  } else if (now - S.logLag.since >= 5000) {
+    S.logLag = null;
+    followLog();
+  }
+}
+
 function followLog() {
+  S.logSrc?.close();
   const src = S.logSrc = new EventSource(`/api/log?since=${S.logSince}&t=${encodeURIComponent(TOKEN)}`);
   const out = $("console");
   // the console as finished-line text nodes plus one live text node (a progress bar's latest state). Only the
@@ -6477,13 +6504,14 @@ function followLog() {
   S.logQueue = queue;   // the newest stream's: a reconnect replaces it
   if (!S.logCatchUp) { S.logCatchUp = true; document.addEventListener("selectionchange", () => S.logQueue && S.logQueue()); }
   src.onmessage = (e) => {
+    if (S.logSrc !== src) return;
     S.logSince = Number(e.lastEventId) || S.logSince;
     const line = JSON.parse(e.data);
     if (polFactorHidden(line)) return;    // the loss graph's "PoLoRA factor size" switch hides it in the log too
     hold(line);
     queue();
   };
-  src.onerror = () => { src.close(); if (S.logSrc === src) setTimeout(followLog, 3000); };
+  src.onerror = () => { src.close(); setTimeout(() => { if (S.logSrc === src) followLog(); }, 3000); };
 }
 
 // Shared allocations exist even without paging. Keep the sidebar quiet unless

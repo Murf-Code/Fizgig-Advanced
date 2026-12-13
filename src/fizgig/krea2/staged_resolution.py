@@ -196,6 +196,7 @@ def evaluate(driver, model, net, args, count, info, data, device):
         metrics[epoch] = losses
         if epoch in (8, 16):
             for i, probe in enumerate(info.get("rare", [])):
+                print(f"Rendering {args.arm} epoch {epoch} · rare tag {probe['tag']} · seed {probe['seed']}", flush=True)
                 cond = load_file(str(root / "views" / f"rare-{i}.safetensors"))
                 z = driver.generate(model, cond, 1024, 1024, steps=28, seed=probe["seed"], cfg=4.5, neg_cond=negative)
                 if not torch.isfinite(z).all():
@@ -227,6 +228,7 @@ def report(out, driver):
         raise ValueError("Incomplete continuation")
     samples = out / "sample"
     samples.mkdir()
+    print(f"Decoding {arm} previews and writing results to {out}", flush=True)
     arms = COMBINED if info.get("rare") else ARMS
     for epoch in ((8, 16) if arm == "Full" else (16,)):
         for i in range(len(info.get("rare", []))):

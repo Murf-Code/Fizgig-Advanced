@@ -147,3 +147,30 @@ rvClip().then(()=>console.log(JSON.stringify({decoded,maxDecoded,tracks,download
     else:
         expected = good + good[1:-1][::-1] if mode == "ping" else good
         assert r["downloaded"] == 1 and r["drawn"] == expected
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+def test_queued_run_recovers_stalled_stream_and_ignores_old_events():
+    script = HARNESS.split("const r = {};")[0] % (
+        _source("selTouches"), _source("trainingLogTone"), _source("followLog"))
+    script += _source("recoverTrainingLog") + r"""
+const assert = require("node:assert/strict");
+let now=0;
+Date.now=()=>now;
+const old=src;
+old.onmessage({data:JSON.stringify("StageB complete\n"), lastEventId:"21"});
+recoverTrainingLog(24);
+now=4900;
+recoverTrainingLog(24);
+assert.equal(src,old);
+now=5100;
+recoverTrainingLog(24);
+assert.notEqual(src,old);
+send("\u0000clear\n");
+src.onmessage({data:JSON.stringify("StageD training\n"),lastEventId:"24"});
+old.onmessage({data:JSON.stringify("stale\n"),lastEventId:"22"});
+tick();
+assert.equal(S.logSince,24);
+assert.equal(out.textContent,"StageD training\n");
+"""
+    subprocess.run(["node", "-e", script], check=True)
