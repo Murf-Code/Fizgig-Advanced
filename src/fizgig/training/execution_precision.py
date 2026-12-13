@@ -100,8 +100,50 @@ def fp16_matmul_fp32_output(a, b):
         raise ValueError("Expected two matrices")
     with torch.autocast(a.device.type, enabled=False):
         if a.is_cuda:
-            return torch.mm(a, b, out_dtype=torch.float32)
+            return _cuda_fp16_mm_fp32(a, b)
         return a.float() @ b.float()
+
+
+def _fp32_mm_tiled(a, b, *, scratch_bytes=32 * 2**20):
+    """Correctness fallback with bounded FP32 operand copies.
+
+    The FP32 result is unavoidable. Tile both output axes, including the
+    full contracted dimension, so no intermediate is rounded to FP16.
+    """
+    if scratch_bytes <= 0:
+        raise ValueError("GEMM scratch budget must be positive")
+    m, k = a.shape
+    _, n = b.shape
+    if m == 0 or n == 0 or k == 0:
+        return a.float() @ b.float()
+    # Bound the operand casts and output tile, except the irreducible
+    # single row/column when K alone exceeds the budget.
+    side = max(1, min(1024, scratch_bytes // (12 * max(k, 1))))
+    out = torch.empty((m, n), device=a.device, dtype=torch.float32)
+    for i in range(0, m, side):
+        aa = a[i:i + side].float()
+        for j in range(0, n, side):
+            out[i:i + side, j:j + side] = aa @ b[:, j:j + side].float()
+    return out
+
+
+def _cuda_fp16_mm_fp32(a, b):
+    """Prefer CUDA FP32-output GEMM; handle only unsupported API/kernel.
+
+    Older torch/cuBLAS builds can lack out_dtype on a supported FP16 GPU.
+    Do not mistake OOM, illegal access or other execution faults for this.
+    """
+    try:
+        return torch.mm(a, b, out_dtype=torch.float32)
+    except (TypeError, NotImplementedError):
+        pass
+    except RuntimeError as exc:
+        msg = str(exc).lower()
+        if not any(x in msg for x in ("not implemented", "not supported", "cublas_status_not_supported")):
+            raise
+    import logging
+    logging.getLogger(__name__).debug("FP32-output CUDA GEMM unavailable; using tiled FP32 reference")
+    return _fp32_mm_tiled(a, b)
 
 
 def rescale_int_accumulator(acc, a_scale, w_scale, dtype):
