@@ -1655,7 +1655,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
                  lr_boost=None, vram_margin_gb=0.3, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
                  caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
-                 batch_size_auto=False, execution_precision="auto"):
+                 batch_size_auto=False, execution_precision="auto", fp16_qualification_run=False):
     from fizgig.training.best_checkpoint import MODES as BEST_MODES
     best_checkpoint_mode = str(best_checkpoint_mode or "off").strip().lower()
     if best_checkpoint_mode not in BEST_MODES:
@@ -1724,10 +1724,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         raise RuntimeError(f"Background thinning needs masked {desc.display_name} {mode}, {batch_label}, "
                            "without Face Boost, DOP, shared training or slider data. Choose All to use these settings.")
     driver = desc.load_driver()
-    from fizgig.execution_preferences import require_live_execution
-    from fizgig.training.execution_precision import ExecutionPolicy
-    execution_precision = require_live_execution(execution_precision)
-    driver.configure_execution(ExecutionPolicy(execution_precision, "bf16"))
+    from fizgig.training.execution_precision import resolve_run_execution
+    policy = resolve_run_execution(execution_precision, "cuda", qualification_run=fp16_qualification_run)
+    if policy.needs_loss_scaling and (finetune or share_worker is not None):
+        raise RuntimeError("Internal FP16 qualification does not yet cover full fine-tuning or distributed sharing.")
+    driver.configure_execution(policy)
+    execution_precision = policy.requested
+    if fp16_qualification_run:
+        logger.warning("[execution] INTERNAL FP16 qualification; results are not production support")
     driver.set_options(dict(family_options or {}))      # before the data: an option may shape the dataset
     _method = str((family_options or {}).get("training_method", "") or "").strip()
     if desc.key == "krea2" and _method and not getattr(driver, "global_replay", False):
@@ -3616,7 +3620,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 },
                 "execution": {
                     "batch_size": int(bsz), "gradient_accumulation_steps": int(accum),
-                    "effective_batch_size": int(bsz * accum), "training_precision": "bf16",
+                    "effective_batch_size": int(bsz * accum), "training_precision": driver.execution_policy.resolved,
                     "base_precision": precision, "gradient_checkpointing": bool(gradient_checkpointing),
                     "checkpointed_blocks_off": int(gc_off_blocks), "blocks_to_swap": int(blocks_to_swap),
                     "torch_compile": bool(active_block_compile()),
@@ -3669,7 +3673,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     steps=_steps, steps_per_epoch=steps_per_epoch,
                     max_steps=steps_per_epoch * max_train_epochs, num_images=group.num_train_items,
                     scheduler=_sched, warmup_steps=lr_warmup_steps, resolution=_res,
-                    buckets=_buckets, mixed_precision="bf16", base_precision=precision,
+                    buckets=_buckets, mixed_precision=driver.execution_policy.resolved, base_precision=precision,
                     base_model=dit_path, datasets=group.datasets,
                     training_method=(_fo.get("training_method") if desc.key == "krea2" else None),
                     selective_block_check=selective_global_replay,
@@ -5823,6 +5827,7 @@ def setup_parser():
                    help="base precision: bf16, int8 (8-bit, int8 matmuls), nf4 (4-bit) or auto (fits free VRAM)")
     p.add_argument("--execution_precision", choices=("auto", "bf16", "fp16"), default="auto",
                    help="Execution precision, independent of base weight storage. FP16 is not yet live-qualified.")
+    p.add_argument("--fp16_qualification_run", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--refined_int4_archive", default=None, help="Locked local archive for fixed-recipe qualification")
     p.add_argument("--refined_int4_on_demand", action="store_true", help="Fetch the locked archive only if selected for training")
     p.add_argument("--legacy_krea2_auto_nf4", action="store_true",
@@ -6106,7 +6111,7 @@ def main():
         parser.error(str(exc))
     train_family(
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
-        execution_precision=a.execution_precision,
+        execution_precision=a.execution_precision, fp16_qualification_run=a.fp16_qualification_run,
         refined_int4_archive=a.refined_int4_archive, refined_int4_on_demand=a.refined_int4_on_demand,
         legacy_krea2_auto_nf4=a.legacy_krea2_auto_nf4,
         blocks_to_swap=a.blocks_to_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
