@@ -2559,7 +2559,7 @@ def _run_stages(stages, out_dir):
         append_log("\n■ Stopped before the first stage started.\n")
         return
     push_notifications.emit("started", _run.get("lora"))
-    for stage in stages:
+    for stage_index, stage in enumerate(stages, 1):
         with _lock:
             if _run["state"] == "stopped":
                 # The watcher still owns the old, exited process until the
@@ -2580,7 +2580,9 @@ def _run_stages(stages, out_dir):
                     history.set_values(_run.get("history_id"), _run.get("values") or {})
             if str((_run.get("progress") or {}).get("note") or "").startswith("Caching"):
                 _run["progress"] = None          # the last stage's cache count isn't this stage's
-        append_log(f"\n▶ {stage.name}\n")
+        stage_started = time.monotonic()
+        heading = f"Stage {stage_index}/{len(stages)} · {stage.name}" if pilot_run else stage.name
+        append_log(f"\n▶ {heading}\n")
         try:
             with _lock:
                 # Atomically claim the next stage and its subprocess. Stop must
@@ -2609,6 +2611,11 @@ def _run_stages(stages, out_dir):
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
             append_log(line)
+            if pilot_run and line.startswith("[FaPS] "):
+                with _lock:
+                    _run["progress"] = {**(_run.get("progress") or _progress_dict({})),
+                                        "note": line.removeprefix("[FaPS] ").strip()}
+                continue  # Phase messages have their own format and must not replace training counts.
             previous_activity = activity.current
             if activity.consume(line):
                 with _lock:
@@ -2685,6 +2692,8 @@ def _run_stages(stages, out_dir):
             if not _resume_failed_before_training(out_dir):
                 failed()
             return
+        if pilot_run:
+            append_log(f"✔ {stage.name} finished · {time.monotonic() - stage_started:.1f}s\n")
         if stage.name == "Training":
             _consume_resumed_pause(out_dir)
         if "cach" in stage.name.lower():
@@ -2707,6 +2716,8 @@ def _run_stages(stages, out_dir):
             _run.update(proc=None, stage="", resume="", resume_mode="",
                         first_stage_pending=False, stop_before_spawn=False)
         else:
+            if pilot_run and not paused:
+                _run["progress"] = {**(_run.get("progress") or _progress_dict({})), "percent": 100.0, "note": ""}
             _run.update(state="paused" if paused else "completed", proc=None, stage="", ended_at=time.time(),
                         first_stage_pending=False, stop_before_spawn=False)
     if stopped:

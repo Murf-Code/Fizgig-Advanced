@@ -1,4 +1,7 @@
 """Opt-in Krea 2 patch pilot. Run from a Fizgig environment, see docs/research/FAPS_PILOT.md."""
+if __name__ == "__main__":
+    print("[FaPS] Starting worker · importing training libraries", flush=True)
+
 import argparse
 from dataclasses import asdict
 import gc
@@ -22,11 +25,20 @@ from fizgig.krea2.patch_sampling import Visit, pixel_views, ratio_view, schedule
 from fizgig.training.muon_me import MuonME
 
 
-def digest(path):
+def digest(path, label=None):
+    elapsed_at = started = perf_counter()
+    total = path.stat().st_size if label else 0
+    done = 0
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(4 << 20), b""):
             h.update(chunk)
+            if label:
+                done += len(chunk)
+                now = perf_counter()
+                if now - elapsed_at >= 10:
+                    print(f"[FaPS] {label} · {done:,}/{total:,} bytes read · {now - started:.0f}s elapsed", flush=True)
+                    elapsed_at = now
     return h.hexdigest()
 
 
@@ -155,11 +167,16 @@ def train(args, driver):
     sweep = retention or args.arm in reinforcement.RATES
     continuing = args.arm in staged.ARMS + staged.COMBINED
     ratio = args.arm in ("C25", "C75", "C100")
-    for name, checksum in plan["files"].items():
+    print(f"[FaPS] {args.arm} · Verifying cached latents and text conditioning", flush=True)
+    last_check = perf_counter()
+    for index, (name, checksum) in enumerate(plan["files"].items(), 1):
         if (ratio or continuing) and name.startswith("prompt-"):
             continue  # Replaced by the verified dataset-tag review embeddings.
         if digest(args.cache / name) != checksum:
             raise ValueError(f"cache changed: {name}")
+        if perf_counter() - last_check >= 10:
+            print(f"[FaPS] Checked cache inventory · {index}/{len(plan['files'])} entries", flush=True)
+            last_check = perf_counter()
     if custom:
         visits, custom_steps = progressive_cache.visits_for(plan)
         placement = progressive.Placement()
@@ -183,6 +200,7 @@ def train(args, driver):
         stage_info["reinforcement"] = True
         stage_info["retention"] = retention
         stage_data = dict(pairs=[(i, *p) for i, p in enumerate(plan["prompts"], 1)])
+        print("[FaPS] Verifying reinforcement and holdout latents", flush=True)
         for name, signature in stage_info["files"].items():
             if digest(stage_root / "views" / name) != signature:
                 raise ValueError(f"Changed reinforcement view {name}")
@@ -195,14 +213,16 @@ def train(args, driver):
         raise ValueError("step budget exceeds prepared schedule")
     limit = args.steps or len(visits)
     args.output.mkdir(parents=True, exist_ok=False)
-    config = dict(plan=digest(ready), base=digest(args.dit), arm=args.arm,
+    print("[FaPS] Verifying base model on disk", flush=True)
+    config = dict(plan=digest(ready), base=digest(args.dit, "Verifying base model"), arm=args.arm,
                   rank=args.rank, lr=args.lr, swap=args.swap, method=args.method,
                   precision="int8", optimizer="MuonME", torch=str(torch.__version__))
     if sweep:
         config["stages"] = digest(stage_root / "stages.json")
         if args.resume:
             control = json.loads((stage_root / "Full16/result.json").read_text(encoding="utf8"))
-            if digest(args.resume) != control["checkpoint"]:
+            print("[FaPS] Verifying epoch 10 checkpoint on disk", flush=True)
+            if digest(args.resume, "Verifying epoch 10 checkpoint") != control["checkpoint"]:
                 raise ValueError("Changed epoch 10 fork")
     elif getattr(args, "queue_name", None) and args.arm not in ("A", "Progressive"):
         reference = json.loads((args.cache.parent / "A/work/config.json").read_text(encoding="utf8"))
@@ -218,6 +238,7 @@ def train(args, driver):
         stage_info, stage_data = staged.continuation(stage_root, config, args.resume)
     write(args.output / "config.json", config)
     device = torch.device("cuda")
+    print(f"[FaPS] Loading base model and setting up {args.swap} swapped blocks", flush=True)
     driver.set_options({"training_method": args.method})
     model, swapped = load_base(driver, str(args.dit), device, "int8", args.swap,
                                send_only=bool(args.swap and driver.global_replay))
@@ -235,6 +256,7 @@ def train(args, driver):
     opt = MuonME(params, lr=args.lr, weight_decay=.01)
     offset = 0
     if args.resume:
+        print("[FaPS] Restoring LoRA weights, optimizer and RNG state", flush=True)
         state = torch.load(args.resume, map_location="cpu", weights_only=True)
         expected_config = reference if continuing else config
         if sweep:
@@ -358,6 +380,7 @@ def train(args, driver):
             fork = sweep and step == reinforcement.FORK * per_epoch
             boundary = (custom and step in boundaries) or fork or (continuing and step == 10 * per_epoch)
             if boundary or step % (4 * per_epoch) == 0 or step == limit:
+                print(f"[FaPS] Saving checkpoint at step {step}/{limit}", flush=True)
                 net.save(str(args.output / f"step-{step}.safetensors"), {"ss_steps": step})
                 tmp = args.output / "pending.pt"
                 torch.save(dict(config=config, step=step, weights=dict(net.named_parameters()),
@@ -374,6 +397,7 @@ def train(args, driver):
             print(f'{view} steps: {step}/{limit} [00:00<{eta//60:02d}:{eta%60:02d}, {seconds:.3f}s/it, '
                   f'avr_loss={record["loss"]:.7g}, lr={args.lr}, gn={record["grad_norm"]:.5g}]', flush=True)
     if getattr(args, "queue_name", None):
+        print(f"[FaPS] Training updates complete · {limit-offset}/{limit-offset} this run", flush=True)
         from fizgig.krea2.patch_experiment import render
         opt.zero_grad(set_to_none=True)
         del opt, loss, latent, cond
@@ -443,6 +467,7 @@ def render_review(root, driver, models, reference, prompts, pairs, exports, grou
     from fizgig.families.quant import load_base
     from fizgig.krea2.patch_experiment import encode_prompts
 
+    print(f"[FaPS] Loading text encoder for {len(prompts)} review prompts", flush=True)
     encoder = driver.load_text_encoder(models["krea2_text_encoder"], "cuda")
     try:
         encode_prompts(driver, encoder, root, prompts)
@@ -454,6 +479,7 @@ def render_review(root, driver, models, reference, prompts, pairs, exports, grou
     device = torch.device("cuda")
     driver.set_options({"training_method": reference["method"]})
     swap = reference["swap"]
+    print("[FaPS] Loading base model for matched previews", flush=True)
     model, swapped = load_base(driver, models["krea2_raw_dit"], device, "int8", swap,
                                send_only=bool(swap and driver.global_replay))
     if swapped != swap:
@@ -470,9 +496,16 @@ def render_review(root, driver, models, reference, prompts, pairs, exports, grou
             raise ValueError(f"Incomplete adapter {group}")
         net.set_trainable_multiplier(0. if group == "base" else 1.)
         for n, (i, _, seed) in enumerate(pairs, 1):
-            print(f"FaPS review {j*len(pairs)+n}/{len(groups)*len(pairs)} · {group} · seed {seed}", flush=True)
+            preview = f"Preview {j*len(pairs)+n}/{len(groups)*len(pairs)} · {group} · seed {seed}"
+            print(f"[FaPS] Rendering {preview}", flush=True)
+
+            def on_step(i, total):
+                if i and i % 7 == 0:
+                    print(f"[FaPS] {preview} · denoising {i}/{total}", flush=True)
+
             cond = load_file(str(root / f"prompt-{i}.safetensors"))
-            z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5, neg_cond=negative)
+            z = driver.generate(model, cond, 1024, 1024, steps=28, seed=seed, cfg=4.5,
+                                neg_cond=negative, on_step=on_step)
             if not torch.isfinite(z).all():
                 raise ValueError("Nonfinite review preview")
             save_file({"z": z.cpu().contiguous()}, str(root / f"{group}-{n}.safetensors"))
@@ -603,6 +636,7 @@ def main():
     else:
         if args.rank < 1 or not 0 < args.lr < float("inf") or (args.steps is not None and args.steps < 1):
             parser.error("rank, learning rate and steps must be positive")
+        print(f"[FaPS] Loading Krea 2 trainer for {args.arm}", flush=True)
         train(args, KREA2.load_driver())
 
 

@@ -190,6 +190,7 @@ def evaluate(driver, model, net, args, count, info, data, device):
         print(f"Validating {args.arm} epoch {epoch} on {len(info['validation'])} holdouts", flush=True)
         losses = {}
         for i, name in enumerate(info["validation"]):
+            print(f"[FaPS] Validating {args.arm} epoch {epoch} · holdout {i+1}/{len(info['validation'])}", flush=True)
             z = load_file(str(root / "views" / f"validation-{i}.safetensors"))["latent"].unsqueeze(0).to(device)
             path_cond = (root / "views" / f"validation-{i}-cond.safetensors" if info.get("validation_tags")
                          else args.cache / "0/cond.safetensors")
@@ -215,6 +216,7 @@ def evaluate(driver, model, net, args, count, info, data, device):
             if not torch.isfinite(z).all():
                 raise ValueError("Nonfinite staged preview")
             save_file({"z": z.cpu().contiguous()}, str(args.output / f"{epoch}-{n}.safetensors"))
+    print(f"[FaPS] Saving validation results and final adapter for {args.arm}", flush=True)
     save(args.output / "validation.json", metrics)
     shutil.copyfile(path, args.output.parent / (args.queue_name + ".safetensors"))
 

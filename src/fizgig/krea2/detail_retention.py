@@ -34,7 +34,9 @@ def check(root):
     plan = load(ready)
     count = len(plan["sources"])
     cfg = load(source / "Full16/work/config.json")
+    print("[FaPS] Checking the shared epoch 10 checkpoint", flush=True)
     fork = checksum(source / "Full16/work/epoch10.pt")
+    print("[FaPS] Checking base model, text encoder and VAE fingerprints", flush=True)
     if (cfg["plan"] != checksum(ready) or cfg["stages"] != checksum(source / "stages.json")
             or cfg["base"] != checksum(Path(models["krea2_raw_dit"]))
             or plan["encoder"] != checksum(Path(models["krea2_text_encoder"]))
@@ -47,6 +49,7 @@ def check(root):
         work = source / arm / "work"
         result = load(work.parent / "result.json")
         epoch = FORK if label == "Epoch10" else END
+        print(f"[FaPS] Verifying saved control {label}", flush=True)
         digest = checksum(work / f"step-{epoch*count}.safetensors")
         if (load(work / "config.json") != {**cfg, "arm": arm} or result["checkpoint"] != fork
                 or (epoch == END and digest != result["export"])):
@@ -87,6 +90,7 @@ def render(root, driver, render_review):
         work = out / "work"
         epoch = FORK if label == "Epoch10" else END
         path = work / f"step-{epoch*count}.safetensors"
+        print(f"[FaPS] Checking review export {label} · {arm}", flush=True)
         digest = checksum(path)
         if load(work / "config.json") != {**cfg, "arm": arm} or study["exports"].get(label, digest) != digest:
             raise ValueError(f"Incompatible export for {label}")
@@ -123,16 +127,18 @@ def render(root, driver, render_review):
 def report(root, driver):
     study = load(root / "comparison.json")
     models = load(root.parent / "experiment.json")["models"]
+    print("[FaPS] Loading VAE for preview decoding", flush=True)
     vae = driver.load_vae(models["krea2_vae"], "cuda")
 
     def decode(label, n):
-        print(f"Decoding pair {n} · {label}", flush=True)
+        print(f"[FaPS] Decoding pair {n}/{len(study['pairs'])} · {label}", flush=True)
         z = load_file(str(root / f"{label}-{n}.safetensors"))["z"]
         return driver.decode(vae, z, 1024, 1024)
 
     blind_archive(root, study["pairs"], list(GROUPS), decode)
     target = root.parent.parent / f"FaPS-review-{root.name}.zip"
     tmp = target.with_suffix(".tmp")
+    print(f"[FaPS] Packaging samples, enlarged crops and logs · {target.name}", flush=True)
     with ZipFile(tmp, "x", compression=ZIP_DEFLATED) as out, ZipFile(root / "images.zip") as blind:
         for name in ("comparison.json", "unblind-key.json"):
             out.write(root / name, name)
@@ -158,6 +164,7 @@ def report(root, driver):
                     buf = io.BytesIO()
                     crop.resize((w, h), Image.Resampling.NEAREST).save(buf, "PNG")
                     out.writestr("details/" + name, buf.getvalue())
+    print("[FaPS] Verifying ZIP integrity", flush=True)
     with ZipFile(tmp) as archive:
         if archive.testzip():
             raise ValueError("Damaged retention ZIP")

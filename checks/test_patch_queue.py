@@ -82,6 +82,39 @@ def test_stage_failure_holds_pilot(setup, monkeypatch, tmp_path):
     assert queue.status()["held"] and server._run["state"] == "failed"
 
 
+def test_faps_phase_updates_preserve_training_counts(setup, monkeypatch, tmp_path):
+    lines = []
+    monkeypatch.setattr(server, "append_log", lines.append)
+    monkeypatch.setattr(server.history, "end", lambda *a: None)
+    monkeypatch.setattr(server.history, "feed_loss", lambda *a: None)
+    monkeypatch.setattr(server.push_notifications, "emit", lambda *a: None)
+    monkeypatch.setattr(queue, "on_run_ended", lambda *a: None)
+    from fizgig.web import pod_stop
+    monkeypatch.setattr(pod_stop, "maybe_start", lambda *a: None)
+
+    def training():
+        yield "[FaPS] Verifying base model on disk\n"
+        assert server._run["progress"]["note"] == "Verifying base model on disk"
+        yield "[training-progress] epoch 16/16 start step 360/384, 0/24 in epoch\n"
+        yield "detail steps: 384/384 [00:00<00:00, 3.00s/it, avr_loss=0.1]\n"
+
+    def previews():
+        yield "[FaPS] Rendering Preview 1/42\n"
+        progress = server._run["progress"]
+        assert progress["note"] == "Rendering Preview 1/42"
+        assert progress["step"] == 384 and progress["epoch_step"] == 24
+
+    streams = iter((training(), previews()))
+    monkeypatch.setattr(server, "_popen", lambda *a, **kw: SimpleNamespace(stdout=next(streams), wait=lambda: 0))
+    server._run.update(values={}, lora="Detail10", family="krea2", pause=False)
+    server._run_stages([SimpleNamespace(name=name, cmd=[]) for name in ("FaPS training", "FaPS matched previews")],
+                       str(tmp_path))
+    assert server._run["state"] == "completed"
+    assert server._run["progress"]["percent"] == 100
+    assert not server._run["progress"]["note"]
+    assert "Stage 2/2 · FaPS matched previews" in "".join(lines)
+
+
 @pytest.fixture
 def cpu_pilot(setup, monkeypatch):
     """Run generated commands through the real parser with a tiny CPU DiT and synthetic codecs."""
