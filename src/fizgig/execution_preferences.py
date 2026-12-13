@@ -68,3 +68,22 @@ def resume_execution_precision(requested, state_metadata):
         raise ValueError(f"Resume checkpoint uses {saved.upper()} execution, not {requested.upper()}. "
                          "Restore its execution setting or start from LoRA weights.")
     return saved
+
+
+def internal_fp16_enabled():
+    """Process-local developer opt-in, never a writable user preference."""
+    import os
+    return os.environ.get("FIZGIG_INTERNAL_FP16", "") == "1"
+
+
+def launch_execution_args(requested):
+    """Shared desktop/queue/cache command construction.
+
+    Only an explicitly opted-in internal process may pass the qualification
+    flag. Normal production admission is unchanged.
+    """
+    requested = normalize_execution_precision(requested)
+    if requested == "fp16" and internal_fp16_enabled():
+        return ["--execution_precision", "fp16", "--fp16_qualification_run"]
+    requested = require_live_execution(requested)
+    return [] if requested == "auto" else ["--execution_precision", requested]
