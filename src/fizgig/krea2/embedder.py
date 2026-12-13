@@ -287,16 +287,17 @@ def _load_qwen3_vl_model(
                 continue
             if k.endswith(_FP8_SCALE_SUFFIX):
                 fixed[k[: -len(_FP8_SCALE_SUFFIX)] + ".scale_weight"] = \
-                    _reshape_prequant_fp8_scale(v).to(dtype)
+                    _reshape_prequant_fp8_scale(v).to(torch.float32 if dtype == torch.float16 else dtype)
             else:
-                fixed[k] = v
+                # Native FP8 stays packed; unquantized BF16 weights follow FP16.
+                fixed[k] = v.half() if dtype == torch.float16 and v.dtype == torch.bfloat16 else v
         sd = fixed
         # Registers a scale_weight buffer on each quantised Linear and swaps in the dequantising
         # forward. Must run BEFORE load_state_dict, or the scale keys have nowhere to land and
         # come back as "unexpected". Only the language Linears carry scales, so the bf16 vision
         # tower is untouched by design.
         from fizgig.krea2.fp8_optimization_utils import apply_fp8_monkey_patch
-        apply_fp8_monkey_patch(model, sd, use_scaled_mm=False)
+        apply_fp8_monkey_patch(model, sd, use_scaled_mm=False, compute_dtype=dtype)
 
     info = model.load_state_dict(sd, strict=False, assign=True)
     # Qwen3-VL-4B ties the LM head to the input embeddings (tie_word_embeddings=true), so the
