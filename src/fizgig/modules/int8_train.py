@@ -29,6 +29,7 @@ Measured at Krea 2's main shape (M=1024, K=N=6144), RTX 5090:
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 
 import torch
 from fizgig.training.execution_precision import rescale_int_accumulator
@@ -76,7 +77,7 @@ def _hadamard(b, device):
 
 
 @torch.no_grad()
-def rotated_weight(w_i8_nk, w_scale_1n):
+def rotated_weight(w_i8_nk, w_scale_1n, *, fp16_safe=False):
     """(H W) for the backward, quantised per input column: (int8 (K, N) contiguous, fp32 scale (1, K)), or None when
     the layer has no Hadamard block. W = the dequantised (N, K) weight; H rotates its N (output) dimension."""
     n, k = w_i8_nk.shape
@@ -84,7 +85,8 @@ def rotated_weight(w_i8_nk, w_scale_1n):
     if not b:
         return None
     w = w_i8_nk.to(torch.float32) * w_scale_1n.reshape(-1, 1).to(torch.float32)        # (N, K)
-    hw = torch.einsum("ij,bjk->bik", _hadamard(b, w.device), w.view(n // b, b, k)).reshape(n, k)
+    with (torch.autocast(w.device.type, enabled=False) if fp16_safe else nullcontext()):
+        hw = torch.einsum("ij,bjk->bik", _hadamard(b, w.device), w.view(n // b, b, k)).reshape(n, k)
     del w
     q_kn, s_k1 = _quant_per_token(hw.t())                                                 # per input column
     return q_kn.contiguous(), s_k1.reshape(1, -1)
@@ -142,7 +144,10 @@ class _Int8FrozenLinear(torch.autograd.Function):
             # padding experiment look like a masking bug (see docs/PERF_ROADMAP.md), so say it
             # once rather than never.
             w = w_i8_nk.to(torch.float32) * w_scale_1n.reshape(-1, 1)
-            out = (x2d.to(torch.float32) @ w.t()).to(x.dtype)
+            # FP32 operands alone do not defeat an enclosing FP16 autocast.
+            # Keep this correctness fallback in FP32 until its final result.
+            with (torch.autocast(x.device.type, enabled=False) if x.dtype == torch.float16 else nullcontext()):
+                out = (x2d.to(torch.float32) @ w.t()).to(x.dtype)
             ctx._fell_back = True
             # Global write + logging are ONLY legal in eager: dynamo rejects a module-global
             # mutation inside an autograd.Function outright, and this branch is rare enough
@@ -171,12 +176,14 @@ class _Int8FrozenLinear(torch.autograd.Function):
         if rot_kn is not None:
             # the rotated INT8 backward (experimental): g @ W = (g H) @ (H W), both sides rounded to INT8
             n, b = g2d.shape[1], _block(g2d.shape[1])
-            gh = (g2d.to(torch.float32).view(-1, n // b, b) @ _hadamard(b, g2d.device)).view(-1, n)
+            with (torch.autocast(g2d.device.type, enabled=False) if grad_out.dtype == torch.float16 else nullcontext()):
+                gh = (g2d.to(torch.float32).view(-1, n // b, b) @ _hadamard(b, g2d.device)).view(-1, n)
             a_i8, a_scale = _quant_per_token(gh)
             del gh
             acc = _int_mm_padded(a_i8, rot_kn.t())
             if acc is None:              # no int8 matmul here: the same INT8 numbers, multiplied in fp32
-                acc = a_i8.to(torch.float32) @ rot_kn.t().to(torch.float32)
+                with (torch.autocast(g2d.device.type, enabled=False) if grad_out.dtype == torch.float16 else nullcontext()):
+                    acc = a_i8.to(torch.float32) @ rot_kn.t().to(torch.float32)
             grad_x = (acc.to(torch.float32) * a_scale * rot_s).to(grad_out.dtype)
             return grad_x.reshape(*ctx.orig_shape), None, None, grad_bias, None, None
         # bf16 backward: exact gradients. Dequantise in the COMPUTE dtype - an fp32 (K,N) copy of a 6144x6144 weight
@@ -208,7 +215,7 @@ def int8_train_forward(self: nn.Linear, x: torch.Tensor) -> torch.Tensor:
             rot = tuple(t.to(self.weight.device, non_blocking=True) for t in rot)
             self._int8_rot = rot
         elif rot is None and not getattr(self, "_int8_rot_none", False):
-            rot = rotated_weight(self.weight.data, self._int8_wscale)
+            rot = rotated_weight(self.weight.data, self._int8_wscale, fp16_safe=x.dtype == torch.float16)
             if rot is None:
                 self._int8_rot_none = True            # no Hadamard block for this size: the exact backward
             else:
