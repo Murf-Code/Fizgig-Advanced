@@ -23,12 +23,12 @@ jobs:
           python -m pip install -r checks/requirements.txt
       - name: Compile changed modules
         run: |
-          python -m py_compile src/fizgig/training/execution_precision.py src/fizgig/krea2/refined_int4_runtime.py src/fizgig/modules/int8_train.py src/fizgig/families/lora.py
+          python -m compileall -q src/fizgig checks/fp16_cuda_qualification.py checks/fp16_training_qualification.py
       - name: Test numerical primitives and existing BF16 packed runtime
         env:
           PYTHONPATH: src
         run: |
-          python -m pytest -q checks/test_execution_precision.py checks/test_refined_int4_runtime.py checks/test_fp16_transaction.py checks/test_fp16_family_reference.py checks/test_slider_anchors.py
+          python -m pytest -q checks/test_execution_precision.py checks/test_refined_int4_runtime.py checks/test_fp16_transaction.py checks/test_fp16_family_reference.py checks/test_slider_anchors.py checks/test_fp16_qualification_harness.py
       - name: FP16 and BF16 miniature Krea 2 replay
         env:
           PYTHONPATH: src
