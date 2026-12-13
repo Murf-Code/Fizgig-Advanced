@@ -159,3 +159,36 @@ forced passing scale. New results must be reviewed before claiming success.
 MiniMax H3 / H3 Image, Vimoo and ACE-Step still require adaptation. The live
 admission guard stays in place; cache, full training and GPU qualification
 remain separate from these CPU reference paths.
+
+
+## Phase 6 — release-readiness contract (not qualified)
+
+At revision 143d6518 all 15 registry entries have explicit reference-policy
+dispatch tests. The shared cache CLI and launch path now propagate explicit
+precision, FLUX 3 preserves outer autocast, and Refined INT4 selects an FP16
+reference backend on NVIDIA SM75+. The live FP16 admission guard still rejects
+training and caching. These changes do not constitute full model qualification.
+Revision aff730a5 additionally exercises overflow rejection, finite-update
+recovery and BF16 driver isolation for every registered entry; results pending.
+
+### Required internal qualification before external handoff
+
+| Gate | Required evidence |
+| --- | --- |
+| CPU and regression CI | All workflows green on the exact candidate SHA; no unreviewed skips or failures. |
+| Model coverage | Full checkpoint load, text and latent cache, real backward/update, preview, adapter export/reload and resume for each registry entry. |
+| Quantization | Every applicable storage precision, native quantized checkpoint and Refined INT4 path tested with FP16 compute; no unexpected BF16 CUDA dependency. |
+| Training features | Supported methods, network types, optimizers, accumulation, masks, prior/slider/DOP, EMA, swapping, compile and attention combinations; explicitly identify genuinely inapplicable cells. |
+| Identity and lifecycle | Precision-keyed caches, pinned queues, restart/cancel, scaler restore, legacy resume and stale-cache invalidation. |
+| UI and planner | Single Preferences control, accurate resolved-mode logging, hardware detection, realistic memory estimates, usable error messages; no silent precision or optimizer substitution. |
+| GPU validation | Actual NVIDIA SM75 and native BF16-capable control hardware, Windows and Linux; compare matched loss/gradient behavior, held-out image acquisition, memory and speed. |
+| Stability | Sustained real runs, overflow recovery and exact committed-update accounting; no unexplained NaNs, deadlocks, or silent fallback. |
+| Maintainability | Shared policy and transaction hooks; no duplicate trainer or family-specific ad hoc scaler implementations. |
+
+The final internal report must identify hardware, software versions, model and
+dataset fingerprints, candidate SHA, config, test result and artifact locations.
+Use small smoke runs first and sustained real datasets for the final acceptance.
+A CPU reference test or forced FP16 on a newer GPU is not evidence of SM75
+compatibility. Keep the admission guard until the required real-run evidence
+exists. Do not merge to the public branch or recruit outside testers merely
+because reference CI is green.
