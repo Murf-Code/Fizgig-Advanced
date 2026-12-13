@@ -707,6 +707,7 @@ def _fresh_precision(family_key, values):
 def _form_model_inputs(desc, values, queue_id, prefs, *, run_context=False):
     """Resolve displayed model paths from exactly the identity Start would use."""
     from fizgig.krea2.refined_int4_archive import preserve_edit_pin, pinned_models
+    from fizgig.execution_preferences import pin_execution
     values = _draft_values(values)
     queue_id = str(queue_id or "")
     queue_item = webqueue.get(queue_id) if queue_id else None
@@ -718,19 +719,26 @@ def _form_model_inputs(desc, values, queue_id, prefs, *, run_context=False):
         continuation = previous.get("__continue")
         rec = history.get(continuation) if continuation else None
         values = preserve_edit_pin(desc.key, values, previous, history_values=(rec or {}).get("values"))
+        values = pin_execution(values, previous=previous)
         if continuation:
             values["__continue"] = continuation
-    elif run_context and desc.key == "krea2":
+    elif run_context:
         with _lock:
             mode = _run.get("state")
-            current = (dict(_run.get("values") or {}) if _run.get("family") == "krea2"
+            current = (dict(_run.get("values") or {}) if _run.get("family") == desc.key
                        and mode in ("starting", "running", "paused") else {})
         if current:
-            values = preserve_edit_pin(desc.key, values, current)
+            if desc.key == "krea2":
+                values = preserve_edit_pin(desc.key, values, current)
+            values = pin_execution(values, previous=current)
             if mode == "paused":
                 values["RESUME_TRAINING"] = True
-    elif not run_context:
+    else:
         migrated = _fresh_precision(desc.key, values)
+    from fizgig.execution_preferences import PIN_KEY as EXECUTION_PIN
+    if EXECUTION_PIN not in values:
+        values = pin_execution(values, prefs.get("execution_precision"),
+                               resume=bool(values.get("RESUME_TRAINING")))
     pinned = pinned_models(desc.key, values)
     return values, {k: pinned.get(k, pref_path(prefs, k)) for k in form.model_keys(desc)}, migrated
 
