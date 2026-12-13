@@ -192,3 +192,22 @@ A CPU reference test or forced FP16 on a newer GPU is not evidence of SM75
 compatibility. Keep the admission guard until the required real-run evidence
 exists. Do not merge to the public branch or recruit outside testers merely
 because reference CI is green.
+
+
+### Precision-isolated dataset cache paths
+
+Revisions 83c76777 through c4c83536 implement a shared cache directory
+namespace at the dataset blueprint boundary. Native BF16 and legacy callers
+retain their exact existing paths. Resolved FP16 uses a versioned
+`_fizgig_fp16_v1` subdirectory of each dataset's explicit or implicit cache
+root. The ordinary cache CLI, trainer, hold-out and smaller-resolution
+training stage pass the resolved policy; dataset-local variant and auxiliary
+cache paths inherit the namespace. This avoids cross-precision cache reuse
+without changing the underlying storage format or destroying BF16 caches.
+Blueprint tests cover explicit and implicit roots, hold-out parameters,
+unresolved precision rejection, and BF16 compatibility.
+
+Still required: run the new CPU tests and full regression CI, audit the
+launcher/UI cache progress and cleanup paths, all family-specific cache
+writers, preview encoder caches, and distributed cache sharing. Verify
+actual FP16 encode/load/resume on CUDA. No live admission change is made.
