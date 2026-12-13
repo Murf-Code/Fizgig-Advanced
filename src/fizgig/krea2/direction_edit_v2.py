@@ -1247,7 +1247,7 @@ def manual_control_probe(rel, targets, controls, stage="txtmlp"):
     return result
 
 
-def _run_scan(cfg, store, *, dit_path, te_path, device, encoder, path_config, output_dir, output_name):
+def _run_scan(cfg, store, *, dit_path, te_path, device, encoder, path_config, output_dir, output_name, driver=None):
     """Discover frequent candidate tags; direct-auto mode probes them against controls later."""
     if not dit_path or not os.path.isfile(dit_path):
         raise ValueError(f"the Krea 2 DiT {dit_path!r} doesn't exist.")
@@ -1274,7 +1274,8 @@ def _run_scan(cfg, store, *, dit_path, te_path, device, encoder, path_config, ou
                     len(manual), len(auto_pool), len(controls))
         return
     if pairs:
-        encode_prompts(prompts, te_path, device, encoder=encoder, store=store)
+        encode_prompts(prompts, te_path, device, encoder=encoder, store=store,
+                           **({"driver": driver} if driver is not None else {}))
         path = load_fusion_path(dit_path, path_config, device=device, dtype=DTYPES[cfg["compute_dtype"]])
         try:
             rows = scan_measure(path, store, pairs)
@@ -1424,13 +1425,13 @@ def render_prompts(cfg):
     return [append_tag(b, ", ".join(cfg["target_tags"])) for b in cfg["base_prompts"][:max(1, cfg["render_count"])]]
 
 
-def render(dit_path, vae_path, conds, neg_cond, edit, output_dir, output_name, *, seed, width, height, device):
+def render(dit_path, vae_path, conds, neg_cond, edit, output_dir, output_name, *, seed, width, height, device, driver=None):
     """Fixed-seed pictures with the full model, without and with the edit (merged into the text path's weights).
     RAW sampling (28 steps, CFG 4.5); blocks swap on a card under 40 GB."""
     from fizgig.families.registry import get as get_family
     from fizgig.krea2.driver import Krea2Driver
     desc = get_family("krea2")
-    driver = Krea2Driver()
+    driver = driver or Krea2Driver()
     raw = desc.sampling[0]
     dev = torch.device(device)
     small = dev.type == "cuda" and torch.cuda.get_device_properties(dev).total_memory < 40 * 1024 ** 3
@@ -1462,14 +1463,15 @@ def render(dit_path, vae_path, conds, neg_cond, edit, output_dir, output_name, *
 
 def run_direction_edit(cfg, *, dit_path, te_path, vae_path=None, output_dir, output_name, render_seed=42,
                        render_width=None, render_height=None, speed_lora=None, speed_lora_strength=None,
-                       device=None, encoder=None, path_config=None):
+                       device=None, encoder=None, path_config=None, driver=None):
     """Run calibration and return its temporary LoRA plus the in-memory verification result."""
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     store = EncodedStore(int(float(cfg.get("ram_budget_gb", 6.0)) * (1 << 30)))
     try:
         if cfg.get("scan"):
             _run_scan(cfg, store, dit_path=dit_path, te_path=te_path, device=device, encoder=encoder,
-                      path_config=path_config, output_dir=output_dir, output_name=output_name)
+                      path_config=path_config, output_dir=output_dir, output_name=output_name,
+                      **({"driver": driver} if driver is not None else {}))
             if not cfg.get("target_tags") and not cfg.get("_calibration_auto_candidates"):
                 return {"status": "skipped", "verify": None}
         apply_captions(cfg)
@@ -1505,7 +1507,7 @@ def run_direction_edit(cfg, *, dit_path, te_path, vae_path=None, output_dir, out
             extra_prompts = render_prompts(cfg) + [GENERAL_NEGATIVE]
         if cfg["render"] and encoder is None:
             from fizgig.krea2.driver import Krea2Driver
-            drv = Krea2Driver()
+            drv = driver or Krea2Driver()
             te = drv.load_text_encoder(te_path, device)
             try:
                 encode_prompts(prompts, te_path, device, driver=drv, te=te, store=store)
@@ -1513,7 +1515,8 @@ def run_direction_edit(cfg, *, dit_path, te_path, vae_path=None, output_dir, out
             finally:
                 drv.unload_text_encoder(te)
         else:
-            encode_prompts(prompts, te_path, device, encoder=encoder, store=store)
+            encode_prompts(prompts, te_path, device, encoder=encoder, store=store,
+                           **({"driver": driver} if driver is not None else {}))
         path = load_fusion_path(dit_path, path_config, device=device, dtype=DTYPES[cfg["compute_dtype"]])
         if manual_candidates or direct_auto:
             probe_targets = all_probe_targets if direct_auto else manual_candidates
@@ -1564,7 +1567,8 @@ def run_direction_edit(cfg, *, dit_path, te_path, vae_path=None, output_dir, out
                     raise ValueError("no VAE given")
                 files["renders"] = render(dit_path, vae_path, render_conds[:-1], render_conds[-1], result["edit"],
                                           output_dir, output_name, seed=int(render_seed), width=render_width,
-                                          height=render_height, device=device)
+                                          height=render_height, device=device,
+                                          **({"driver": driver} if driver is not None else {}))
             except Exception:
                 pass
         return {**files, "verify": result["verify"]}
