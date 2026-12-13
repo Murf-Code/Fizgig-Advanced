@@ -410,7 +410,7 @@ async function bootOnce() {
   S.pod = pr.pod;
   S.outputDefault = pr.output_default || "";
   S.outputPref = pr.lora_output_dir || "";
-  S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
+  S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; S.internalFp16Enabled = !!pr.internal_fp16_enabled; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
   S.gpu = {chosen: pr.cuda_device || "", list: pr.gpus || [], envLocked: pr.gpu_env_locked};
   S.all = st.values || {};
   S.capSaved = st.captions || {};
@@ -4648,7 +4648,7 @@ function renderPrefs() {
         if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Reset? Click again"; return; }
         await api("/api/prefs", {reset: true});
         const pr = await api("/api/prefs");
-        S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
+        S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; S.internalFp16Enabled = !!pr.internal_fp16_enabled; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
         S.outputPref = pr.lora_output_dir || ""; S.outputDefault = pr.output_default;
         renderPrefs();
       }})),
@@ -5144,13 +5144,13 @@ function executionPrecisionCard() {
   const sel = el("select", {class: "w-combo-lg", id: "pref_execution_precision"},
     el("option", {value: "auto", text: "Auto (Recommended)"}),
     el("option", {value: "bf16", text: "BF16"}),
-    el("option", {value: "fp16", text: "FP16 (Compatibility — research)"}));
+    el("option", {value: "fp16", text: S.internalFp16Enabled ? "FP16 (Compatibility — internal testing)" : "FP16 (Compatibility — research)"}));
   sel.value = S.set.execution_precision || "auto";
   const base = "Model execution precision, independent of INT8 / Refined INT4 / NF4 weight storage. ";
   const hint = el("div", {class: "field-hint"});
   const show = () => {
     hint.textContent = base + (sel.value === "fp16"
-      ? "FP16 is not yet qualified for live training on this branch; selecting it will prevent a normal run from starting."
+      ? (S.internalFp16Enabled ? "Internal qualification is enabled. FP16 is experimental; Start and Resume require a supported NVIDIA CUDA GPU. Full fine-tuning and distributed training are not yet supported." : "FP16 is not yet qualified for live training on this branch; selecting it will prevent a normal run from starting.")
       : "Auto currently preserves the existing BF16 training path. Queued and resumed runs retain their selection.");
   };
   show();
