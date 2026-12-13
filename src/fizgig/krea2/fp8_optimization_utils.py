@@ -429,6 +429,11 @@ def fp8_linear_forward_patch(self: nn.Linear, x, use_scaled_mm=False, max_value=
         return o.to(input_dtype)
 
     else:
+        if getattr(self, "_fp8_compute_dtype", None) == torch.float16:
+            from fizgig.modules.fp8 import _dequant_fp8_weight
+            w = _dequant_fp8_weight(self.weight, self.scale_weight, x.device, torch.float16)
+            bias = None if self.bias is None else self.bias.to(torch.float16)
+            return F.linear(x.to(torch.float16), w, bias)
         # Dequantize the weight
         original_dtype = self.scale_weight.dtype
         if self.scale_weight.ndim < 3:
@@ -450,7 +455,7 @@ def fp8_linear_forward_patch(self: nn.Linear, x, use_scaled_mm=False, max_value=
         return output
 
 
-def apply_fp8_monkey_patch(model, optimized_state_dict, use_scaled_mm=False, fast=False):
+def apply_fp8_monkey_patch(model, optimized_state_dict, use_scaled_mm=False, fast=False, compute_dtype=None):
     """
     Apply monkey patching to a model using FP8 optimized state dict.
 
@@ -501,7 +506,9 @@ def apply_fp8_monkey_patch(model, optimized_state_dict, use_scaled_mm=False, fas
             # load (e.g. re-freezing a block after fine-tuning it) would hit them.
             scale_shape = scale_shape_info[name]
             scale_dtype = module.weight.dtype
-            if scale_dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
+            if compute_dtype == torch.float16:
+                scale_dtype = torch.float32
+            elif scale_dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
                 scale_dtype = torch.bfloat16
             module.register_buffer(
                 "scale_weight",
@@ -510,7 +517,8 @@ def apply_fp8_monkey_patch(model, optimized_state_dict, use_scaled_mm=False, fas
 
             # Fast FT opt-in. Per-module rather than global so a rotation window that
             # re-freezes a Linear keeps the same behaviour without re-plumbing.
-            module._fp8_fast = bool(fast)
+            module._fp8_compute_dtype = compute_dtype
+            module._fp8_fast = bool(fast) and compute_dtype != torch.float16
 
             # Create a new forward method with the patched version.
             def new_forward(self, x):
