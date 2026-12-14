@@ -2890,6 +2890,7 @@ def _stage_eta(r):
             row["swap"] = int(active["swap"])
             if not active.get("on_demand"):
                 row["ema"] = None
+                row["rank"] = None
             row["reinforce"] = float(vals.get("STAGE_REINFORCE") or 0) if row["mp"] < rows[0]["mp"] else 0
         completed = max([int(active.get("epoch", 1))-1] + [int(s["epoch"]) for s in samples])
         return stage_runtime.estimate_remaining(rows, samples, completed=completed)
@@ -5965,12 +5966,14 @@ class Handler(BaseHTTPRequestHandler):
                         if old_rows[:n] != new_rows[:n]:
                             raise ValueError("Started stages cannot be edited.")
                         old, new = staging.schedule(vals), staging.schedule(new_vals)
+                        staging.validate_rank_changes(new_vals, new)
                         stage_runtime.validate_future(old, new, completed=sum(s["epochs"] for s in old[:n]),
                                                       available=None if active.get("on_demand") else active.get("available", []),
                                                       crops=bool(vals.get("DETAIL_CROPPING")))
                         request = {"id": str(time.time_ns()), "values": {
                             staging.PLAN_KEY: b["rows"], "FAMILY_EMA": vals.get("FAMILY_EMA", "0.98"),
-                            "FAMILY_EMA_CPU": vals.get("FAMILY_EMA_CPU", False)}}
+                            "FAMILY_EMA_CPU": vals.get("FAMILY_EMA_CPU", False),
+                            "NETWORK_DIM": vals.get("NETWORK_DIM", 32), "NETWORK_ALPHA": vals.get("NETWORK_ALPHA", 32)}}
                         _write_json(os.path.join(_run["output_dir"], stage_runtime.REQUEST), request)
                         _run["stage_edit"] = {"id": request["id"], "pending": True}
                     except (KeyError, TypeError, ValueError, OSError) as exc:
