@@ -390,6 +390,17 @@ class FamilyLoRA:
         for full, base in getattr(self, "_trainable_scale", {}).items():
             self.wrapped[full].scales[TRAINABLE] = base * float(m)
 
+    def export_rank_alpha(self):
+        """The actual geometry an inference consumer must allocate."""
+        if self.stage_frozen_state is None:
+            return self.rank, self.alpha
+        ranks = {self.stage_frozen_state[self._keys(full)[0]].shape[0]
+                 for full, wrapped in self.wrapped.items() if TRAINABLE in wrapped.adapters}
+        if len(ranks) != 1:
+            raise ValueError("Staged export requires uniform frozen rank")
+        rank = self.rank + ranks.pop()
+        return rank, rank
+
     def set_preview_multiplier(self, m):
         """Match the exported composite LoRA's strength, including frozen stages."""
         self.set_trainable_multiplier(m)
