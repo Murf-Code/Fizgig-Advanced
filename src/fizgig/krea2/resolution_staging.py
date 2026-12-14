@@ -278,6 +278,7 @@ def plan_views(desc, inputs, plan, train):
     root = os.path.splitext(inputs["DATASET_CONFIG"])[0]
     cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=bool(inputs.get("RARE_TARGETING", True)),
                verify=bool(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
+    cfg["concept_loss"] = bool(crops and (cfg["rare"] or cfg["verify"]) and inputs.get("CONCEPT_LOSS"))
     total = sum(s["epochs"] for s in stages)
     # Only the web process runner understands a staged cache handoff. Existing
     # direct/desktop launches keep their eager-cache behavior.
@@ -297,6 +298,7 @@ def plan_views(desc, inputs, plan, train):
         validate_optimizer_stages(inputs, stages, on_demand=on_demand)
     if PLAN_KEY in inputs and on_demand:
         cfg["initial_optimizer"] = optimizer_recipe(explicit_rows(inputs)[0])
+        cfg["setup_rows"] = explicit_rows(inputs)
     if any("ema" in stage or "rank" in stage for stage in stages) and not on_demand:
         raise ValueError("Per-stage EMA and rank changes require the staged web runner.")
     validate_rank_changes(inputs, stages)
