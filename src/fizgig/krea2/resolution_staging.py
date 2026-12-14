@@ -11,6 +11,7 @@ def explicit_rows(values):
     rows = values.get(PLAN_KEY)
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_STAGES:
         raise ValueError("Lock in at least one valid stage (maximum 64).")
+    from fizgig.krea2.stage_runtime import ema_recipe
     out = []
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict):
@@ -32,7 +33,9 @@ def explicit_rows(values):
         # Built-in names are case-insensitive; custom optimizer module paths are not.
         if "." not in opt:
             opt = opt.lower()
-        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip()))
+        ema = ema_recipe(row.get("ema", values.get("FAMILY_EMA", "0.98")),
+                         row.get("ema_cpu", values.get("FAMILY_EMA_CPU", False)))
+        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip(), ema=ema))
     if sum(s['epochs'] for s in out) > 10000:
         raise ValueError("Choose at most 10000 total epochs.")
     return out
@@ -45,6 +48,8 @@ def first_stage_values(values):
     first = explicit_rows(values)[0]
     result = dict(values, DATASET_MEGAPIXELS=str(first['mp']), MAX_TRAIN_EPOCHS=str(first['epochs']),
                   OPTIMIZER_TYPE=first['optimizer'], LEARNING_RATE=str(first['lr']), OPTIMIZER_ARGS=first['args'])
+    from fizgig.krea2.stage_runtime import EMA_LABELS
+    result.update(FAMILY_EMA=EMA_LABELS[first["ema"][0]], FAMILY_EMA_CPU=first["ema"][1])
     if 'megapixels' in result:
         result['megapixels'] = first['mp']
     return result
@@ -66,6 +71,10 @@ def explicit_schedule(values):
             if problem:
                 raise ValueError(f"Stage {i}: {problem}")
             stage.update(optimizer=names[row['optimizer']], lr=row['lr'], args=row['args'])
+        if row["ema"] != previous["ema"]:
+            if row["optimizer"] == "prodigyplus":
+                raise ValueError(f"Stage {i}: this optimizer owns its averaging; choose another optimizer for EMA switching.")
+            stage["ema"] = row["ema"]
         result.append(stage)
         previous = row
     return result
@@ -190,6 +199,21 @@ def plan_views(desc, inputs, plan, train):
     if on_demand and not 0 <= completed < total:
         on_demand = False  # ordinary completed-run validation owns this case
     cfg["on_demand"] = on_demand
+    if any("ema" in stage for stage in stages) and not on_demand:
+        raise ValueError("Per-stage EMA changes require the staged web runner.")
+    if on_demand:
+        from fizgig.krea2.stage_runtime import ema_recipe, ema_at
+        cfg["initial_ema"] = ema_recipe(inputs.get("FAMILY_EMA", "0.98"), inputs.get("FAMILY_EMA_CPU"))
+        active = at_epoch(stages, completed)[0]
+        decay, cpu = ema_at(stages, active, cfg["initial_ema"])
+        # The continuation's trainer and memory planner see the active stage's
+        # EMA, rather than allocating the shadow from the first stage.
+        for flag in ("--ema_decay", "--ema_device"):
+            if flag in train:
+                idx = train.index(flag)
+                del train[idx:idx+2]
+        if decay != "Off" and str(inputs.get("OPTIMIZER_TYPE")).lower() != "prodigyplus":
+            train.extend(["--ema_decay", decay, "--ema_device", "cpu" if cpu else "gpu"])
     grids = [at_epoch(stages, completed)[1]["mp"]] if on_demand else list(dict.fromkeys(s["mp"] for s in stages))
     train[train.index("--max_train_epochs")+1] = str(total)
     path = root + "_views.json"
