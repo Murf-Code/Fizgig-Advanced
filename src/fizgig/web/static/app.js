@@ -1651,6 +1651,65 @@ function stageMetricRow(row,previous){
     el("span",{class:"resolution-stage-metric metric-"+m.key+(m.changed?" changed":""),title:m.label+(m.changed?" · changed from previous stage":""),"aria-label":m.label+": "+m.value+(m.changed?", changed from previous stage":"")},
       stageMetricIcon(m.key),el("span",{text:m.value}))));
 }
+// Starter schedules are relative to the initial Setup, never fixed optimizer recipes.
+const STAGE_PRESETS=[
+  {id:"gentle",label:"Gentle",ratios:[.75,.5]},
+  {id:"balanced",label:"Balanced",ratios:[.5,.25]},
+  {id:"fast",label:"Fast",ratios:[.25]}
+];
+function stagePresetRows(initial,id){
+  const preset=STAGE_PRESETS.find(p=>p.id===id),base=Number(initial?.mp),epochs=Number(initial?.epochs);
+  if(!preset||!Number.isFinite(base)||base<=.25||base>16||!Number.isInteger(epochs)||epochs<1||epochs>=10000)return null;
+  const targets=[];
+  for(const ratio of preset.ratios){
+    const mp=Math.max(.25,Math.round(base*ratio*10000)/10000);
+    if(mp<base&&mp!==(targets.at(-1)))targets.push(mp);
+  }
+  const extra=Math.min(10000-epochs,Math.max(targets.length,Math.round(epochs*.6)));
+  if(!targets.length||extra<1)return null;
+  // If only one epoch remains, use the final target instead of creating a zero-epoch stage.
+  const used=targets.slice(-extra),length=Math.floor(extra/used.length),remainder=extra%used.length;
+  return [{...initial},...used.map((mp,i)=>({...initial,mp:String(mp),epochs:String(length+(i<remainder?1:0))}))];
+}
+function stagePresetMatches(rows,candidate){
+  if(!candidate||rows.length!==candidate.length)return false;
+  const numeric=new Set(["mp","epochs","lr","rank","alpha","batch"]);
+  return rows.every((row,i)=>Object.keys(STAGE_KEYS).every(key=>{
+    const a=row[key],b=candidate[i][key];
+    return numeric.has(key)&&a!=null&&b!=null&&a!==""&&b!==""?Number(a)===Number(b):String(a??"")===String(b??"");
+  }));
+}
+function stageApplyPreset(id){
+  const rows=stageRows(),candidate=stagePresetRows(rows[0],id);
+  if(!candidate||stagePresetMatches(rows,candidate))return false;
+  const known=STAGE_PRESETS.some(p=>stagePresetMatches(rows,stagePresetRows(rows[0],p.id)));
+  if(rows.length>1&&!known&&!confirm("Replace your additional stages with the "+STAGE_PRESETS.find(p=>p.id===id).label+" preset? Initial training stays unchanged."))return false;
+  S.values[STAGE_PLAN_KEY]=candidate;S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+  stageRestore(candidate[0]);
+  return true;
+}
+function renderStagePresets(rows,readOnly){
+  const toolbar=$("resolutionStagePresets");
+  if(!toolbar)return;
+  toolbar.hidden=readOnly;
+  if(readOnly)return;
+  toolbar.replaceChildren();
+  const choices=STAGE_PRESETS.map(p=>[p,stagePresetRows(rows[0],p.id)]);
+  const selected=choices.findIndex(([,candidate])=>stagePresetMatches(rows,candidate));
+  const indicator=el("span",{class:"fg-segment-indicator","aria-hidden":"true"});
+  indicator.hidden=selected<0;
+  if(selected>=0)indicator.style.transform="translateX("+(selected*100)+"%)";
+  toolbar.append(indicator);
+  for(const [i,[preset,candidate]] of choices.entries()){
+    const plan=candidate?candidate.slice(1).map(r=>r.mp+" MP").join(" → "):"";
+    const extra=candidate?candidate.slice(1).reduce((sum,r)=>sum+Number(r.epochs),0):0;
+    const title=candidate?candidate.slice(1).map(r=>r.epochs+" ep × "+r.mp+" MP").join(" → ")+"; inherits initial optimizer, LR, rank, EMA and batch.":"Set initial resolution above 0.25 MP and leave room for additional epochs.";
+    toolbar.append(el("button",{class:"btn btn-sm",type:"button",disabled:!candidate,"aria-pressed":String(i===selected),title,
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:()=>{if(stageApplyPreset(preset.id))stageEditorChanged();}},
+      el("span",{class:"resolution-preset-name",text:preset.label}),
+      el("span",{class:"resolution-preset-plan"},el("span",{class:"resolution-preset-mp",text:plan||"—"}),candidate?el("span",{class:"resolution-preset-epochs",text:"+"+extra+" ep"}):null)));
+  }
+}
 function renderStagePreview() {
   const host=$("resolutionStagePreview");
   if(!host)return;
@@ -1685,6 +1744,7 @@ function renderStagePreview() {
   const body=el("div",{class:"resolution-stage-list"});
   const hint=$("resolutionStageHeaderHint");
   if(hint)hint.textContent=readOnly?"Saved training stages":"Select a stage to edit";
+  renderStagePresets(rows,readOnly);
   for(const [i,s] of rows.entries()){
     const active=!readOnly&&stageSelected()===i;
     const name=i===0?"Initial training":"Stage "+(i+1);
@@ -1877,7 +1937,8 @@ function buildTrainingBento(host,strip,links) {
     const body=el("div",{class:"card-content"}), card=el("div",{class:"section-card training-core-card",id:"sec-core-staging",hidden:!stageEnabled(),"data-training-core":"staging"},
       el("div",{class:"card-title resolution-stage-header",
         title:"Training method, precision and other non-stage settings are shared. EMA, rank and batch can vary by stage where supported. A rank change freezes earlier factors and starts a fresh residual; exported rank accumulates. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."},
-        el("span",{text:"Training stages"}),el("span",{id:"resolutionStageHeaderHint",class:"resolution-stage-header-hint",text:"Select a stage to edit"})),body);
+        el("span",{text:"Training stages"}),el("span",{id:"resolutionStageHeaderHint",class:"resolution-stage-header-hint",text:"Select a stage to edit"}),
+        el("div",{id:"resolutionStagePresets",class:"fg-segmented resolution-stage-presets",role:"group","aria-label":"Training stage presets"})),body);
     if($("f_RESOLUTION_STAGING")){
       trainingCoreSlot(host,"STAGE_REINFORCE",body);
       body.append(el("div",{id:"resolutionStagePreview",hidden:true}));

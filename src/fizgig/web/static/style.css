@@ -8623,6 +8623,20 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #sec-core-staging[hidden]{display:none!important}
 #tab-training #sec-core-staging > .resolution-stage-header{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .resolution-stage-header-hint{font-size:11px;font-weight:400;opacity:.72}
+#tab-training #sec-core-staging > .resolution-stage-header{align-items:center}
+#tab-training .resolution-stage-presets{flex:0 1 570px;width:100%;margin:0 0 0 auto;min-width:0;font-weight:400}
+#tab-training .resolution-stage-presets[hidden],#tab-training .resolution-stage-presets .fg-segment-indicator[hidden]{display:none!important}
+#tab-training .resolution-stage-presets>button{display:grid;gap:2px;padding:4px 7px;align-content:center;justify-items:center;line-height:1.2}
+.resolution-preset-name{font-size:12px;font-weight:650;color:var(--text-primary)}
+.resolution-preset-plan{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:3px 6px;font-size:10px;font-weight:400;font-variant-numeric:tabular-nums}
+.resolution-preset-mp{color:#7cb6ed}
+.resolution-preset-epochs{color:var(--text-secondary,#a5a1b1)}
+.resolution-stage-presets>button[aria-pressed="true"] .resolution-preset-mp{color:#a6d2ff}
+.resolution-stage-presets>button[aria-pressed="true"] .resolution-preset-epochs{color:var(--text-primary)}
+.resolution-stage-presets>button:disabled{opacity:.5}
+@media(prefers-reduced-motion:reduce){.resolution-stage-presets .fg-segment-indicator{transition:none}}
+@media(forced-colors:active){.resolution-preset-mp,.resolution-preset-epochs{color:CanvasText}.resolution-stage-presets>button[aria-pressed="true"]{outline:1px solid Highlight;outline-offset:-2px}}
+
 #resolutionStagePreview > .btn{justify-self:start}
 /* Compact normal-Setup resolution stage snapshots. */
 #resolutionStagePreview[hidden]{display:none!important}
