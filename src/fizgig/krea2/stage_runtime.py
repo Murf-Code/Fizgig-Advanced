@@ -106,6 +106,25 @@ def frozen_rank_at(stages, index, initial):
 
 
 
+def ema_eval_parameters(raw, ema_state, identity):
+    """Reconstruct a checkpoint's EMA in named native parameter coordinates."""
+    import torch
+    from fizgig.training.numerical_safety import require_finite_tensors
+    entries = (identity or {}).get("adapter") or []
+    shadows = ema_state.get("shadow") or []
+    if (len(entries) != len(shadows) or len(entries) != len(raw)
+            or {entry[0] for entry in entries} != set(raw)):
+        raise ValueError("Stage EMA parameter identity differs from native adapter")
+    output = {}
+    for (name, shape), shadow in zip(entries, shadows):
+        if (not torch.is_tensor(shadow) or list(shadow.shape) != shape
+                or shadow.shape != raw[name].shape or not shadow.is_floating_point()):
+            raise ValueError(f"Stage EMA tensor layout differs: {name}")
+        output[name] = shadow.detach().to("cpu", torch.float32).contiguous()
+    require_finite_tensors(output.items(), "stage EMA factors")
+    return output
+
+
 def freeze_ema_factors(raw, ema_state, identity, targets):
     """Freeze the actual adapter used by the preceding stage's samples.
 
@@ -123,20 +142,10 @@ def freeze_ema_factors(raw, ema_state, identity, targets):
         expected[module + ".1.weight"] = kb
         if ks not in raw:
             raise ValueError(f"Missing frozen stage alpha: {ks}")
-    entries = (identity or {}).get("adapter") or []
-    shadows = ema_state.get("shadow") or []
-    if (len(entries) != len(shadows) or len(entries) != len(expected)
-            or {entry[0] for entry in entries} != set(expected)):
-        raise ValueError("Frozen stage EMA parameter identity differs from native adapter")
     result = dict(raw)
-    for (name, shape), shadow in zip(entries, shadows):
-        key = expected[name]
-        if (key not in raw or not torch.is_tensor(shadow)
-                or list(shadow.shape) != shape or shadow.shape != raw[key].shape
-                or not shadow.is_floating_point()):
-            raise ValueError(f"Frozen stage EMA tensor layout differs: {name}")
-        result[key] = shadow.detach().to("cpu", torch.float32).contiguous()
-    require_finite_tensors(result.items(), "frozen stage EMA factors")
+    average = ema_eval_parameters({name: raw[key] for name, key in expected.items()},
+                                  ema_state, identity)
+    result.update({expected[name]: value for name, value in average.items()})
     return result
 
 
