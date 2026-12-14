@@ -377,3 +377,18 @@ def test_puresoap_transport_factory_retains_supported_caps(cap, monkeypatch):
     for _ in range(11):
         opt.step()
     assert torch.isfinite(p).all()
+
+
+
+def test_live_stage_add_and_remove_preserve_started_recipe_and_clock():
+    added = [FIRST, dict(SECOND, epochs=1), dict(SECOND, epochs=1), THIRD]
+    assert validate_future(OLD, added, completed=2, available=None) == added
+    removed = [FIRST, dict(SECOND, epochs=5)]
+    assert validate_future(OLD, removed, completed=2, available=VIEWS) == removed
+    with pytest.raises(ValueError, match="started stage"):
+        validate_future(OLD, removed, completed=4, available=VIEWS)
+    with pytest.raises(ValueError, match="total epoch"):
+        validate_future(OLD, [FIRST, SECOND], completed=2, available=VIEWS)
+    with pytest.raises(ValueError, match="not cached"):
+        validate_future(OLD, [FIRST, dict(SECOND, mp=.75, epochs=1), dict(SECOND, epochs=1), THIRD],
+                        completed=2, available=VIEWS)

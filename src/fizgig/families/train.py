@@ -5521,10 +5521,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         available=None if resolution.get("on_demand") else view_indices,
                         crops=bool(resolution["percent"]))
                     edit_accepted = True
+                    previous_stage_count = len(resolution["stages"])
                     resolution["stages"] = revised
                     resolution["setup_rows"] = [dict(row) for row in request_values[staging.PLAN_KEY]]
                     resolution_recipe = dict(resolution_recipe, stages=revised)
-                    ack.update(ok=True, rows=request_values[staging.PLAN_KEY])
+                    ack.update(ok=True, rows=request_values[staging.PLAN_KEY],
+                               previous_stage_count=previous_stage_count, stage_count=len(revised),
+                               total_epochs=sum(s["epochs"] for s in revised))
                 except (KeyError, TypeError, ValueError, OverflowError) as exc:
                     ack.update(ok=False, error=str(exc))
                 print("[resolution-edit] " + json.dumps(ack), flush=True)

@@ -8624,9 +8624,13 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #tab-training #sec-core-staging > .resolution-stage-header{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .resolution-stage-header-hint{font-size:11px;font-weight:400;opacity:.72}
 #tab-training #sec-core-staging > .resolution-stage-header{align-items:center}
-#tab-training .resolution-stage-presets{flex:0 1 570px;width:100%;margin:0 0 0 auto;min-width:0;font-weight:400}
+#tab-training .resolution-stage-presets{flex:0 1 280px;width:min(280px,100%);margin:0 0 0 auto;min-width:0;font-weight:400;border-color:color-mix(in srgb,var(--accent,#a18bc8) 48%,var(--border));background:color-mix(in srgb,var(--accent,#a18bc8) 9%,transparent)}
 #tab-training .resolution-stage-presets[hidden],#tab-training .resolution-stage-presets .fg-segment-indicator[hidden]{display:none!important}
-#tab-training .resolution-stage-presets>button{padding:6px 10px;font-size:12px;font-weight:600;line-height:1.3;white-space:nowrap}
+#tab-training .resolution-stage-presets>button{padding:7px 9px;font-size:12px;font-weight:700;line-height:1.3;white-space:nowrap;color:var(--text-primary)}
+#tab-training .resolution-stage-presets>button+button{border-left:1px solid color-mix(in srgb,var(--accent,#a18bc8) 24%,var(--border))!important}
+#tab-training .resolution-stage-presets .fg-segment-indicator{background:color-mix(in srgb,var(--accent,#a18bc8) 36%,var(--bg-hover));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent,#a18bc8) 72%,transparent)}
+#tab-training .resolution-stage-presets>button[aria-pressed="false"]:not(:disabled):hover{background-color:color-mix(in srgb,var(--accent,#a18bc8) 15%,transparent)!important}
+#tab-training .resolution-stage-add:not(:disabled){border-color:color-mix(in srgb,var(--accent,#a18bc8) 55%,var(--border));color:var(--text-primary);background:color-mix(in srgb,var(--accent,#a18bc8) 12%,transparent)}
 .resolution-stage-presets>button:disabled{opacity:.5}
 @media(prefers-reduced-motion:reduce){.resolution-stage-presets .fg-segment-indicator{transition:none}}
 @media(forced-colors:active){.resolution-stage-presets>button[aria-pressed="true"]{outline:1px solid Highlight;outline-offset:-2px}}

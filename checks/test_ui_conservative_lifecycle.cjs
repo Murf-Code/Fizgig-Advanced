@@ -368,3 +368,27 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(original[1].mp,".5");
   console.log("Live stage Setup: locked current stage, isolated draft, pending acknowledgement, stage boundary, cancel passed.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+
+
+(()=> {
+  const row=(mp,epochs)=>({mp,epochs,optimizer:"polaris_me",lr:".02",args:"",rank:"32",alpha:"32",batch:"1",ema:"0.98",ema_cpu:false,adaptive:true,clip:"1"});
+  const original=[row("1","10"),row(".5","10"),row(".25","10")];
+  const S={family:"krea2",state:{kind:"standard"},values:{RESOLUTION_STAGING:true},liveStageEditor:{active:1,edit:null,pending:false,rows:original}};
+  const api=new Function("S","syncInputs",cut("const STAGE_PLAN_KEY=","function stageLegacy(")+"return {stageRows,stageBegin,stageRemove,liveStageSplitIndex};")(S,()=>{});
+  assert.equal(api.stageBegin(3),true);
+  assert.deepEqual(api.stageRows().map(r=>r.epochs),["10","10","5","5"]);
+  assert.equal(original[2].epochs,"10");
+  assert.equal(api.stageRemove(0),false);
+  assert.equal(api.stageRemove(3),true);
+  assert.deepEqual(api.stageRows().map(r=>r.epochs),["10","10","10"]);
+  assert.equal(api.stageRemove(1),true);
+  assert.deepEqual(api.stageRows().map(r=>r.epochs),["10","20"]);
+  assert.equal(api.stageRemove(1),false);
+  S.liveStageEditor.pending=true;
+  assert.equal(api.stageBegin(2),false);
+  assert.equal(api.stageRemove(1),false);
+  S.liveStageEditor.pending=false;S.liveStageEditor.active=2;S.liveStageEditor.edit=null;
+  assert.equal(api.stageBegin(2),false);
+  console.log("Live stage add/remove: split, transfer, immutable started stages, fixed clock and pending lock passed.");
+})();

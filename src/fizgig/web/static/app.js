@@ -1576,11 +1576,29 @@ function stageSelected(values=S.values) {
   const i=Number(values[STAGE_EDIT_KEY]);
   return Number.isInteger(i)&&i>0?i:0;
 }
+function liveStageSplitIndex(rows,active){
+  // Keep the fixed training clock and do not borrow from started stages.
+  for(let i=rows.length-1;i>=active;i--){
+    const n=Number(rows[i].epochs);
+    if(Number.isInteger(n)&&n>=2)return i;
+  }
+  return -1;
+}
 function stageBegin(i) {
   if(S.liveStageEditor){
     const live=S.liveStageEditor;
-    if(live.pending||i<live.active||i>=live.rows.length||i===live.edit)return false;
-    live.rows=stageRows();
+    if(live.pending||!Number.isInteger(i)||i<live.active||i>live.rows.length||i>=64||i===live.edit)return false;
+    const rows=stageRows();
+    if(i===rows.length){
+      const donor=liveStageSplitIndex(rows,live.active);
+      if(donor<0)return false;
+      const n=Number(rows[donor].epochs), split=Math.floor(n/2);
+      const added={...rows[donor],epochs:String(split)};
+      rows[donor].epochs=String(n-split);
+      rows.push(added);
+      live.message="New stage · "+split+" epochs from Stage "+(donor+1)+".";
+    }
+    live.rows=rows;
     live.edit=i;
     S.values[STAGE_EDIT_KEY]=i;
     stageRestore(live.rows[i]);
@@ -1605,7 +1623,21 @@ function stageMove(i,to) {
   return true;
 }
 function stageRemove(i) {
-  if(S.liveStageEditor)return false;
+  if(S.liveStageEditor){
+    const live=S.liveStageEditor, rows=stageRows();
+    if(live.pending||!Number.isInteger(i)||i<live.active||i>=rows.length||rows.length-live.active<2)return false;
+    const recipient=i>live.active?i-1:i+1;
+    const n=Number(rows[i].epochs), other=Number(rows[recipient].epochs);
+    if(!Number.isInteger(n)||n<1||!Number.isInteger(other)||other<1)return false;
+    rows[recipient].epochs=String(n+other);
+    rows.splice(i,1);
+    const target=recipient>i?recipient-1:recipient;
+    live.rows=rows;live.edit=target;
+    live.message="Removed Stage "+(i+1)+" · "+n+" epochs moved to Stage "+(target+1)+".";
+    S.values[STAGE_EDIT_KEY]=target;
+    stageRestore(rows[target]);
+    return true;
+  }
   const rows=stageRows(), selected=stageSelected();
   if(i<1||i>=rows.length)return false;
   rows.splice(i,1);
@@ -1732,7 +1764,7 @@ function renderStagePresets(rows,readOnly){
   toolbar.append(indicator);
   for(const [i,[preset,candidate]] of choices.entries()){
     const title=candidate?candidate.slice(1).map(r=>r.epochs+" ep × "+r.mp+" MP").join(" → ")+"; inherits initial optimizer, LR, rank, EMA and batch.":"Set initial resolution above 0.25 MP and leave room for additional epochs.";
-    toolbar.append(el("button",{class:"btn btn-sm",type:"button",disabled:!candidate,"aria-pressed":String(i===selected),title,text:preset.label,
+    toolbar.append(el("button",{class:"btn btn-sm",type:"button",disabled:!candidate,"aria-pressed":String(i===selected),"data-stage-preset":preset.id,title,text:preset.label,
       onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:()=>{if(stageApplyPreset(preset.id))stageEditorChanged();}}));
   }
 }
@@ -1797,20 +1829,26 @@ function renderStagePreview() {
       const fill=el("div",{class:"resolution-stage-fill"});fill.style.width=(ratio*100)+"%";bar.append(fill);
       main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr+(s.adaptive?" · Adaptive":""),title:s.args||"Default optimizer arguments"})));
     }
-    if(!readOnly&&!live&&i>0){
+    if(editable&&i>0){
       const actions=el("div",{class:"resolution-stage-actions"});
       const move=to=>{if(stageMove(i,to))stageEditorChanged();};
-      if(i>1)actions.append(button("↑","Move stage earlier",()=>move(i-1)));
-      if(i<saved.length-1)actions.append(button("↓","Move stage later",()=>move(i+1)));
-      actions.append(button("×","Remove stage "+(i+1),()=>{if(stageRemove(i))stageEditorChanged();}));
+      if(!live&&i>1)actions.append(button("↑","Move stage earlier",()=>move(i-1)));
+      if(!live&&i<saved.length-1)actions.append(button("↓","Move stage later",()=>move(i+1)));
+      const removable=!live||rows.length-live.active>1;
+      const remove=button("×",removable?(live?"Remove stage "+(i+1)+" and transfer its epochs to another upcoming stage":"Remove stage "+(i+1)):"At least one upcoming stage must retain the remaining epochs",()=>{if(stageRemove(i))stageEditorChanged();});
+      remove.disabled=!removable;actions.append(remove);
       main.firstElementChild.append(actions);
     }
     body.append(main);
   }
   host.append(body);
-  if(!readOnly&&!live&&saved.length<64)host.append(button("+ Add stage","Configure another stage in Setup",()=>{
-    if(stageBegin(saved.length))stageEditorChanged();
-  }));
+  if(!readOnly){
+    const canAdd=saved.length<64&&(!live||!live.pending&&liveStageSplitIndex(rows,live.active)>=0);
+    const add=button("+ Add stage",saved.length>=64?"Maximum 64 stages":live?
+      canAdd?"Split epochs from an upcoming stage; total epochs stay unchanged":live.pending?"Waiting for trainer acknowledgement":"Adding a stage needs an upcoming stage with at least two epochs":
+      "Configure another stage in Setup",()=>{if(stageBegin(saved.length))stageEditorChanged();});
+    add.classList.add("resolution-stage-add");add.disabled=!canAdd;host.append(add);
+  }
   if(live){
     const message=el("span",{class:"resolution-stage-shared",role:"status",text:live.message||""});
     const actions=el("div",{class:"resolution-stage-line"});
@@ -1819,6 +1857,7 @@ function renderStagePreview() {
       actions.append(button("Cancel","Discard unapplied edits and follow the active stage",cancelLiveStageEdits),apply);
     }
     actions.append(message);host.append(actions);
+    if(live.edit!=null)host.append(el("span",{class:"resolution-stage-shared",text:"Live edits keep the total epoch count fixed."}));
   }
   if(total>0&&total<=10000&&first>0&&rows.every(valid)){
     const workload=rows.reduce((a,s,i)=>a+Number(s.epochs)*(i&&Number(s.mp)<first?Number(s.mp)*(1-reinforcement)+first*reinforcement:Number(s.mp)),0);
@@ -6991,13 +7030,20 @@ function liveStageProgress(rows,active){
 function liveStageRows(run){
   return run.values[STAGE_PLAN_KEY].map(row=>({...stageSnapshot(run.values),...row}));
 }
+function liveStageAckText(edit){
+  if(edit?.pending)return "Waiting for next epoch…";
+  if(!edit?.ok)return edit?.error||"";
+  const added=Number(edit.stage_count)-Number(edit.previous_stage_count);
+  return added>0?"✓ "+added+" stage"+(added===1?"":"s")+" added · schedule updated":
+    added<0?"✓ "+(-added)+" stage"+(added===-1?"":"s")+" removed · schedule updated":"✓ Schedule updated";
+}
 function liveStageFollow(run, message=""){
   const live=S.liveStageEditor;
   if(!live)return;
   live.active=Number(run.progressive_step.stage);
   live.rows=liveStageRows(run);
   live.edit=null;live.pending=!!run.stage_edit?.pending;
-  live.message=message||(live.pending?"Waiting for next epoch…":run.stage_edit?.ok?"✓ Schedule updated":run.stage_edit?.error||"");
+  live.message=message||liveStageAckText(run.stage_edit);
   S.values[STAGE_PLAN_KEY]=live.rows.map(row=>({...row}));
   S.values[STAGE_EDIT_KEY]=live.active>1?live.active-1:STAGE_IDLE;
   stageRestore(live.rows[live.active-1]);
@@ -7065,7 +7111,7 @@ function tickLiveStageEditor(){
     return;
   }
   const rows=liveStageRows(run), pending=!!run.stage_edit?.pending;
-  const status=pending?"Waiting for next epoch…":run.stage_edit?.ok?"✓ Schedule updated":run.stage_edit?.error||"";
+  const status=liveStageAckText(run.stage_edit);
   if(active!==live.active||JSON.stringify(rows)!==JSON.stringify(live.rows)||pending!==live.pending){
     liveStageFollow(run,status);stageEditorChanged();
   }else{
@@ -7240,7 +7286,7 @@ function runSummary() {
     const editStatus=r.stage_edit;
     const editButton=editable?el("button",{type:"button",class:"btn btn-sm",text:"Edit upcoming",onclick:()=>editFutureStages(r)}):null;
     if(editButton)editButton.disabled=!!editStatus?.pending;
-    if(editStatus)list.append(el("span",{class:"resolution-stage-shared",text:editStatus.pending?"Waiting for next epoch…":editStatus.ok?"✓ Schedule updated":editStatus.error||"Edit rejected"}));
+    if(editStatus)list.append(el("span",{class:"resolution-stage-shared",text:liveStageAckText(editStatus)||"Edit rejected"}));
     if(live&&r.stage_eta?.seconds!=null)list.append(el("span",{class:"resolution-stage-shared",text:"~"+dur(r.stage_eta.seconds)+" training remaining"}));
     stagesSection=el("div",{class:"rs-section"},
       el("div",{class:"rs-head"},el("span",{text:"Stages"}),...(editButton?[editButton]:[])),list);
