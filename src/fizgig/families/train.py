@@ -3741,6 +3741,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                    "ss_optimizer": opt_label, "ss_learning_rate": f"{learning_rate:g}",
                    "ss_training_adapter_used": str(bool(training_adapter)).lower(),
                    "ss_training_adapter_strength": f"{float(training_adapter_strength):g}"})
+        if getattr(optimizer, "_puresoap_recipe", None) is not None:
+            md["fizgig_puresoap_policy"] = json.dumps(optimizer.puresoap_policy())
         if context_lora_path:
             md.update({"ss_context_lora_used": "true",
                        "ss_context_lora_strength": str(context_lora_strength)})
