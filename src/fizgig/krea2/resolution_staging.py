@@ -19,7 +19,7 @@ def explicit_rows(values):
             mp = float(row['mp'])
             length = float(row['epochs'])
             lr = float(row['lr'])
-            opt = str(row['optimizer']).strip().lower()
+            opt = str(row['optimizer']).strip()
             args = row.get('args', '')
             if (not math.isfinite(mp) or mp <= 0 or mp > 16 or
                     not math.isfinite(length) or length < 1 or not length.is_integer() or
@@ -29,6 +29,9 @@ def explicit_rows(values):
             raise ValueError(f"Check Stage {i}: MP, epochs, optimizer and learning rate.") from exc
         if i > 1 and not .25 <= mp <= out[0]['mp']:
             raise ValueError(f"Stage {i} needs 0.25–{out[0]['mp']:g} MP.")
+        # Built-in names are case-insensitive; custom optimizer module paths are not.
+        if "." not in opt:
+            opt = opt.lower()
         out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip()))
     if sum(s['epochs'] for s in out) > 10000:
         raise ValueError("Choose at most 10000 total epochs.")
@@ -101,10 +104,29 @@ def total_epochs(values):
     return values.get("MAX_TRAIN_EPOCHS", "")
 
 
+def _canonical_recipe(recipe):
+    """Older switch records used implicit defaults; preserve their resume contract."""
+    if not isinstance(recipe, dict) or not isinstance(recipe.get("stages"), list):
+        return recipe
+    stages = []
+    for row in recipe["stages"]:
+        stage = dict(row)
+        if stage.get("optimizer") in ("Muon-ME", "Polaris-ME"):
+            stage.setdefault("lr", .02 if stage["optimizer"] == "Polaris-ME" else .00045)
+            stage.setdefault("args", "")
+        stages.append(stage)
+    return dict(recipe, stages=stages)
+
+
 def compatible(previous, current):
     """Allow extending the last stage, keeping all past boundaries and options."""
+    previous, current = _canonical_recipe(previous), _canonical_recipe(current)
     if previous == current:
         return True
+    if not isinstance(previous, dict) or not isinstance(current, dict):
+        return False
+    if not previous.get("stages") or not current.get("stages"):
+        return False
     last = previous["stages"][-1]
     extended = current["stages"][-1]["epochs"]
     return extended > last["epochs"] and current == dict(previous, stages=[

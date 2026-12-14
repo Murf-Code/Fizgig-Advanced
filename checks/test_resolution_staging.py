@@ -209,3 +209,14 @@ def test_explicit_stage_snapshots_and_first_launch():
         staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[row(1, 2), row(.5, 1, "adamw")]))
     with pytest.raises(ValueError):
         staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[]))
+
+
+def test_legacy_switch_recipe_resume_is_semantic():
+    legacy = dict(stages=[dict(mp=1, epochs=10, optimizer="Inherit"),
+                          dict(mp=.25, epochs=6, optimizer="Muon-ME")])
+    migrated = dict(stages=[legacy["stages"][0], dict(legacy["stages"][1], lr=.00045, args="")])
+    assert staging.compatible(legacy, migrated)
+    assert not staging.compatible(legacy, dict(stages=[legacy["stages"][0],
+        dict(migrated["stages"][1], lr=.001)]))
+    assert staging.compatible(legacy, dict(stages=[legacy["stages"][0],
+        dict(migrated["stages"][1], epochs=9)]))

@@ -1584,17 +1584,19 @@ function renderStagePreview() {
   if(host.dataset.signature===sig)return;
   host.dataset.signature=sig;host.replaceChildren();
   const first=Number(rows[0]?.mp), total=rows.reduce((a,s)=>a+(Number(s.epochs)||0),0);
-  const valid=s=>Number.isFinite(Number(s.mp))&&Number(s.mp)>0&&Number.isInteger(Number(s.epochs))&&Number(s.epochs)>0&&Number(s.lr)>0&&!!s.optimizer;
+  const valid=(s,i=0)=>Number.isFinite(Number(s.mp))&&Number(s.mp)>0&&Number(s.mp)<=16&&
+    (i===0||Number(s.mp)>=.25&&Number(s.mp)<=first)&&Number.isInteger(Number(s.epochs))&&Number(s.epochs)>0&&
+    Number.isFinite(Number(s.lr))&&Number(s.lr)>0&&!!s.optimizer;
   const pretty=s=>({muon_me:"Muon-ME",polaris_me:"Polaris-ME"}[s.optimizer]||s.optimizer);
   const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
   const body=el("div",{class:"resolution-stage-list"});
   for(const [i,s] of rows.entries()){
     const active=!readOnly&&edit===i, locked=!active;
     const tick=el("input",{type:"checkbox","aria-label":(locked?"Unlock":"Lock in")+" stage "+(i+1)});
-    tick.checked=locked;tick.disabled=readOnly||(!active&&edit>=0)||(active&&!valid(s));
+    tick.checked=locked;tick.disabled=readOnly||(!active&&edit>=0)||(active&&(!valid(s,i)||total>10000));
     tick.addEventListener("change",()=>{
       if(active){
-        if(!valid(s)){tick.checked=false;return;}
+        if(!valid(s,i)||total>10000){tick.checked=false;return;}
         const updated=saved.slice();updated[i]=stageSnapshot();
         S.values[STAGE_PLAN_KEY]=updated;S.values[STAGE_EDIT_KEY]=-1;
       }else{
@@ -1628,7 +1630,7 @@ function renderStagePreview() {
   if(!readOnly&&edit<0&&saved.length<64)host.append(button("+ Add Stage","Use current Setup settings for another stage",()=>{
     S.values[STAGE_EDIT_KEY]=saved.length;stageEditorChanged();
   }));
-  if(total>0&&first>0&&rows.every(valid)){
+  if(total>0&&total<=10000&&first>0&&rows.every(valid)){
     const workload=rows.reduce((a,s,i)=>a+Number(s.epochs)*(i&&Number(s.mp)<first?Number(s.mp)*(1-reinforcement)+first*reinforcement:Number(s.mp)),0);
     const savedPixels=Math.round(100*(1-workload/(total*first)));
     host.append(el("div",{class:"resolution-stage-line resolution-stage-total"},
@@ -6825,6 +6827,41 @@ function runSummary() {
       v.GRADIENT_ACCUMULATION && String(v.GRADIENT_ACCUMULATION) !== "1" ? `accumulation ${v.GRADIENT_ACCUMULATION}` : ""]
       .filter(Boolean).join(" · ")),
   ], spec);
+  let stagesSection=null;
+  if(yes("RESOLUTION_STAGING")){
+    const stages=Array.isArray(v[STAGE_PLAN_KEY])?v[STAGE_PLAN_KEY]:stageLegacy(v);
+    const active=Number(current?.stage)||0;
+    const completed=r.state==="completed"&&!r.early_stop;
+    const list=el("div",{class:"resolution-stage-list resolution-run-stages"});
+    let before=0;
+    stages.forEach((stage,i)=>{
+      const n=i+1, end=before+Number(stage.epochs);
+      const done=completed||(active>0&&n<active);
+      const now=live&&active===n;
+      const status=done?"✓":now?"Training":active===n&&r.state==="paused"?"Paused":"Pending";
+      const row=el("div",{class:"resolution-stage-row"+(now?" active":"")},
+        el("div",{class:"resolution-stage-line"},el("strong",{text:"Stage "+n+" · "+stage.mp+" MP"}),
+          el("span",{class:done?"resolution-stage-saving":"",text:status})),
+        el("div",{class:"resolution-stage-line"},el("span",{text:String(stage.optimizer).replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")}),
+          el("span",{text:before+1===end?"Epoch "+end:"Epochs "+(before+1)+"–"+end})));
+      if(now){
+        const ep=Number(p.epoch), step=Number(p.step), steps=Number(p.total_steps), epochs=Number(p.total_epochs);
+        // Derive an epoch fraction only from a consistent global step count.
+        let elapsed=Math.max(0,ep-before-1);
+        if(steps>0&&epochs>0&&Number.isFinite(step)){
+          const per=steps/epochs;
+          elapsed=Math.max(0,step/per-before);
+        }
+        const fraction=Math.min(1,elapsed/Math.max(1,Number(stage.epochs)));
+        const bar=el("div",{class:"resolution-stage-track",title:"Current stage progress"});
+        const fill=el("div",{class:"resolution-stage-fill"});
+        fill.style.width=(Number.isFinite(fraction)?fraction*100:0)+"%";bar.append(fill);row.append(bar);
+      }
+      list.append(row);before=end;
+    });
+    stagesSection=el("div",{class:"rs-section"},
+      el("div",{class:"rs-head"},el("span",{text:"Stages"})),list);
+  }
   const fullText = S.rsSpec ? Object.keys(v).sort()
     .filter((k) => v[k] !== "" && v[k] != null && !k.startsWith("_"))
     .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n") : null;
@@ -6833,15 +6870,19 @@ function runSummary() {
   if (!view || view.runKey !== runKey || !box.contains(view.body)) {
     const heading = el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`}));
     const body = el("div", {class: "card-content rs-body"});
-    const liveSections = [time, learning, setup];
+    const liveSections = [time, learning, setup, ...(stagesSection?[stagesSection]:[])];
     body.append(...liveSections);
     box.replaceChildren(heading, body);
     view = box._summaryView = {runKey, body, liveSections, full:null, fullText:null};
   } else {
-    [time, learning, setup].forEach((node, i) => {
-      view.liveSections[i].replaceWith(node);
-      view.liveSections[i] = node;
+    const sections=[time, learning, setup, ...(stagesSection?[stagesSection]:[])];
+    sections.forEach((node, i) => {
+      if(view.liveSections[i])view.liveSections[i].replaceWith(node);
+      else if(view.full)view.body.insertBefore(node,view.full);
+      else view.body.append(node);
     });
+    for(const node of view.liveSections.slice(sections.length))node.remove();
+    view.liveSections=sections;
   }
   // The immutable spec must stay mounted through live progress updates so
   // selections, scroll position and the clipboard button survive polling.
