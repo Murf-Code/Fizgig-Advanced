@@ -248,7 +248,10 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     from fizgig.training.eval_weights import schedule_free, ScheduleFreeWeights
     if schedule_free(optimizer):
         ScheduleFreeWeights(optimizer).assert_raw()
-    require_finite_tensors(enumerate(net.parameters()), "resume adapter")
+    if isinstance(net, FamilyLoRA):
+        net.require_training_health("resume adapter")
+    else:
+        require_finite_tensors(enumerate(net.parameters()), "resume adapter")
     opt_state = optimizer.state_dict()
     require_finite_tensors(tensor_leaves(opt_state), "resume optimizer")
     ema_state = ema.state_dict() if ema is not None else None
@@ -507,7 +510,10 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
                 p.copy_(averaged[name])
         del previous_optimizer, averaged
         logger.info("[resolution] Restored preceding schedule-free inference factors for the fresh optimizer")
-    require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
+    if isinstance(net, FamilyLoRA):
+        net.require_training_health("loaded resume adapter")
+    else:
+        require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
     if restore_optimizer:
         optimizer.load_state_dict(sd)
     rng_path = os.path.join(state_dir, "rng.pt")
@@ -3603,6 +3609,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if selective_global_replay and not stage_optimizer_transition and meta.get("selective_global_replay") is not None:
             logger.info("[selective-replay] restored block activity and descent scores from the resume state: "
                         f"{len(driver.selective_active_blocks())}/{len(dit.blocks)} blocks active.")
+    if isinstance(net, FamilyLoRA) and ftr is None:
+        net.require_training_health("before training")
     from fizgig.families.loss_watch import Watch
     watch = Watch(output_dir, group, user_config, driver, log=log_per_image_loss, per_image_lr=per_image_lr,
                   auto_recaption=auto_recaption, warmup_look=warmup_look_outliers,
@@ -3896,6 +3904,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if export_weights is not None:
             export_weights.swap_in()
         try:
+            if isinstance(net, FamilyLoRA):
+                net.require_training_health(f"export at epoch {epoch}")
             if calibration_active and net.has(CALIBRATION) and ftr is None:
                 from fizgig.families.lora import TRAINABLE as _TRAINABLE
                 baked, ranks = net.bake([_TRAINABLE, CALIBRATION], dtype=torch.bfloat16)
@@ -4755,7 +4765,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 steplog.add_polora(step_off + global_step, 0.5 * (_pn["sigma_A"] + _pn["sigma_B"]), _pn["magnitude"])
         driver.after_optimizer_step()
         if ftr is None:
-            require_finite_tensors(enumerate(params), f"adapter after optimizer at step {global_step + 1}")
+            if isinstance(net, FamilyLoRA):
+                net.require_training_health(f"after optimizer at step {global_step + 1}")
+            else:
+                require_finite_tensors(enumerate(params), f"adapter after optimizer at step {global_step + 1}")
         # Shared runs use the full dataset's logical accumulation clock, not
         # this device's independent optimizer update count.
         if scheduler is not None and not catching[0] and share_now[0] is None:
