@@ -39,6 +39,28 @@ def validate_future(previous, proposed, *, completed, available, crops=False, mi
     return new
 
 
+EMA_LABELS = {"Off": "Off", "0.98": "0.98 (recommended)",
+              "0.99": "0.99 (stronger)", "0.995": "0.995 (long runs only)"}
+
+
+def ema_recipe(value, cpu=False):
+    """Canonical Krea 2 stage EMA mode; off never has a CPU shadow."""
+    token = str(value if value is not None else "0.98").strip().split(" ")[0]
+    if token.lower() in ("off", "0", "0.0"):
+        token = "Off"
+    if token not in EMA_LABELS:
+        raise ValueError("Choose Off, 0.98, 0.99 or 0.995 for a stage's EMA.")
+    cpu = cpu is True or str(cpu).lower() in ("1", "true", "on", "yes")
+    return [token, bool(cpu and token != "Off")]
+
+
+def ema_at(stages, index, initial):
+    recipe = initial
+    for stage in stages[:index+1]:
+        recipe = stage.get("ema", recipe)
+    return list(recipe)
+
+
 def required_views(stages, stage, *, crops=False):
     """The primary whole-image cache is always resident in the dataset plan."""
     mp = stage["mp"]
@@ -56,7 +78,7 @@ def estimate_remaining(stages, observations, *, completed=0):
     def key(row):
         return (float(row["mp"]), row["optimizer"], float(row["lr"]),
                 str(row.get("args", "")), float(row.get("reinforce", 0)),
-                int(row.get("swap", -1)))
+                int(row.get("swap", -1)), tuple(row.get("ema") or ()))
     samples = {}
     for row in observations:
         sec = float(row["seconds"])
