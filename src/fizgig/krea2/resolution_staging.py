@@ -207,6 +207,47 @@ def compatible(previous, current):
         *previous["stages"][:-1], dict(last, epochs=extended)])
 
 
+def recover_stage_values(values, header, *, explicit_override=False):
+    """Use a sealed checkpoint's stage rows if history has lost them.
+
+    A valid future-only edit is preserved. A caller-supplied incompatible
+    override is rejected rather than silently discarded. Legacy schedules
+    without explicit snapshots can still resume if their recipe matches.
+    """
+    from fizgig.krea2.stage_runtime import validate_future
+    saved = header.get("resolution_recipe") or {}
+    old = saved.get("stages") or []
+    if len(old) < 2:
+        return values
+    completed = int(header["epoch"])
+    mid = bool(header.get("mid_epoch"))
+    def valid(candidate):
+        if not candidate.get("RESOLUTION_STAGING"):
+            return False
+        try:
+            new = schedule(candidate)
+            if PLAN_KEY in candidate and header.get("stage_initial_optimizer") is not None:
+                if optimizer_recipe(explicit_rows(candidate)[0]) != header["stage_initial_optimizer"]:
+                    return False
+            if compatible({"stages": old}, {"stages": new}):
+                return True
+            validate_future(old, new, completed=completed, mid_epoch=mid, available=None)
+            return True
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+    if valid(values):
+        return first_stage_values(values)
+    if explicit_override:
+        raise ValueError("Edited stage settings differ from the saved training state.")
+    rows = header.get("stage_setup_rows")
+    if rows:
+        recovered = dict(values, RESOLUTION_STAGING=True, RESOLUTION_STAGE_EDIT=-1)
+        recovered[PLAN_KEY] = rows
+        if valid(recovered):
+            return first_stage_values(recovered)
+    raise ValueError("The saved checkpoint's original stage settings are missing or incompatible.")
+
+
 def at_epoch(stages, epoch):
     for i, stage in enumerate(stages):
         epoch -= stage["epochs"]
