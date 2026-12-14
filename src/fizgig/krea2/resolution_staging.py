@@ -323,6 +323,16 @@ def plan_views(desc, inputs, plan, train):
             train[train.index("--dataset_config")+1] = file
             for kind in ("latents", "text"):
                 plan.stages.append(run.Stage(f"Cache active {mp:g} MP · {kind}", run.cache_command(desc, active_inputs, kind, file)))
+        elif cfg["initial_batch"] > 1:
+            # Mixed-resolution alternate views are indexed per image. A return
+            # to batch 1 must rebuild the primary sampler, not reuse Stage 1's
+            # batched TOML. Keep its original geometry/cache identity.
+            file = root + "_batch1_primary.toml"
+            single_inputs = {**inputs, "megapixels": stages[0]["mp"], "BATCH_SIZE": "1"}
+            plan.files.append((file, run.dataset_toml(desc, single_inputs)))
+            train[train.index("--dataset_config")+1] = file
+            for kind in ("latents", "text"):
+                plan.stages.append(run.Stage(f"Cache primary batch 1 · {kind}", run.cache_command(desc, single_inputs, kind, file)))
         rank, alpha = rank_at(stages, active, cfg["initial_rank"])
         for flag, value in (("--network_dim", str(rank)), ("--network_alpha", str(alpha))):
             if flag in train:
@@ -353,7 +363,8 @@ def plan_views(desc, inputs, plan, train):
                 continue
             key = ("crop" if detail else "whole") + f"-{mp:g}"
             file = root + "_" + key + ".toml"
-            body = run.dataset_toml(desc, {**inputs, "megapixels": mp}, "-" + key)
+            view_inputs = {**inputs, "megapixels": mp, "BATCH_SIZE": "1"}
+            body = run.dataset_toml(desc, view_inputs, "-" + key)
             if "cache_directory =" not in body:
                 raise ValueError("Choose a cache directory for alternate resolutions.")
             if detail:
@@ -369,7 +380,7 @@ def plan_views(desc, inputs, plan, train):
             cfg["views"][key] = file
             plan.files.append((file, body))
             for kind in ("latents", "text"):
-                plan.stages.append(run.Stage(f"Cache {key} · {kind}", run.cache_command(desc, inputs, kind, file)))
+                plan.stages.append(run.Stage(f"Cache {key} · {kind}", run.cache_command(desc, view_inputs, kind, file)))
     plan.files.append((path, json.dumps(cfg, indent=2)))
     plan.console.append(f"[resolution] {total} epochs · " + " → ".join(
         f"{s['epochs']} × {s['mp']:g} MP" for s in stages))
