@@ -627,7 +627,7 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swa
         accumulation=run.get("gradient_accumulation_steps", 1),
         model=file_identity(run.get("dit_path")),
         archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
-        frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")],
+        frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")] + [file_identity(p) for p in run.get("stage_frozen_paths", [])],
         mp=round(float(megapixels), 6), pictures=int(pictures))
     if desc_key == "krea2" and run.get("global_replay"):
         # Earlier observations lack layout and effective preview identity.
@@ -672,7 +672,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     inventory = target_inventory(driver, dit, blocks=run.get("train_blocks"), global_replay=run.get("global_replay")) if dit and str(network).lower()=="lora" else None
     shapes = [shape for _, shape in inventory] if inventory is not None else (linear_shapes(dit) if dit and str(network).lower()=="lora" else [])
     extra, why, terms = (extra_gb(desc, dit, network, rank, opt, optimizer_args=args,
-                                  ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter")),
+                                  ema=ema, frozen_files=(run.get("context_lora_path"), run.get("training_adapter"), *run.get("stage_frozen_paths", [])),
                                   card_gb=card_gb, megapixels=megapixels, pictures=pictures, details=True, shapes=shapes)
                          if include_adapter else (0.0, "", []))
     cpu_ema = bool(ema and run.get("ema_on_cpu") and include_adapter)
@@ -784,7 +784,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 # Replay Auto/Outside are eager at runtime, just like Off.
                 and ema and not cpu_ema and str(run.get("compile_blocks") or "auto").lower() in ("auto", "outside", "off")
                 and current["compile_gib"] == 0. and not perf_reserve
-                and not run.get("context_lora_path") and not run.get("training_adapter")
+                and not run.get("context_lora_path") and not run.get("training_adapter") and not run.get("stage_frozen_paths")
                 and not run.get("auto_batch") and not run.get("auto_reclaim")
                 and packed_optimizer_supported(opt))
             if replay_anchor_model:
@@ -808,7 +808,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
             # relax Standard, unfamiliar optimizers, frozen adapters or compile.
             calibrated_replay = bool(pictures == 1 and include_adapter and run.get("global_replay")
                 and int(rank) == 32 and 0.95 <= megapixels <= 1.05
-                and ema and not run.get("context_lora_path") and not run.get("training_adapter")
+                and ema and not run.get("context_lora_path") and not run.get("training_adapter") and not run.get("stage_frozen_paths")
                 and str(opt).lower() == "lora_tsd"
                 and _args(args).get("research_r13") == "compact"
                 and _args(args).get("budget") == "snr_inv"
@@ -828,7 +828,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 and _args(args).get("precondition_frequency", 10) == 10
                 and str(run.get("compile_blocks") or "auto").lower() == "off"
                 and current["compile_gib"] == 0. and not perf_reserve
-                and not run.get("context_lora_path") and not run.get("training_adapter")
+                and not run.get("context_lora_path") and not run.get("training_adapter") and not run.get("stage_frozen_paths")
                 and not run.get("auto_batch") and card_gb is not None
                 and 11.5 <= card_gb <= 12.5
                 and str(gpu or "").strip().lower().endswith("rtx 4070 ti"))
