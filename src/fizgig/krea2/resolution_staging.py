@@ -11,7 +11,7 @@ def explicit_rows(values):
     rows = values.get(PLAN_KEY)
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_STAGES:
         raise ValueError("Lock in at least one valid stage (maximum 64).")
-    from fizgig.krea2.stage_runtime import ema_recipe
+    from fizgig.krea2.stage_runtime import ema_recipe, rank_recipe
     out = []
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict):
@@ -35,7 +35,9 @@ def explicit_rows(values):
             opt = opt.lower()
         ema = ema_recipe(row.get("ema", values.get("FAMILY_EMA", "0.98")),
                          row.get("ema_cpu", values.get("FAMILY_EMA_CPU", False)))
-        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip(), ema=ema))
+        rank = rank_recipe(row.get("rank", values.get("NETWORK_DIM") or 32),
+                           row.get("alpha", values.get("NETWORK_ALPHA") or 32))
+        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip(), ema=ema, rank=rank))
     if sum(s['epochs'] for s in out) > 10000:
         raise ValueError("Choose at most 10000 total epochs.")
     return out
@@ -49,7 +51,8 @@ def first_stage_values(values):
     result = dict(values, DATASET_MEGAPIXELS=str(first['mp']), MAX_TRAIN_EPOCHS=str(first['epochs']),
                   OPTIMIZER_TYPE=first['optimizer'], LEARNING_RATE=str(first['lr']), OPTIMIZER_ARGS=first['args'])
     from fizgig.krea2.stage_runtime import EMA_LABELS
-    result.update(FAMILY_EMA=EMA_LABELS[first["ema"][0]], FAMILY_EMA_CPU=first["ema"][1])
+    result.update(FAMILY_EMA=EMA_LABELS[first["ema"][0]], FAMILY_EMA_CPU=first["ema"][1],
+                  NETWORK_DIM=str(first["rank"][0]), NETWORK_ALPHA=f"{first['rank'][1]:g}")
     if 'megapixels' in result:
         result['megapixels'] = first['mp']
     return result
@@ -75,6 +78,8 @@ def explicit_schedule(values):
             if row["optimizer"] == "prodigyplus":
                 raise ValueError(f"Stage {i}: this optimizer owns its averaging; choose another optimizer for EMA switching.")
             stage["ema"] = row["ema"]
+        if row["rank"] != previous["rank"]:
+            stage["rank"] = row["rank"]
         result.append(stage)
         previous = row
     return result
@@ -199,12 +204,24 @@ def plan_views(desc, inputs, plan, train):
     if on_demand and not 0 <= completed < total:
         on_demand = False  # ordinary completed-run validation owns this case
     cfg["on_demand"] = on_demand
-    if any("ema" in stage for stage in stages) and not on_demand:
-        raise ValueError("Per-stage EMA changes require the staged web runner.")
+    if any("ema" in stage or "rank" in stage for stage in stages) and not on_demand:
+        raise ValueError("Per-stage EMA and rank changes require the staged web runner.")
+    if any("rank" in stage for stage in stages):
+        if (str(inputs.get("NETWORK_TYPE", "LoRA")).lower().startswith("lokr") or
+                inputs.get("ADAPTIVE_LR") or inputs.get("LR_SCHEDULER", "constant") != "constant" or
+                "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower()):
+            raise ValueError("Rank changes require ordinary LoRA, constant LR, Adaptive LR off, and a non-Vesper optimizer.")
     if on_demand:
-        from fizgig.krea2.stage_runtime import ema_recipe, ema_at
+        from fizgig.krea2.stage_runtime import ema_recipe, ema_at, rank_recipe, rank_at
         cfg["initial_ema"] = ema_recipe(inputs.get("FAMILY_EMA", "0.98"), inputs.get("FAMILY_EMA_CPU"))
+        cfg["initial_rank"] = rank_recipe(inputs.get("NETWORK_DIM") or 32, inputs.get("NETWORK_ALPHA") or 32)
         active = at_epoch(stages, completed)[0]
+        rank, alpha = rank_at(stages, active, cfg["initial_rank"])
+        for flag, value in (("--network_dim", str(rank)), ("--network_alpha", str(alpha))):
+            if flag in train:
+                train[train.index(flag)+1] = value
+            else:
+                train.extend([flag, value])
         decay, cpu = ema_at(stages, active, cfg["initial_ema"])
         # The continuation's trainer and memory planner see the active stage's
         # EMA, rather than allocating the shadow from the first stage.
