@@ -4043,6 +4043,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     ck_tried = [None]                        # the preview checkpoint a live change last asked for
     compared = [0]                           # the helper's last Check picture request this run answered
 
+    handoff_diagnostic = False
+
     def _previews(epoch):
         conds, w, h, sd, prompts = encoded, sample_width, sample_height, sample_seed, sample_prompts
         own_seeds = sample_prompt_seeds
@@ -4132,7 +4134,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 ck_cfg = 1.0
             # a helper renders this round on the same checkpoint, from the epoch's LoRA (#339: MOSS-Image's SFT
             # previews stayed on the training GPU with a helper standing by); Check picture stays on this GPU
-            hp_ck = _helper_previews(output_dir) if not (ref_latents or finetune or calibration_active) else None
+            hp_ck = _helper_previews(output_dir) if not (handoff_diagnostic or ref_latents or finetune or calibration_active) else None
             pcf = desc.preview_checkpoint()
             if hp_ck and not hp_ck.get("compare") and pcf is not None:
                 rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
@@ -4197,7 +4199,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             last_prompt[0] = prompts[-1] if prompts else None
             _record_prompts(sample_dir, output_name, epoch, prompts)
             return
-        hp = _helper_previews(output_dir) if not (slider or ref_latents or finetune or calibration_active) else None
+        hp = _helper_previews(output_dir) if not (handoff_diagnostic or slider or ref_latents or finetune or calibration_active) else None
         compare = None  # Check picture: this round renders here too, and the helper's is compared with it
         if hp and hp.get("compare") and hp["compare"] == compared[0]:
             hp = {**hp, "compare": 0}                   # that request was this run's already
@@ -4446,11 +4448,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         # from the original epoch's samples and the normal sample gallery.
         _ordinary_sample_dir = sample_dir
         sample_dir = os.path.join(output_dir, "stage-handoff", f"epoch-{start_epoch:06d}", "sample")
+        handoff_diagnostic = True
         logger.info("[resolution] Pre-update handoff sample at epoch %d -> %d; %s LR %.6g, rank %d, alpha %.6g",
                     start_epoch, start_epoch + 1, optimizer_type, optimizer_lr(optimizer), network_dim, network_alpha)
         try:
+            os.makedirs(sample_dir, exist_ok=True)
             previews(start_epoch)
         finally:
+            handoff_diagnostic = False
             sample_dir = _ordinary_sample_dir
             # A diagnostic preview failure must not disable ordinary previews.
             previews_off[0] = False
