@@ -141,8 +141,8 @@ def test_resume_extension():
     assert not staging.compatible(initial, dict(stages=staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS="15"))))
 
 
-@pytest.mark.parametrize("deferred,ema_change", [(False, False), (True, False), (True, True)])
-def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change):
+@pytest.mark.parametrize("deferred,ema_change,rank_change", [(False, False, False), (True, False, False), (True, True, False), (True, True, True)])
+def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change):
     import dataclasses
     import torch
     from safetensors.torch import load_file, save_file
@@ -174,9 +174,11 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change):
     stages = staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS=1, STAGE2_EPOCHS=2, STAGE2_OPTIMIZER="Muon-ME"))
     if ema_change:
         stages[1]["ema"] = ["0.98", False]
+    if rank_change:
+        stages[1]["rank"] = [2, 2.0]
     cfg = dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)
     if deferred:
-        cfg.update(on_demand=True, initial_ema=["Off", False], views={})
+        cfg.update(on_demand=True, initial_ema=["Off", False], initial_rank=[4, 4.0], views={})
     path.write_text(json.dumps(cfg))
     out = str(tmp_path / "out")
     kwargs = dict(network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
@@ -190,12 +192,22 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change):
         header = json.loads((checkpoint / "training_state.json").read_text())
         assert header["epoch"] == 1 and not header.get("mid_epoch")
         assert step_log.read(step_log.loss_path(out, "test"))["steps"] == 1
+        if rank_change:
+            kwargs.update(network_dim=2, network_alpha=2)
         cfg["views"] = {"whole-0.25":str(toml)}
         path.write_text(json.dumps(cfg))
         train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs,
                            ema_decay=.98 if ema_change else 0., resume_state_dir=str(checkpoint))
         second = Path(out) / "test-000002-state"
         assert (second / "ema.pt").exists() == ema_change
+        if rank_change:
+            assert (second / "stage_frozen.safetensors").exists()
+            assert json.loads((second / "training_state.json").read_text())["stage_rank"] == [2, 2.0]
+            first_factors = load_file(checkpoint / "lora.safetensors")
+            frozen = load_file(second / "stage_frozen.safetensors")
+            assert first_factors.keys() == frozen.keys()
+            for k in first_factors:
+                torch.testing.assert_close(first_factors[k].float(), frozen[k].float())
         assert json.loads((second / "training_state.json").read_text())["stage_ema"] == (
             ["0.98", False] if ema_change else ["Off", False])
     else:
@@ -203,7 +215,7 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change):
     log = step_log.read(step_log.loss_path(out, "test"))
     assert log["steps"] == 3
     assert [s[2] for s in log["stages"]] == ["polaris_me", "muon_me"]
-    train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", network_dim=4, network_alpha=4,
+    train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", network_dim=2 if rank_change else 4, network_alpha=2 if rank_change else 4,
                        optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
                        lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7,
                        ema_decay=.98 if ema_change else 0.,
