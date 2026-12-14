@@ -132,6 +132,9 @@ def test_repeated_rank_handoffs_and_composite_preview_strength(tmp_path):
     c.attach_stage_frozen([b.stage_frozen_state, b.state_dict(torch.float32)])
     torch.testing.assert_close(third.layer(x), before, rtol=.02, atol=.005)
     assert c.wrapped["layer"].adapters[FROZEN_ADAPTER][0].weight.shape[0] == 10
+    assert a.export_rank_alpha() == (8, 4)
+    assert b.export_rank_alpha() == (10, 10)
+    assert c.export_rank_alpha() == (14, 14)
     c.set_preview_multiplier(0.)
     torch.testing.assert_close(third.layer(x), base(x))
     c.set_preview_multiplier(.5)
@@ -145,3 +148,11 @@ def test_repeated_rank_handoffs_and_composite_preview_strength(tmp_path):
         assert f.metadata()["ss_network_dim"] == "14"
         assert f.metadata()["ss_network_alpha"] == "14"
         assert f.get_tensor(c._keys("layer")[0]).shape == (14, 12)
+    # Emulate the helper worker allocating the job's combined rank and
+    # loading the exported inference file into a normal single adapter.
+    helper_model, helper = fresh(*c.export_rank_alpha())
+    assert helper.load_trainable(path) == 1
+    torch.testing.assert_close(helper_model.layer(x), third.layer(x), rtol=.025, atol=.008)
+    helper.set_trainable_multiplier(.5)
+    c.set_preview_multiplier(.5)
+    torch.testing.assert_close(helper_model.layer(x), third.layer(x), rtol=.025, atol=.008)
