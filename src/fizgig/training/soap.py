@@ -346,7 +346,7 @@ class SOAP(optim.Optimizer):
                     correction = (1.0 - beta1 ** state["step"]) ** .5
                     floor = exp_avg.abs().div_(correction)
                     if telemetry:
-                        ratio = floor / denom
+                        ratio = floor.double() / denom.double()
                         safe_ratio = ratio.clamp(max=1.)
                         stats.setdefault(p.device, []).append(torch.stack((
                             (ratio > 1.).sum().to(torch.float64),
