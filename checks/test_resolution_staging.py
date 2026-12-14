@@ -184,3 +184,28 @@ def test_cpu_training_handoff(tmp_path, monkeypatch):
     resumed = step_log.read(step_log.loss_path(out, "test"))
     assert resumed["points"] == log["points"]
     assert resumed["stages"] == log["stages"]
+
+def test_explicit_stage_snapshots_and_first_launch():
+    def row(mp, epochs, optimizer="polaris_me", lr=".02", args=""):
+        return dict(mp=mp, epochs=epochs, optimizer=optimizer, lr=lr, args=args)
+    values = dict(BASE, DATASET_MEGAPIXELS=".25", MAX_TRAIN_EPOCHS="99",
+                  OPTIMIZER_TYPE="muon_me", RESOLUTION_STAGE_PLAN=[
+                      row(1, 10), row(.75, 2), row(.5, 3, "muon_me", ".00045"),
+                      row(.25, 4, "muon_me", ".00045")])
+    canonical = staging.first_stage_values(values)
+    assert canonical["DATASET_MEGAPIXELS"] == "1.0"
+    assert canonical["MAX_TRAIN_EPOCHS"] == "10"
+    assert canonical["OPTIMIZER_TYPE"] == "polaris_me"
+    assert values["DATASET_MEGAPIXELS"] == ".25"
+    stages = staging.schedule(canonical)
+    assert [(s["mp"], s["epochs"]) for s in stages] == [(1,10),(.75,2),(.5,3),(.25,4)]
+    assert [s["optimizer"] for s in stages] == ["Inherit", "Inherit", "Muon-ME", "Inherit"]
+    assert stages[2]["lr"] == .00045 and stages[2]["args"] == ""
+    assert staging.at_epoch(stages, 18)[0] == 3
+    assert staging.total_epochs(canonical) == 19
+    with pytest.raises(ValueError):
+        staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[row(1, 2), row(2, 1)]))
+    with pytest.raises(ValueError):
+        staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[row(1, 2), row(.5, 1, "adamw")]))
+    with pytest.raises(ValueError):
+        staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[]))

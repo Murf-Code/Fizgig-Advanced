@@ -669,8 +669,8 @@ def form(desc):
     if desc.key == "krea2":
         params += [
             _row("RESOLUTION_STAGING", "Resolution Staging", "check",
-                 "Your current MP, optimizer and epochs become Stage 1. Later stages continue the same LoRA. "
-                 "Leave MP and epochs blank to follow Stage 1. Requires batch 1 and ordinary buckets."),
+                 "Use the normal Setup controls to capture each stage. Later stages continue the same LoRA. "
+                 "Rank, EMA, batch and precision are shared. Requires batch 1 and ordinary buckets."),
             _row("DETAIL_CROPPING", "Detail Cropping", "check",
                  "Replace a share of whole-image steps with closer views. Works at a single resolution too. "
                  "Originals stay untouched. Use batch 1 and ordinary buckets."),
@@ -2116,7 +2116,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
             if not enabled or (n == 3 and values.get("RESOLUTION_STAGES") != "3"):
                 hidden.update(f"STAGE{n}_{field}" for field in ("MP", "EPOCHS", "OPTIMIZER"))
         if enabled:
-            labels["MAX_TRAIN_EPOCHS"] = "Stage 1 epochs"
+            labels["MAX_TRAIN_EPOCHS"] = "Stage epochs" if "RESOLUTION_STAGE_PLAN" in values else "Stage 1 epochs"
             try:
                 stages = schedule({**DEFAULTS, **values})
                 notes["RESOLUTION_STAGES"] = f"{sum(s['epochs'] for s in stages)} epochs · " + " → ".join(

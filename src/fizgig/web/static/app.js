@@ -1522,10 +1522,128 @@ const TRAINING_MORE_FOLDERS=[
 ];
 // Web layout only: checkpoint controls are file operations, not model precision settings.
 const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
+// Resolution staging uses one normal Setup editor. Only backend-supported
+// stage fields are captured; the rest of the training form remains shared.
+const STAGE_PLAN_KEY="RESOLUTION_STAGE_PLAN", STAGE_EDIT_KEY="RESOLUTION_STAGE_EDIT";
+const STAGE_KEYS={mp:"DATASET_MEGAPIXELS",epochs:"MAX_TRAIN_EPOCHS",optimizer:"OPTIMIZER_TYPE",lr:"LEARNING_RATE",args:"OPTIMIZER_ARGS"};
+const LEGACY_STAGE_KEYS=new Set(["RESOLUTION_STAGES","STAGE2_MP","STAGE2_EPOCHS","STAGE2_OPTIMIZER","STAGE3_MP","STAGE3_EPOCHS","STAGE3_OPTIMIZER"]);
+function stageSnapshot(values=S.values) {
+  return {mp:String(values.DATASET_MEGAPIXELS??""),epochs:String(values.MAX_TRAIN_EPOCHS??""),
+    optimizer:String(values.OPTIMIZER_TYPE??""),lr:String(values.LEARNING_RATE??""),args:String(values.OPTIMIZER_ARGS??"")};
+}
+function stageFields(row) {
+  return Object.fromEntries(Object.entries(STAGE_KEYS).map(([k,v])=>[v,row[k]??""]));
+}
+function stageRestore(row) {
+  const fields=stageFields(row);
+  Object.assign(S.values,fields);syncInputs(Object.keys(fields));
+}
+function stageRows(values=S.values) {
+  const rows=Array.isArray(values[STAGE_PLAN_KEY])?values[STAGE_PLAN_KEY].map(s=>({...s})):[];
+  const i=Number(values[STAGE_EDIT_KEY]);
+  if(Number.isInteger(i)&&i>=0&&i<=rows.length) rows[i]=stageSnapshot(values);
+  return rows;
+}
+function stageLaunchValues(values=S.values) {
+  if(S.family!=="krea2"||!values.RESOLUTION_STAGING||!Array.isArray(values[STAGE_PLAN_KEY]))return values;
+  const rows=stageRows(values);
+  return {...values,...(rows.length?stageFields(rows[0]):{}),[STAGE_PLAN_KEY]:rows,[STAGE_EDIT_KEY]:-1};
+}
+function stageLegacy(values) {
+  const first=stageSnapshot(values), rows=[first];
+  const base=Number(first.mp), epochs=Number(first.epochs), three=values.RESOLUTION_STAGES==="3";
+  const rounded=x=>{const f=Math.floor(x);return x-f===.5?f+(f%2):Math.round(x);};
+  for(const [n,ratio] of (three?[[2,.5],[3,.25]]:[[2,.25]])){
+    const opt=values["STAGE"+n+"_OPTIMIZER"]||"Inherit", prev=rows.at(-1);
+    const name=opt==="Inherit"?prev.optimizer:opt.toLowerCase().replace("-","_");
+    const switched=name!==prev.optimizer;
+    rows.push({...prev,mp:String(values["STAGE"+n+"_MP"]||Math.max(.25,rounded(base*ratio*10000)/10000)),
+      epochs:String(values["STAGE"+n+"_EPOCHS"]||Math.max(1,rounded(epochs*(three?.3:.6)))),
+      optimizer:name,lr:switched?(name==="polaris_me"?"0.02":"0.00045"):prev.lr,args:switched?"":prev.args});
+  }
+  return rows;
+}
+function stageEditorChanged() {
+  renderStagePreview();saveStateSoon();refreshStateSoon();
+}
+function renderStagePreview() {
+  const host=$("resolutionStagePreview");
+  if(!host)return;
+  const enabled=S.family==="krea2"&&!!S.values.RESOLUTION_STAGING;
+  host.hidden=!enabled;
+  if(!enabled)return;
+  if(!Array.isArray(S.values[STAGE_PLAN_KEY])){
+    // Saved pre-snapshot presets retain their original schedule.
+    S.values[STAGE_PLAN_KEY]=stageLegacy(S.values);
+    S.values[STAGE_EDIT_KEY]=-1;
+  }
+  const saved=S.values[STAGE_PLAN_KEY], edit=Number(S.values[STAGE_EDIT_KEY]), rows=stageRows();
+  const readOnly=ctxKind()==="run";
+  const reinforcement=Math.min(100,Math.max(0,Number(S.values.STAGE_REINFORCE)||0))/100;
+  const sig=JSON.stringify([rows,edit,readOnly,reinforcement,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE]);
+  if(host.dataset.signature===sig)return;
+  host.dataset.signature=sig;host.replaceChildren();
+  const first=Number(rows[0]?.mp), total=rows.reduce((a,s)=>a+(Number(s.epochs)||0),0);
+  const valid=s=>Number.isFinite(Number(s.mp))&&Number(s.mp)>0&&Number.isInteger(Number(s.epochs))&&Number(s.epochs)>0&&Number(s.lr)>0&&!!s.optimizer;
+  const pretty=s=>({muon_me:"Muon-ME",polaris_me:"Polaris-ME"}[s.optimizer]||s.optimizer);
+  const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
+  const body=el("div",{class:"resolution-stage-list"});
+  for(const [i,s] of rows.entries()){
+    const active=!readOnly&&edit===i, locked=!active;
+    const tick=el("input",{type:"checkbox","aria-label":(locked?"Unlock":"Lock in")+" stage "+(i+1)});
+    tick.checked=locked;tick.disabled=readOnly||(!active&&edit>=0)||(active&&!valid(s));
+    tick.addEventListener("change",()=>{
+      if(active){
+        if(!valid(s)){tick.checked=false;return;}
+        const updated=saved.slice();updated[i]=stageSnapshot();
+        S.values[STAGE_PLAN_KEY]=updated;S.values[STAGE_EDIT_KEY]=-1;
+      }else{
+        S.values[STAGE_EDIT_KEY]=i;stageRestore(saved[i]);
+      }
+      stageEditorChanged();
+    });
+    const label=el("label",{class:"resolution-stage-lock",title:locked?"Unlock and restore these settings":"Lock in current Setup settings"},tick,el("span",{text:locked?"Locked":"Lock In"}));
+    const ratio=first>0&&Number(s.mp)>0?Math.min(1,Number(s.mp)/first):0;
+    const delta=first>0?Math.round(100*(1-Number(s.mp)/first)):0;
+    const main=el("div",{class:"resolution-stage-row"+(active?" active":"")},
+      el("div",{class:"resolution-stage-line"},el("strong",{text:"Stage "+(i+1)}),label),
+      el("div",{class:"resolution-stage-line"},el("span",{text:s.mp+" MP · "+pretty(s)+" · "+s.epochs+" ep"}),
+        el("span",{class:"resolution-stage-saving",text:delta>0?"↓ "+delta+"% pixels":""})));
+    if(active){
+      const bar=el("div",{class:"resolution-stage-track",title:"Image pixel count relative to Stage 1, not wall-clock time"});
+      const fill=el("div",{class:"resolution-stage-fill"});fill.style.width=(ratio*100)+"%";bar.append(fill);
+      main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr,title:s.args||"Default optimizer arguments"}),
+        button("Cancel","Restore the saved stage",()=>{S.values[STAGE_EDIT_KEY]=-1;if(saved.length)stageRestore(saved[Math.min(i,saved.length-1)]);else S.values[STAGE_EDIT_KEY]=0;stageEditorChanged();})));
+    }else if(!readOnly&&edit<0){
+      const actions=el("div",{class:"resolution-stage-actions"});
+      const move=(to)=>{const next=saved.slice();[next[i],next[to]]=[next[to],next[i]];S.values[STAGE_PLAN_KEY]=next;stageEditorChanged();};
+      if(i>1)actions.append(button("↑","Move stage earlier",()=>move(i-1)));
+      if(i>0&&i<saved.length-1)actions.append(button("↓","Move stage later",()=>move(i+1)));
+      if(i>0)actions.append(button("×","Remove stage "+(i+1),()=>{S.values[STAGE_PLAN_KEY]=saved.filter((_,j)=>i!==j);stageEditorChanged();}));
+      if(actions.children.length)main.firstElementChild.append(actions);
+    }
+    body.append(main);
+  }
+  host.append(body);
+  if(!readOnly&&edit<0&&saved.length<64)host.append(button("+ Add Stage","Use current Setup settings for another stage",()=>{
+    S.values[STAGE_EDIT_KEY]=saved.length;stageEditorChanged();
+  }));
+  if(total>0&&first>0&&rows.every(valid)){
+    const workload=rows.reduce((a,s,i)=>a+Number(s.epochs)*(i&&Number(s.mp)<first?Number(s.mp)*(1-reinforcement)+first*reinforcement:Number(s.mp)),0);
+    const savedPixels=Math.round(100*(1-workload/(total*first)));
+    host.append(el("div",{class:"resolution-stage-line resolution-stage-total"},
+      el("strong",{text:total+" epochs · "+rows.length+" stages"}),el("span",{class:"resolution-stage-saving",
+      text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; not a time estimate"})));
+  }
+  host.append(el("span",{class:"resolution-stage-shared",text:"Shared: rank "+String(S.values.NETWORK_DIM??"—")+" · EMA "+String(S.values.FAMILY_EMA??"—")+" · batch "+String(S.values.BATCH_SIZE??"—"),
+    title:"The current trainer continues one LoRA; rank, EMA, batch, precision and other settings apply to every stage. Upcoming stages can be edited before launch."}));
+}
+
 function trainingUiSections(sections) {
   const compensation=sections.find(sec=>sec.tab==="training"&&sec.id==="other")?.rows.find(r=>r?.key==="KREA2_SELECTIVE_COMPENSATION");
   const hasOptimizer=sections.some(sec=>sec.tab==="training"&&sec.id==="optimizer");
   return sections.flatMap(sec=>{
+    if(S.family==="krea2"&&sec.id==="params")sec={...sec,rows:sec.rows.filter(r=>!LEGACY_STAGE_KEYS.has(r?.key))};
     if(sec.tab==="training" && sec.id==="optimizer")return [compensation?{...sec,title:"Advanced optimization",rows:[...sec.rows,{
       ...compensation,hint:"Advanced override for built-in Muon (match_rms_adamw). New Selective configurations enable it automatically when supported. Restored runs retain their saved choice. Active updates receive a bounded square-root multiplier; full probes and decay are unchanged."
     }]}:{...sec,title:"Advanced optimization"}];
@@ -1581,6 +1699,7 @@ function trainingCoreSync(host=$("trainingForm")) {
     const planner=card.querySelector(".optimizer-vram");
     card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
   }
+  renderStagePreview();
 }
 // Frequency-based order for the remaining settings in the Training & model dialog.
 // The original schema, groups, input elements, visibility and saved values stay intact.
@@ -1661,6 +1780,16 @@ function buildTrainingBento(host,strip,links) {
     if(!body.children.length&&def.id!=="memory"&&def.id!=="learning")continue;
     if(after)after.after(card);else host.prepend(card);
     after=card;
+  }
+  if(S.family==="krea2"){
+    const body=el("div",{class:"card-content"}), card=el("div",{class:"section-card training-core-card",id:"sec-core-staging","data-training-core":"staging"},
+      el("div",{class:"card-title",text:"Stages"}),body);
+    if(trainingCoreSlot(host,"RESOLUTION_STAGING",body)){
+      trainingCoreSlot(host,"STAGE_REINFORCE",body);
+      body.append(el("div",{id:"resolutionStagePreview",hidden:true}));
+      if(after)after.after(card);else host.prepend(card);
+      after=card;
+    }
   }
   for(const group of host.querySelectorAll(".section-card[data-section] .form-group")){
     if(!group.querySelector(".form-row[data-key]"))group.remove();
@@ -2930,6 +3059,10 @@ function onValue(r, val) {
   const prev = S.values[r.key];
   if (r.key === "OPTIMIZER_TYPE" && (prev !== val || wasVesper)) rememberOptimizerArgs(S.values);
   S.values[r.key] = val;
+  if(r.key==="RESOLUTION_STAGING"){
+    if(val&&!Array.isArray(S.values[STAGE_PLAN_KEY])){S.values[STAGE_PLAN_KEY]=[];S.values[STAGE_EDIT_KEY]=0;}
+    else if(!val&&Array.isArray(S.values[STAGE_PLAN_KEY])&&S.values[STAGE_PLAN_KEY].length){stageRestore(S.values[STAGE_PLAN_KEY][0]);S.values[STAGE_EDIT_KEY]=-1;}
+  }
   if (BUCKET_MODE_KEYS.includes(r.key)) {
     normalizeBucketModes(r.key);
     syncInputs(BUCKET_MODE_KEYS);
@@ -3080,6 +3213,7 @@ function onValue(r, val) {
     syncInputs(["KREA2_SELECTIVE_COMPENSATION"]);
   }
   if (timestepMapKeys.includes(r.key)) updateTimestepMap();
+  renderStagePreview();
   refreshStateSoon();
   saveStateSoon();
 }
@@ -5624,7 +5758,7 @@ const saveStateSoonInner = debounce(() => { S.saveWaiting = false; saveState(); 
 const saveStateSoon = () => { S.saveWaiting = true; captureDesktopRecoveryDraft(); saveStateSoonInner(); };
 
 // ---- the run -----------------------------------------------------------------------------------------------
-const runBody = () => ({family: S.family, values: S.values, image_folder: S.imageFolder});
+const runBody = () => ({family: S.family, values: stageLaunchValues(), image_folder: S.imageFolder});
 
 function showProblems(list, okText) {
   const box = $("problems"), bad = (list || []).length;
@@ -5987,7 +6121,8 @@ async function pollRun(signal) {
   runPerf(r.perf, !!r.running);
   const moveBusy = !!(r.move && ["moving", "back", "moved"].includes(r.move.state));
   $("btnStart").disabled = live || moveBusy || !!S.starting || ctxKind() === "run";
-  $("btnFaps").style.display = S.family === "krea2" && !S.editQueue && ctxKind() !== "run" ? "" : "none";
+  // Research launchers remain available to developer tests, not the finished Setup UI.
+  $("btnFaps").style.display = "none";
   $("btnProgressive").style.display = $("btnRetention").style.display = $("btnReinforce").style.display = $("btnCombined").style.display = $("btnSwapProbe").style.display = $("btnStages").style.display = $("btnFapsRatios").style.display = $("btnFapsReview").style.display = $("btnFaps").style.display;
   $("btnProgressive").disabled = $("btnRetention").disabled = $("btnReinforce").disabled = $("btnCombined").disabled = $("btnSwapProbe").disabled = $("btnStages").disabled = $("btnFapsRatios").disabled = $("btnFapsReview").disabled = $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
   startResumeNote(live);

@@ -2333,8 +2333,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
             raise ValueError("Restore the saved resolution and cropping settings before resuming.")
         if _reg_meta.get("stage_optimizer"):
-            optimizer_type, learning_rate = _reg_meta["stage_optimizer"]
-            optimizer_args = ""
+            optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
+            optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
         view_indices = {}
         for name, path in resolution["views"].items():
             bp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(path),
@@ -5195,11 +5195,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if resolution:
             number, current_stage = staging.at_epoch(resolution["stages"], epoch)
             want = current_stage["optimizer"].lower().replace("-", "_")
-            if want != "inherit" and want != optimizer_type:
+            target_lr = current_stage.get("lr", .02 if want == "polaris_me" else .00045)
+            target_args = current_stage.get("args", "")
+            explicit_recipe = "lr" in current_stage
+            if want != "inherit" and (want != optimizer_type or
+                    (explicit_recipe and (target_lr != learning_rate or target_args != optimizer_args))):
                 from fizgig.training.optimizers import polora_pairs
                 optimizer_type = want
-                learning_rate = box_learning_rate = .02 if want == "polaris_me" else .00045
-                optimizer_args = ""
+                learning_rate = box_learning_rate = target_lr
+                optimizer_args = target_args
                 scheduler = scheduler_recipe = None
                 optimizer, opt_label = create_optimizer(want, polora_pairs(net) if want == "polaris_me" else params,
                                                         learning_rate, optimizer_args)
@@ -5208,7 +5212,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _polora = want == "polaris_me"
                 if _polora:
                     optimizer.log_norms_every = optimizer.record_every = POLORA_FACTOR_EVERY
-                switched_optimizer = [want, learning_rate]
+                switched_optimizer = [want, learning_rate, optimizer_args]
                 logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
             print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0))), flush=True)

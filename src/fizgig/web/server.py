@@ -1322,6 +1322,9 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
+    if family_key == "krea2" and values.get("RESOLUTION_STAGING") and "RESOLUTION_STAGE_PLAN" in values:
+        from fizgig.krea2.resolution_staging import first_stage_values
+        values = first_stage_values(values)
     from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
     models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
@@ -2104,7 +2107,12 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
             target = int(str(more).strip())
             if values.get("RESOLUTION_STAGING") and pt["kind"] == "state":
                 stages = resolution_schedule(values)
-                values[f"STAGE{len(stages)}_EPOCHS"] = str(target - sum(s["epochs"] for s in stages[:-1]))
+                remaining = target - sum(s["epochs"] for s in stages[:-1])
+                if "RESOLUTION_STAGE_PLAN" in values:
+                    values["RESOLUTION_STAGE_PLAN"] = [dict(s) for s in values["RESOLUTION_STAGE_PLAN"]]
+                    values["RESOLUTION_STAGE_PLAN"][-1]["epochs"] = remaining
+                else:
+                    values[f"STAGE{len(stages)}_EPOCHS"] = str(remaining)
             else:
                 values[pt["key"]] = str(target)
         except ValueError:

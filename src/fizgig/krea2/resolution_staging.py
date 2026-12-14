@@ -2,7 +2,75 @@
 import math
 
 
+PLAN_KEY = "RESOLUTION_STAGE_PLAN"
+MAX_STAGES = 64
+
+
+def explicit_rows(values):
+    """Validate the normal Setup snapshots; never silently reinterpret a draft."""
+    rows = values.get(PLAN_KEY)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_STAGES:
+        raise ValueError("Lock in at least one valid stage (maximum 64).")
+    out = []
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise ValueError(f"Invalid Stage {i}.")
+        try:
+            mp = float(row['mp'])
+            length = float(row['epochs'])
+            lr = float(row['lr'])
+            opt = str(row['optimizer']).strip().lower()
+            args = row.get('args', '')
+            if (not math.isfinite(mp) or mp <= 0 or mp > 16 or
+                    not math.isfinite(length) or length < 1 or not length.is_integer() or
+                    not math.isfinite(lr) or lr <= 0 or not opt or not isinstance(args, str)):
+                raise ValueError()
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Check Stage {i}: MP, epochs, optimizer and learning rate.") from exc
+        if i > 1 and not .25 <= mp <= out[0]['mp']:
+            raise ValueError(f"Stage {i} needs 0.25–{out[0]['mp']:g} MP.")
+        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip()))
+    if sum(s['epochs'] for s in out) > 10000:
+        raise ValueError("Choose at most 10000 total epochs.")
+    return out
+
+
+def first_stage_values(values):
+    """The launch, not the last-open editor, owns the Stage 1 settings."""
+    if not values.get('RESOLUTION_STAGING') or PLAN_KEY not in values:
+        return values
+    first = explicit_rows(values)[0]
+    result = dict(values, DATASET_MEGAPIXELS=str(first['mp']), MAX_TRAIN_EPOCHS=str(first['epochs']),
+                  OPTIMIZER_TYPE=first['optimizer'], LEARNING_RATE=str(first['lr']), OPTIMIZER_ARGS=first['args'])
+    if 'megapixels' in result:
+        result['megapixels'] = first['mp']
+    return result
+
+
+def explicit_schedule(values):
+    rows = explicit_rows(values)
+    result = [dict(mp=rows[0]['mp'], epochs=rows[0]['epochs'], optimizer='Inherit')]
+    previous = rows[0]
+    for i, row in enumerate(rows[1:], 2):
+        stage = dict(mp=row['mp'], epochs=row['epochs'], optimizer='Inherit')
+        recipe = ('optimizer', 'lr', 'args')
+        if any(previous[k] != row[k] for k in recipe):
+            names = {'muon_me': 'Muon-ME', 'polaris_me': 'Polaris-ME'}
+            if previous['optimizer'] not in names or row['optimizer'] not in names:
+                raise ValueError(f"Stage {i}: optimizer recipe changes currently require Muon-ME or Polaris-ME.")
+            from fizgig.training.optimizer_metadata import lora_optimizer_problem
+            problem = lora_optimizer_problem(row['optimizer'], row['args'])
+            if problem:
+                raise ValueError(f"Stage {i}: {problem}")
+            stage.update(optimizer=names[row['optimizer']], lr=row['lr'], args=row['args'])
+        result.append(stage)
+        previous = row
+    return result
+
+
 def schedule(values):
+    if values.get('RESOLUTION_STAGING') and PLAN_KEY in values:
+        return explicit_schedule(values)
     base = float(values.get("megapixels") or values.get("DATASET_MEGAPIXELS") or 0)
     epochs = int(values["MAX_TRAIN_EPOCHS"])
     if not math.isfinite(base) or base <= 0 or epochs < 1:

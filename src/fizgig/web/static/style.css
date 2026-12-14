@@ -8615,3 +8615,18 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
   #progressiveDialog .pr-options { grid-template-columns:1fr; }
   #progressiveDialog .modal-footer { flex-wrap:wrap; }
 }
+
+/* Compact normal-Setup resolution stage snapshots. */
+#resolutionStagePreview[hidden]{display:none!important}
+#resolutionStagePreview{display:grid;gap:6px}
+.resolution-stage-list{display:grid;gap:5px}
+.resolution-stage-row{border:1px solid var(--border,#555);border-radius:6px;padding:6px 8px;display:grid;gap:3px;min-width:0}
+.resolution-stage-row.active{border-color:var(--accent,#a18bc8)}
+.resolution-stage-line{display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px}
+.resolution-stage-lock,.resolution-stage-actions{display:inline-flex;gap:4px;align-items:center;font-size:11px}
+.resolution-stage-actions .btn{padding:1px 5px;min-height:0}
+.resolution-stage-track{height:5px;background:var(--border,#555);border-radius:4px;overflow:hidden}
+.resolution-stage-fill{height:100%;background:#569c7a;border-radius:4px}
+.resolution-stage-saving{color:#75bb94;font-variant-numeric:tabular-nums}
+.resolution-stage-total{padding-top:4px}
+.resolution-stage-shared{font-size:11px;opacity:.72}
