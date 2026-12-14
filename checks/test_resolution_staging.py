@@ -277,6 +277,81 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     assert resumed["points"] == log["points"]
     assert resumed["stages"] == log["stages"]
 
+def test_three_stage_chain_rank_optimizer_ema_and_batch_roundtrip(tmp_path, monkeypatch):
+    import dataclasses
+    import torch
+    from safetensors.torch import load_file, save_file
+    from test_save_stop import _CpuTorch, TinyDriver
+    from fizgig.families import cache, train, registry
+    desc = dataclasses.replace(registry.FAMILIES["zimage"], driver=f"{TinyDriver.__module__}:TinyDriver",
+                               batch_training=True)
+    monkeypatch.setitem(registry.FAMILIES, "zimage", desc)
+    monkeypatch.setattr(train, "torch", _CpuTorch("torch"))
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda *a, **k: 0)
+    image = tmp_path / "photos"
+    image.mkdir()
+    for name, color in (("wolf", "blue"), ("fox", "red")):
+        Image.new("RGB", (128, 128), color).save(image / f"{name}.png")
+        (image / f"{name}.txt").write_text(name)
+    configs = []
+    for side, batch in ((128, 1), (64, 2)):
+        directory = tmp_path / str(side)
+        config = tmp_path / f"{side}.toml"
+        config.write_text(f'[general]\nresolution = [{side}, {side}]\nbatch_size = {batch}\ncaption_extension = ".txt"\n'
+                          f'[[datasets]]\nimage_directory = "{image.as_posix()}"\ncache_directory = "{directory.as_posix()}"\n')
+        configs.append(str(config))
+        for kind in ("latents", "text"):
+            monkeypatch.setattr(sys, "argv", ["cache", "--family", "zimage", "--stage", kind, "--dataset_config",
+                                              str(config), "--model", "x", "--device", "cpu"])
+            cache.main()
+        for file in directory.glob("*.safetensors"):
+            save_file(load_file(file), file, metadata={"vae_encoder":"sha256:test", "text_encoder":"sha256:test"})
+    monkeypatch.setitem(registry.FAMILIES, "krea2", dataclasses.replace(desc, key="krea2"))
+    stages = [
+        dict(mp=1., epochs=1, optimizer="Inherit"),
+        dict(mp=.25, epochs=1, optimizer="puresoap", lr=.00025, args="max_precond_dim=32",
+             rank=[2,4.], batch=2, ema=["0.98",True], adaptive=False),
+        dict(mp=1., epochs=2, optimizer="adamw", lr=.00025, args="", rank=[4,2.],
+             batch=1, ema=["Off",False], adaptive=True)]
+    cfg = dict(stages=stages, views={}, percent=0, reinforce=0, on_demand=True,
+               initial_optimizer=["polaris_me",.02,"",True,1.], initial_ema=["0.98",False],
+               initial_rank=[4,4.], initial_batch=1, active_batch=1)
+    path = tmp_path / "views.json"
+    out = tmp_path / "out"
+    args = dict(resolution_plan=str(path), max_train_epochs=4, optimizer_type="polaris_me",
+                learning_rate=.02, lr_scheduler="constant", compile_blocks="off", precision="bf16",
+                blocks_to_swap=0, save_state=False, keep_last_n_states=1, seed=17)
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(SystemExit) as exit1:
+        train.train_family("krea2", "x", configs[0], str(out), "chain",
+                           network_dim=4, network_alpha=4, ema_decay=.98, **args)
+    assert exit1.value.code == 0
+    state1 = out / "chain-000001-state"
+    cfg.update(primary_mp=.25, active_batch=2)
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(SystemExit) as exit2:
+        train.train_family("krea2", "x", configs[1], str(out), "chain",
+                           network_dim=2, network_alpha=4, ema_decay=.98, ema_device="cpu",
+                           resume_state_dir=str(state1), **args)
+    assert exit2.value.code == 0
+    state2 = out / "chain-000002-state"
+    cfg.pop("primary_mp")
+    cfg.update(active_batch=1)
+    path.write_text(json.dumps(cfg))
+    train.train_family("krea2", "x", configs[0], str(out), "chain",
+                       network_dim=4, network_alpha=2, ema_decay=0.,
+                       resume_state_dir=str(state2), **args)
+    state3 = out / "chain-000003-state"
+    header = json.loads((state3 / "training_state.json").read_text())
+    assert header["epoch"] == 3 and header["stage_rank"] == [4,2.]
+    assert header["stage_ema"] == ["Off",False] and header["stage_active_optimizer"][0] == "adamw"
+    assert state1.is_dir() and state2.is_dir()
+    prefix = load_file(state3 / "stage_frozen.safetensors")
+    assert all(float(value) == 6. for key,value in prefix.items() if value.ndim == 0)
+    assert step_log.read(step_log.loss_path(str(out), "chain"))["steps"] == 7
+
+
 def test_explicit_stage_snapshots_and_first_launch():
     def row(mp, epochs, optimizer="polaris_me", lr=".02", args=""):
         return dict(mp=mp, epochs=epochs, optimizer=optimizer, lr=lr, args=args)
