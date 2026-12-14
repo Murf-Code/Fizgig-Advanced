@@ -4046,6 +4046,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     handoff_diagnostic = False
 
     def _previews(epoch):
+        preview_dim, preview_alpha = (net.export_rank_alpha() if getattr(net, "stage_frozen_state", None) is not None
+                                      else (network_dim, network_alpha))
         conds, w, h, sd, prompts = encoded, sample_width, sample_height, sample_seed, sample_prompts
         own_seeds = sample_prompt_seeds
         steps_now, cfg_now, ask_steps, ask_cfg = sample_steps, sample_cfg_scale, asked_steps, asked_cfg
@@ -4157,7 +4159,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                            "turbo": strength_now if turbo_ck else 0.0, "look": 0.0, "strengths": [],
                            "checkpoint": {"pref_key": pcf[0].pref_key, "name": os.path.basename(ckpt_previews.path),
                                           "int8": bool(ckpt_previews.int8), "turbo": bool(turbo_ck)},
-                           "network": {"dim": network_dim, "alpha": network_alpha, "type": network_type,
+                           "network": {"dim": preview_dim, "alpha": preview_alpha, "type": network_type,
                                        "factor": lokr_factor, "blocks": None},
                            "options": dict(family_options or {}), "precision": precision,
                            "context": [context_lora_path, context_lora_strength] if context_lora_path else None,
@@ -4233,7 +4235,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                        "turbo": strength_now if speed_now is not None else 0.0,
                        "look": (ls or preview_lora_strength) if look_on else 0.0,
                        "strengths": list(sample_strengths) if epoch > 0 else [],
-                       "network": {"dim": network_dim, "alpha": network_alpha, "type": network_type,
+                       "network": {"dim": preview_dim, "alpha": preview_alpha, "type": network_type,
                                    "factor": lokr_factor, "blocks": sorted(train_blocks) if train_blocks else None},
                        "options": dict(family_options or {}),
                        "precision": precision, "context": [context_lora_path, context_lora_strength]
