@@ -315,3 +315,56 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(S.values.ADAPTIVE_LR,false);assert.equal(S.values.MAX_GRAD_NORM,"0");
   assert.equal(api.stageLaunchValues().ADAPTIVE_LR,true);
 })();
+
+
+(async()=>{
+  const S={family:"krea2",state:{kind:"standard"},values:{RESOLUTION_STAGING:true,DATASET_MEGAPIXELS:"1",MAX_TRAIN_EPOCHS:"10",OPTIMIZER_TYPE:"polaris_me",LEARNING_RATE:".02",NETWORK_DIM:"32",NETWORK_ALPHA:"32",BATCH_SIZE:"1",FAMILY_EMA:"0.98 (recommended)",ADAPTIVE_LR:true}};
+  const row=(mp,optimizer="polaris_me")=>({mp,epochs:"10",optimizer,lr:".02",args:"",rank:"32",alpha:"32",batch:"1",ema:"0.98 (recommended)",ema_cpu:false,adaptive:true,clip:"1"});
+  const original=[row("1"),row(".5","puresoap"),row(".25","puresoap")];
+  const run={family:"krea2",running:true,stage:"Training",history_id:"r",values:{...S.values,RESOLUTION_STAGE_PLAN:original},progressive_step:{stage:1,available:[],on_demand:true},progress:{epoch:3,step:120,total_steps:1440,total_epochs:30}};
+  S.run=run;
+  let calls=[], refreshes=0;
+  const api=new Function("S","syncInputs","ctxKind","runKey","jobAlive","paused","$","stageEditorChanged","renderStagePreview","api","pollRun",
+    cut("const STAGE_PLAN_KEY=","function stageLegacy(")+cut("// Live stage edits reuse the normal Setup editor.","// ---- the Training tab's Run summary:")+
+    "return {stageRows,stageBegin,stageSelected,liveStageFollow,liveStageProgress,liveStageAvailable,tickLiveStageEditor,applyLiveStageEdits,cancelLiveStageEdits};"
+  )(S,()=>{},()=>"run",r=>r.history_id,()=>true,()=>false,()=>null,()=>refreshes++,()=>{},async(path,body)=>{calls.push(body);return {ok:true};},()=>{});
+  S.liveStageEditor={key:"r",rows:[],active:0,edit:null,pending:false,message:""};
+  api.liveStageFollow(run);
+  assert.equal(api.stageSelected(),0);
+  assert.equal(api.liveStageProgress(original,1),.25);
+  assert.equal(api.stageBegin(0),false);
+  assert.equal(api.stageBegin(1),true);
+  S.values.DATASET_MEGAPIXELS=".75";
+  assert.equal(api.stageRows()[1].mp,".75");
+  assert.equal(original[1].mp,".5");
+  assert.equal(api.stageBegin(2),true);
+  S.values.NETWORK_DIM="8";
+  assert.equal(api.stageRows()[1].mp,".75");
+  assert.equal(api.stageRows()[2].rank,"8");
+  await api.applyLiveStageEdits();
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].rows[0],original[0]);
+  assert.equal(calls[0].rows[1].mp,".75");
+  assert.equal(calls[0].rows[2].rank,"8");
+  api.tickLiveStageEditor(); // stale status cannot unlock a submitted edit
+  assert.equal(S.liveStageEditor.pending,true);
+  S.run={...run,stage_edit:{id:"new",pending:true}};
+  api.tickLiveStageEditor();
+  assert.equal(api.stageBegin(1),false);
+  S.run={...run,values:{...run.values,RESOLUTION_STAGE_PLAN:calls[0].rows},stage_edit:{id:"new",ok:true}};
+  api.tickLiveStageEditor();
+  assert.equal(api.stageBegin(1),true);
+  S.values.DATASET_MEGAPIXELS=".25";
+  S.run={...S.run,progressive_step:{...run.progressive_step,stage:2}};
+  api.tickLiveStageEditor();
+  assert.equal(api.stageSelected(),1);
+  assert.equal(S.values.DATASET_MEGAPIXELS,".75");
+  assert.equal(api.stageBegin(1),false);
+  assert.equal(api.stageBegin(2),true);
+  S.values.NETWORK_DIM="16";
+  api.cancelLiveStageEdits();
+  assert.equal(api.stageSelected(),1);
+  assert.equal(api.stageRows()[2].rank,"8");
+  assert.equal(original[1].mp,".5");
+  console.log("Live stage Setup: locked current stage, isolated draft, pending acknowledgement, stage boundary, cancel passed.");
+})().catch(e=>{console.error(e);process.exitCode=1;});
