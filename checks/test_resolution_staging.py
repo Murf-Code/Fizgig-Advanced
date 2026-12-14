@@ -17,11 +17,14 @@ def test_normal_form():
     rows = {r["key"]: r for s in form.form(KREA2)["sections"] if s["id"] == "params" for r in s["rows"]}
     assert rows["RARE_TARGETING"]["default"] is True
     assert not rows["DETAIL_CROPPING"]["default"]
+    assert not rows["CONCEPT_LOSS"]["default"]
     assert not rows["RESOLUTION_STAGING"]["default"]
     default = form.state(KREA2, form.DEFAULTS)["hidden"]
     assert "RARE_TARGETING" in default and "STAGE2_MP" in default
+    assert "CONCEPT_LOSS" in default
     on = form.state(KREA2, {**form.DEFAULTS, **BASE, "DETAIL_CROPPING": True})
     assert "RARE_TARGETING" not in on["hidden"]
+    assert "CONCEPT_LOSS" not in on["hidden"]
     assert "STAGE3_MP" in on["hidden"]
     assert "16 epochs" in on["notes"]["RESOLUTION_STAGES"]
 
@@ -65,6 +68,12 @@ def test_crop_only(tmp_path):
     assert (out / "wolf.txt").read_text() == "wolf, white fur"
     assert Image.open(tmp_path / "photos/wolf.png").size == (640, 640)
     assert staging.select_view(cfg, cfg["stages"][0], 0, 0, 42) == "crop-1"
+
+
+def test_concept_toggle_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
+    _, _, _, cfg = build(tmp_path, DETAIL_CROPPING=True, CONCEPT_LOSS=True)
+    assert cfg["concept_loss"] is True
 
 
 def test_three_stages(tmp_path):
@@ -198,7 +207,7 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     out = str(tmp_path / "out")
     kwargs = dict(network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
                   max_train_epochs=3, compile_blocks="off", lr_scheduler="constant",
-                  resolution_plan=str(path), save_state=True, seed=7, adaptive_lr=bool(optimizer_switch))
+                  resolution_plan=str(path), save_state=deferred, seed=7, adaptive_lr=bool(optimizer_switch))
     if optimizer_switch == "adamw_me":
         kwargs.update(precision="bf16", blocks_to_swap=0)
     if deferred:
@@ -240,6 +249,10 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
             ["0.98", False] if ema_change else ["Off", False])
     else:
         train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
+        # Epoch-level recovery must exist even with normal state export disabled.
+        for epoch in (1, 2):
+            header = json.loads((Path(out) / f"test-{epoch:06d}-state" / "training_state.json").read_text())
+            assert header["epoch"] == epoch and header["resolution_recipe"]["stages"] == stages
     log = step_log.read(step_log.loss_path(out, "test"))
     assert log["steps"] == (4 if batch_change else 3)
     assert [s[2] for s in log["stages"]] == ["polaris_me", optimizer_switch or "muon_me"]
