@@ -1638,7 +1638,7 @@ function renderStagePreview() {
       text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; not a time estimate"})));
   }
   host.append(el("span",{class:"resolution-stage-shared",text:"Shared: rank "+String(S.values.NETWORK_DIM??"—")+" · EMA "+String(S.values.FAMILY_EMA??"—")+" · batch "+String(S.values.BATCH_SIZE??"—"),
-    title:"The current trainer continues one LoRA; rank, EMA, batch, precision and other settings apply to every stage. Upcoming stages can be edited before launch."}));
+    title:"The trainer continues one LoRA; rank, EMA, batch, precision and other settings apply to every stage. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."}));
 }
 
 function trainingUiSections(sections) {
@@ -6756,12 +6756,14 @@ function editFutureStages(run) {
     .filter(k=>k.startsWith("whole-")).map(k=>Number(k.slice(6)))])].sort((a,b)=>b-a);
   const dialog = el("dialog", {class:"resolution-stage-dialog"});
   const list = el("div",{class:"resolution-stage-list"});
-  const message = el("div",{class:"resolution-stage-shared",text:"Only cached resolutions · "+total+" total epochs"});
+  const deferred = !!run.progressive_step.on_demand;
+  const message = el("div",{class:"resolution-stage-shared",text:(deferred?"Cache on demand":"Only cached resolutions")+" · "+total+" total epochs"});
   const apply = el("button",{type:"button",class:"btn primary",text:"Apply at next epoch"});
   const fields = [];
   rows.forEach((row,i)=>{
     if(i<stage)return;
-    const mp = el("select",{},...available.map(m=>el("option",{value:String(m),text:m+" MP"})));
+    const mp = deferred?el("input",{type:"number",min:.25,max:Number(rows[0].mp),step:"any"}):
+      el("select",{},...available.map(m=>el("option",{value:String(m),text:m+" MP"})));
     mp.value=String(Number(row.mp));
     const epochs=el("input",{type:"number",min:1,max:10000,step:1});epochs.value=row.epochs;
     const choices=[...new Set([row.optimizer,"muon_me","polaris_me"])];
@@ -6781,8 +6783,8 @@ function editFutureStages(run) {
     if(apply.disabled)return;
     const next=rows.map(s=>({...s}));
     for(const f of fields){
-      if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.value||Number(f.lr.value)<=0){
-        message.textContent="Enter valid epochs and a positive learning rate.";return;
+      if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.checkValidity()||!f.mp.value||Number(f.lr.value)<=0){
+        message.textContent="Enter a valid resolution, whole epochs and a positive learning rate.";return;
       }
       next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value,lr:f.lr.value,args:f.args.value};
     }
