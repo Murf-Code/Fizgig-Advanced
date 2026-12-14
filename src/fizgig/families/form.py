@@ -183,7 +183,7 @@ DEFAULTS = {
     "FAMILY_MP_MANUAL": False, "FAMILY_MP_FACECROPS_FIRST": True, "FAMILY_SUBJECT_KIND": "From its captions", "FAMILY_SUBJECT_KIND2": "From its captions",
     "FAMILY_SUBJECT_KIND3": "From its captions", "FAMILY_SUBJECT_KIND4": "From its captions",
     "RESOLUTION_STAGING": False, "RESOLUTION_STAGES": "2", "STAGE_REINFORCE": "0",
-    "DETAIL_CROPPING": False, "DETAIL_PERCENT": "50", "RARE_TARGETING": True, "VERIFY_CROPS": True,
+    "DETAIL_CROPPING": False, "DETAIL_PERCENT": "50", "RARE_TARGETING": True, "VERIFY_CROPS": True, "CONCEPT_LOSS": False,
     "STAGE2_OPTIMIZER": "Inherit", "STAGE3_OPTIMIZER": "Inherit",
     "STAGE2_MP": "", "STAGE3_MP": "", "STAGE2_EPOCHS": "", "STAGE3_EPOCHS": "",
     "SAVE_STATE_ON_TRAIN_END": True, "KEEP_LAST_N_STATES": "2", "KREA2_LOSS_WATCH": False,
@@ -677,6 +677,8 @@ def form(desc):
                  "Rank five crop positions by visible tags and how seldom they occur. Requires JTP-3 or WD in Crop Tool."),
             _row("VERIFY_CROPS", "Verify crop captions", "check",
                  "Use the Crop Tool tagger to remove low-confidence tags from crop copies. Prose stays unchanged."),
+            _row("CONCEPT_LOSS", "Concept Loss (experimental)", "check",
+                 "Compare whole images with targeted crops and group loss by rare tag. With Per-image Adaptive LR on, eligible crops receive up to 10% extra weight."),
             _row("DETAIL_PERCENT", "Detail crops (%)", hint="Share of non-reinforcement steps. The rest use whole images."),
             _row("RESOLUTION_STAGES", "Total stages", "choice", choices=["2", "3"])]
         for n in (2, 3):
@@ -690,7 +692,7 @@ def form(desc):
         params.append(_row("STAGE_REINFORCE", "Reinforcement (%)",
                            hint="Share of lower-resolution steps using whole Stage 1 images instead."))
     # the on/off tiles together at the bottom of the card, under every plain box
-    TILES = ("KREA2_LOSS_WATCH", "RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "VERIFY_CROPS", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
+    TILES = ("KREA2_LOSS_WATCH", "RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "VERIFY_CROPS", "CONCEPT_LOSS", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")
     UNDER = ("RESOLUTION_STAGES", "STAGE2_MP", "STAGE2_EPOCHS", "STAGE2_OPTIMIZER", "STAGE3_MP",
              "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE", "DETAIL_PERCENT", "RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
@@ -2109,7 +2111,9 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if kind != "standard":
             hidden.update(("RESOLUTION_STAGING", "DETAIL_CROPPING"))
         if kind != "standard" or not values.get("DETAIL_CROPPING"):
-            hidden.update(("DETAIL_PERCENT", "VERIFY_CROPS", "RARE_TARGETING"))
+            hidden.update(("DETAIL_PERCENT", "VERIFY_CROPS", "RARE_TARGETING", "CONCEPT_LOSS"))
+        elif not (values.get("RARE_TARGETING", True) or values.get("VERIFY_CROPS", True)):
+            hidden.add("CONCEPT_LOSS")
         enabled = kind == "standard" and values.get("RESOLUTION_STAGING")
         if not enabled:
             hidden.update(("RESOLUTION_STAGES", "STAGE_REINFORCE"))
