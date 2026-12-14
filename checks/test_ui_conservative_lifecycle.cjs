@@ -252,3 +252,12 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   S.state.kind="finetune";assert.equal(api.stageEnabled(),false);
   console.log("Stage selection: automatic snapshots, direct switching, reorder, removal and toggle passed.");
 })();
+
+(()=> {
+  const cards=new Function(cut("const TRAINING_CORE_CARDS = [","function trainingCoreSlot(")+"return TRAINING_CORE_CARDS;")();
+  const learning=cards.find(c=>c.id==="learning").keys;
+  assert.equal(cards.find(c=>c.id==="parameters").keys.includes("RESOLUTION_STAGING"),false);
+  assert.equal(learning.filter(k=>k==="RESOLUTION_STAGING").length,1);
+  assert.equal(learning.indexOf("RESOLUTION_STAGING")+1,learning.indexOf("KREA2_SELECTIVE_BLOCK_CHECK"));
+  assert.equal(learning.indexOf("KREA2_SELECTIVE_BLOCK_CHECK")+1,learning.indexOf("KREA2_DIRECTION_EDIT"));
+})();

@@ -1724,7 +1724,7 @@ function trainingMoreCardVisible(card) {
 }
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
-  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","RESOLUTION_STAGING","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
   {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
   {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
@@ -1807,7 +1807,6 @@ function buildTrainingBento(host,strip,links) {
       el("div",{class:"card-title",text:def.title}),body);
     for(const key of def.keys)trainingCoreSlot(host,key,body);
     if(def.id==="parameters"){
-      if(S.family==="krea2")trainingCoreSlot(host,"RESOLUTION_STAGING",body);
       body.append(el("button",{type:"button",id:"trainingDataOpen",
         class:"btn training-model-open training-data-open",hidden:true,
         "aria-haspopup":"dialog","aria-controls":"trainingDataDialog","aria-expanded":"false",
