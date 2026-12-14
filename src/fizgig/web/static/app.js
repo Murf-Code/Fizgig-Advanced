@@ -1701,13 +1701,9 @@ function renderStagePresets(rows,readOnly){
   if(selected>=0)indicator.style.transform="translateX("+(selected*100)+"%)";
   toolbar.append(indicator);
   for(const [i,[preset,candidate]] of choices.entries()){
-    const plan=candidate?candidate.slice(1).map(r=>r.mp+" MP").join(" → "):"";
-    const extra=candidate?candidate.slice(1).reduce((sum,r)=>sum+Number(r.epochs),0):0;
     const title=candidate?candidate.slice(1).map(r=>r.epochs+" ep × "+r.mp+" MP").join(" → ")+"; inherits initial optimizer, LR, rank, EMA and batch.":"Set initial resolution above 0.25 MP and leave room for additional epochs.";
-    toolbar.append(el("button",{class:"btn btn-sm",type:"button",disabled:!candidate,"aria-pressed":String(i===selected),title,
-      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:()=>{if(stageApplyPreset(preset.id))stageEditorChanged();}},
-      el("span",{class:"resolution-preset-name",text:preset.label}),
-      el("span",{class:"resolution-preset-plan"},el("span",{class:"resolution-preset-mp",text:plan||"—"}),candidate?el("span",{class:"resolution-preset-epochs",text:"+"+extra+" ep"}):null)));
+    toolbar.append(el("button",{class:"btn btn-sm",type:"button",disabled:!candidate,"aria-pressed":String(i===selected),title,text:preset.label,
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:()=>{if(stageApplyPreset(preset.id))stageEditorChanged();}}));
   }
 }
 function renderStagePreview() {
