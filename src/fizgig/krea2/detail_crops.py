@@ -82,7 +82,8 @@ def prepare(path):
             else:
                 out.unlink(missing_ok=True)
             (target / (pic.stem + src["ext"])).write_text(pick["caption"], encoding="utf-8")
-            audit.append(dict(source=str(pic), mp=src["mp"], **pick))
+            audit.append(dict(source=str(pic), mp=src["mp"], source_count=len(texts),
+                              tag_counts={tag: counts[tag] for tag in pick.get("visible", {})}, **pick))
             print(f"[detail] {i}/{len(jobs)} · {pic.name} · {len(pick.get('dropped', []))} tags removed", flush=True)
     finally:
         if tagger is not None:
