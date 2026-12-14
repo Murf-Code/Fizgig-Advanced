@@ -331,3 +331,49 @@ def test_puresoap_no_roundtrip_keeps_mean_in_fixed_basis():
     opt.update_preconditioner(torch.randn_like(p), s, max_precond_dim=5,
                              transport="permutation", skip_roundtrip=True, beta=.95)
     assert torch.equal(s["exp_avg"], before)
+
+
+@pytest.mark.parametrize("mode", ["permutation", "overlap"])
+def test_puresoap_bf16_resume_preserves_fp32_history(mode):
+    import torch
+    from fizgig.training.soap import SOAP
+    torch.manual_seed(91)
+    p = torch.nn.Parameter(torch.randn(8, 12).bfloat16())
+    kw = dict(lr=.00025, max_precond_dim=12, precondition_frequency=2)
+    opt = SOAP([p], **kw)
+    opt.enable_puresoap(transport=mode, skip_roundtrip=True)
+    for i in range(4):
+        p.grad = torch.randn_like(p)
+        opt.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    resumed = SOAP([q], **kw)
+    resumed.enable_puresoap()
+    resumed.load_state_dict(deepcopy(opt.state_dict()))
+    assert resumed.puresoap_policy() == ((mode, True),)
+    for i in range(5):
+        g = torch.randn_like(p)
+        p.grad, q.grad = g.clone(), g.clone()
+        opt.step()
+        resumed.step()
+        assert torch.equal(p, q)
+        for key in ("exp_avg", "exp_avg_sq"):
+            assert resumed.state[q][key].dtype == torch.float32
+            assert torch.equal(opt.state[p][key], resumed.state[q][key])
+
+
+@pytest.mark.parametrize("cap", [1, 512, 1024, 1536, 2048, 2560, 3072])
+def test_puresoap_transport_factory_retains_supported_caps(cap, monkeypatch):
+    import torch
+    from fizgig.training.optimizers import create_optimizer
+    monkeypatch.setenv("FIZGIG_PURESOAP_TRANSPORT", "permutation")
+    monkeypatch.setenv("FIZGIG_PURESOAP_SKIP_ROUNDTRIP", "1")
+    monkeypatch.setenv("FIZGIG_PURESOAP_TELEMETRY", "0")
+    p = torch.nn.Parameter(torch.zeros(4, 8))
+    opt, _ = create_optimizer("puresoap", [p], .00025, f"max_precond_dim={cap}")
+    assert opt.puresoap_policy() == (("permutation", True),)
+    assert opt.param_groups[0]["max_precond_dim"] == cap
+    p.grad = torch.ones_like(p)
+    opt.step()
+    for _ in range(11):
+        opt.step()
+    assert torch.isfinite(p).all()
