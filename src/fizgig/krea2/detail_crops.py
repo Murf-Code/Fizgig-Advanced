@@ -40,9 +40,16 @@ def choose(image, mask, ratio, caption, counts, total, tagger, threshold, rare, 
 def prepare(path):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     counts, texts, jobs = Counter(), {}, []
+    destinations = {}
     for src in cfg["sources"]:
         for name in sorted(glob_images(src["folder"], caption_extension=src["ext"])):
             pic = Path(name)
+            # Different extensions can share a caption/stem. Both would write the
+            # same generated PNG and latent cache, so reject before any output.
+            dest = (str(Path(src["target"]).resolve()).casefold(), pic.stem.casefold())
+            previous = destinations.setdefault(dest, pic)
+            if previous != pic:
+                raise ValueError(f"Ambiguous detail crop destination: {previous} and {pic}. Rename one image.")
             if pic not in texts:
                 text = pic.with_suffix(src["ext"]).read_text(encoding="utf-8-sig").strip()
                 texts[pic] = text
@@ -61,7 +68,10 @@ def prepare(path):
             with Image.open(pic) as raw:
                 image = ImageOps.exif_transpose(raw).convert("RGB")
             mask_path = masks.mask_for(pic)
-            mask = Image.open(mask_path).convert("L").resize(image.size) if mask_path else None
+            mask = None
+            if mask_path:
+                with Image.open(mask_path) as raw_mask:
+                    mask = ImageOps.exif_transpose(raw_mask).convert("L").resize(image.size)
             ratio = min(.5, src["mp"]/cfg["stages"][0]["mp"])
             pick = choose(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
                           cfg["rare"], cfg["verify"])
