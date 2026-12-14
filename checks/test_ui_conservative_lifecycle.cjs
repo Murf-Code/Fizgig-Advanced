@@ -261,3 +261,15 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(learning.indexOf("RESOLUTION_STAGING")+1,learning.indexOf("KREA2_SELECTIVE_BLOCK_CHECK"));
   assert.equal(learning.indexOf("KREA2_SELECTIVE_BLOCK_CHECK")+1,learning.indexOf("KREA2_DIRECTION_EDIT"));
 })();
+
+(()=> {
+  const metrics=new Function(cut("function stageMetricData(","function stageMetricIcon(")+"return stageMetricData;")();
+  const first={mp:"1.0",optimizer:"polaris_me",epochs:"10",rank:"32",batch:"1",ema:"0.98 (recommended)"};
+  const second={...first,mp:"0.75",optimizer:"muon_me",epochs:"30",rank:"16"};
+  const a=metrics(first,null),b=metrics(second,first),c=metrics({...first,mp:"1.00",ema:"0.98"},first);
+  assert.deepEqual(a.map(m=>m.key),["mp","optimizer","epochs","rank","batch","ema"]);
+  assert.deepEqual(a.map(m=>m.value),["1.0 MP","Polaris-ME","10 ep","r32","B1","EMA 0.98"]);
+  assert.equal(a.some(m=>m.changed),false);
+  assert.deepEqual(b.filter(m=>m.changed).map(m=>m.key),["mp","optimizer","epochs","rank"]);
+  assert.equal(c.some(m=>m.changed),false);
+})();

@@ -1613,6 +1613,44 @@ function stageEditorChanged() {
   if(S.state?.hidden&&S.fam?.form)applyFormDisplay();else renderStagePreview();
   saveStateSoon();refreshStateSoon();
 }
+// Stage metrics use stable field order and compare against the preceding stage.
+function stageMetricData(row, previous, values={}){
+  const normalized=s=>({
+    mp:String(s.mp??""),optimizer:String(s.optimizer??""),epochs:String(s.epochs??""),
+    rank:String(s.rank||values.NETWORK_DIM||32),batch:String(s.batch||values.BATCH_SIZE||1),
+    ema:String(s.ema||values.FAMILY_EMA||"Off").split(" ")[0]
+  });
+  const now=normalized(row), before=previous?normalized(previous):null;
+  const changed=key=>!!before&&(key==="optimizer"||key==="ema"?now[key]!==before[key]:
+    now[key]!==before[key]&&!(now[key]!==""&&before[key]!==""&&Number.isFinite(Number(now[key]))&&Number(now[key])===Number(before[key])));
+  const pretty=({muon_me:"Muon-ME",polaris_me:"Polaris-ME"})[now.optimizer]||now.optimizer;
+  return [
+    ["mp","Resolution",now.mp+" MP"],
+    ["optimizer","Optimizer",pretty],
+    ["epochs","Epochs",now.epochs+" ep"],
+    ["rank","Network rank","r"+now.rank],
+    ["batch","Batch size","B"+now.batch],
+    ["ema","Weight averaging","EMA "+now.ema]
+  ].map(([key,label,value])=>({key,label,value,changed:changed(key)}));
+}
+function stageMetricIcon(key){
+  const paths={
+    mp:"M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M8 8h8v8H8z",
+    optimizer:"M13 2 4 14h7l-1 8 10-12h-7z",
+    epochs:"m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3",
+    rank:"m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5M3 16l9 5 9-5",
+    batch:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    ema:"M2 12h4l3-7 5 14 3-7h5"
+  };
+  const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg"), p=document.createElementNS(ns,"path");
+  for(const [k,v] of Object.entries({viewBox:"0 0 24 24",width:"14",height:"14",fill:"none",stroke:"currentColor","stroke-width":"1.7","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true",focusable:"false"}))svg.setAttribute(k,v);
+  p.setAttribute("d",paths[key]);svg.append(p);return svg;
+}
+function stageMetricRow(row,previous){
+  return el("div",{class:"resolution-stage-metrics"},...stageMetricData(row,previous,S.values).map(m=>
+    el("span",{class:"resolution-stage-metric metric-"+m.key+(m.changed?" changed":""),title:m.label+(m.changed?" · changed from previous stage":""),"aria-label":m.label+": "+m.value+(m.changed?", changed from previous stage":"")},
+      stageMetricIcon(m.key),el("span",{text:m.value}))));
+}
 function renderStagePreview() {
   const host=$("resolutionStagePreview");
   if(!host)return;
@@ -1643,7 +1681,6 @@ function renderStagePreview() {
   const valid=(s,i=0)=>Number.isFinite(Number(s.mp))&&Number(s.mp)>0&&Number(s.mp)<=16&&
     (i===0||Number(s.mp)>=.25&&Number(s.mp)<=first)&&Number.isInteger(Number(s.epochs))&&Number(s.epochs)>0&&
     Number.isFinite(Number(s.lr))&&Number(s.lr)>0&&!!s.optimizer;
-  const pretty=s=>({muon_me:"Muon-ME",polaris_me:"Polaris-ME"}[s.optimizer]||s.optimizer);
   const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
   const body=el("div",{class:"resolution-stage-list"});
   const hint=$("resolutionStageHeaderHint");
@@ -1657,7 +1694,7 @@ function renderStagePreview() {
     const delta=first>0?Math.round(100*(1-Number(s.mp)/first)):0;
     const main=el("div",{class:"resolution-stage-row"+(active?" active":"")+(readOnly?"":" selectable")},
       el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-editing",text:active?"Editing":""})),
-      el("div",{class:"resolution-stage-line"},el("span",{text:s.mp+" MP · "+pretty(s)+" · "+s.epochs+" ep · r"+String(s.rank||S.values.NETWORK_DIM||32)+" · B"+String(s.batch||S.values.BATCH_SIZE||1)+" · EMA "+String(s.ema||S.values.FAMILY_EMA||"Off").split(" ")[0]}),
+      el("div",{class:"resolution-stage-line resolution-stage-metric-line"},stageMetricRow(s,rows[i-1]),
         el("span",{class:"resolution-stage-saving",text:delta>0?"↓ "+delta+"% pixels":""})));
     if(!readOnly)main.addEventListener("click",e=>{if(!e.target.closest("button"))select();});
     if(active){

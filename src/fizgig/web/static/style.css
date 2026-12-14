@@ -8640,6 +8640,20 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 .resolution-stage-track{height:5px;background:var(--border,#555);border-radius:4px;overflow:hidden}
 .resolution-stage-fill{height:100%;background:#569c7a;border-radius:4px}
 .resolution-stage-saving{color:#75bb94;font-variant-numeric:tabular-nums}
+.resolution-stage-saving:empty{display:none}
+.resolution-stage-metrics{display:flex;flex-wrap:wrap;align-items:center;gap:5px 16px;min-width:0;font-variant-numeric:tabular-nums}
+.resolution-stage-metric{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--text-secondary,#a5a1b1);font-weight:400}
+.resolution-stage-metric svg{flex:none;opacity:.8}
+.resolution-stage-metric.metric-mp{color:#7cb6ed;font-weight:500}
+.resolution-stage-metric.metric-optimizer{color:#bc9af5;font-weight:500}
+.resolution-stage-metric.metric-epochs{color:var(--text-primary,#dedce6)}
+.resolution-stage-metric.changed{color:var(--text-primary,#f0edf7);font-weight:650}
+.resolution-stage-metric.metric-mp.changed{color:#a6d2ff}
+.resolution-stage-metric.metric-optimizer.changed{color:#d7bcff}
+.resolution-stage-metric.changed svg{opacity:1}
+.resolution-stage-metric-line{column-gap:12px}
+@media(forced-colors:active){.resolution-stage-metric{color:CanvasText!important}.resolution-stage-metric.changed{text-decoration:underline}}
+
 .resolution-stage-total{padding-top:4px}
 .resolution-stage-shared{font-size:11px;opacity:.72}
 /* A restrained metallic highlight on the selected stage's editing indicator. */
