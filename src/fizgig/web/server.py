@@ -1373,6 +1373,8 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
                       resuming=True)
     if resume or ft_continue or str(values.get("RESUME_TRAINING") or "").strip():
         inputs["recache"] = _size_changed(name, out_dir, values)
+    inputs["_resolution_on_demand"] = bool(family_key == "krea2" and values.get("RESOLUTION_STAGING")
+                                          and "RESOLUTION_STAGE_PLAN" in values)
     return desc, inputs, launch.plan(desc, inputs)
 
 
@@ -2374,7 +2376,8 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         append_log(note + "\n")
     for line in plan.console:
         append_log(line + "\n")
-    threading.Thread(target=_run_stages, args=(plan.stages, out_dir), daemon=True).start()
+    runner_kwargs = {"handoff_models": dict(inputs.get("models") or {})} if inputs.get("_resolution_on_demand") else {}
+    threading.Thread(target=_run_stages, args=(plan.stages, out_dir), kwargs=runner_kwargs, daemon=True).start()
     return {"ok": True, "stages": [s.name for s in plan.stages]}
 
 
@@ -2546,9 +2549,36 @@ _PROGRESSIVE_STEP = re.compile(
 )
 
 
-def _run_stages(stages, out_dir):
+def _resolution_handoff_plan(out_dir, epoch, models):
+    """Rebuild only the newly active stage, using the just-published native state."""
+    with _lock:
+        values = dict(_run.get("values") or {})
+        folder, name = _run["image_folder"], _run["lora"]
+    checkpoint = launch.latest_state(out_dir, name)
+    if not checkpoint:
+        raise ValueError("The resolution handoff checkpoint is missing.")
+    with open(os.path.join(checkpoint, "training_state.json"), encoding="utf-8") as handle:
+        header = json.load(handle)
+    if header.get("epoch") != epoch or header.get("mid_epoch") or not header.get("resolution_recipe"):
+        raise ValueError("The resolution handoff did not publish its exact epoch-boundary state.")
+    _, _, plan = _plan("krea2", values, folder, resume=checkpoint, models=models)
+    if plan.problems:
+        raise ValueError("; ".join(str(p) for p in plan.problems))
+    if not plan.stages or plan.stages[-1].name != "Training":
+        raise ValueError("The resolution handoff has no continuation command.")
+    for d in plan.dirs:
+        os.makedirs(d, exist_ok=True)
+    for path, body in plan.files:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+    return plan
+
+
+def _run_stages(stages, out_dir, *, handoff_models=None):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
+    stages = list(stages)  # a checkpointed resolution handoff may append a new cache/training plan
     pilot_run = any(stage.name in ("FaPS training", "FaPS matched previews", "FaPS swap calibration") for stage in stages)
 
     def failed():
@@ -2629,6 +2659,7 @@ def _run_stages(stages, out_dir):
                 _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False)
             return
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
+        resolution_handoff = None
         for line in proc.stdout:
             append_log(line)
             if stage.name == "Training" and line.startswith("[resolution-stage] "):
@@ -2638,6 +2669,11 @@ def _run_stages(stages, out_dir):
                         _run["progressive_step"] = placement
                 except ValueError:
                     pass
+            if stage.name == "Training" and line.startswith("[resolution-handoff] "):
+                try:
+                    resolution_handoff = int(json.loads(line.split(" ", 1)[1])["epoch"])
+                except (KeyError, TypeError, ValueError):
+                    resolution_handoff = None
             if stage.name == "Training" and line.startswith("[resolution-edit] "):
                 try:
                     ack = json.loads(line.split(" ", 1)[1])
@@ -2646,6 +2682,11 @@ def _run_stages(stages, out_dir):
                         pending_edit = _run.get("stage_edit") or {}
                         if ack.get("id") == pending_edit.get("id"):
                             _run["stage_edit"] = {k: v for k, v in ack.items() if k != "rows"}
+                            from fizgig.krea2.stage_runtime import REQUEST
+                            try:
+                                os.remove(os.path.join(out_dir, REQUEST))
+                            except OSError:
+                                pass
                             if ack.get("ok"):
                                 changes = {"RESOLUTION_STAGE_PLAN": ack["rows"], "RESOLUTION_STAGE_EDIT": -1}
                                 _run["values"] = {**_run["values"], **changes}
@@ -2749,6 +2790,31 @@ def _run_stages(stages, out_dir):
             append_log(f"✔ {stage.name} finished · {time.monotonic() - stage_started:.1f}s\n")
         if stage.name == "Training":
             _consume_resumed_pause(out_dir)
+            if resolution_handoff is not None:
+                # The child has exited, so it cannot contend for VRAM with the
+                # cache encoder. Keep the same run/history/queue identity.
+                if os.path.exists(os.path.join(out_dir, ".pause_requested")) or _run.get("pause"):
+                    break
+                try:
+                    if handoff_models is None:
+                        raise ValueError("Unexpected resolution handoff outside the staged web runner.")
+                    next_plan = _resolution_handoff_plan(out_dir, resolution_handoff, handoff_models)
+                    with _lock:
+                        _run["progressive_step"] = None
+                        _run["progress"] = {**(_run.get("progress") or {}), "note": "Preparing next resolution…"}
+                    stages.extend(next_plan.stages)
+                    append_log(f"\n[resolution] Saved epoch {resolution_handoff}; preparing the next stage.\n")
+                    for message in next_plan.console:
+                        append_log(message + "\n")
+                except (OSError, ValueError, TypeError, RuntimeError, KeyError) as exc:
+                    append_log(f"\n✖ Resolution handoff failed: {exc}. The saved state is retained.\n")
+                    with _lock:
+                        stopped = _run["state"] == "stopped"
+                        _run.update(state="stopped" if stopped else "failed", proc=None, ended_at=time.time(),
+                                    first_stage_pending=False, stop_before_spawn=False)
+                    history.end(_run.get("history_id"), "stopped" if stopped else "failed", _run.get("progress"))
+                    webqueue.on_run_ended("stopped" if stopped else "failed", _run.get("lora"), _queue_starter)
+                    return
         if "cach" in stage.name.lower():
             push_notifications.emit("cache", _run.get("lora"))
     paused = ((os.path.exists(os.path.join(out_dir, ".pause_requested")) or _run["pause"])
@@ -2771,6 +2837,8 @@ def _run_stages(stages, out_dir):
         else:
             if pilot_run and not paused:
                 _run["progress"] = {**(_run.get("progress") or _progress_dict({})), "percent": 100.0, "note": ""}
+            if (_run.get("stage_edit") or {}).get("pending"):
+                _run["stage_edit"] = {"ok": False, "error": "The run ended before the edit could be applied."}
             _run.update(state="paused" if paused else "completed", proc=None, stage="", ended_at=time.time(),
                         first_stage_pending=False, stop_before_spawn=False)
     if stopped:
@@ -5893,7 +5961,7 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("Started stages cannot be edited.")
                         old, new = staging.schedule(vals), staging.schedule(new_vals)
                         stage_runtime.validate_future(old, new, completed=sum(s["epochs"] for s in old[:n]),
-                                                      available=active.get("available", []),
+                                                      available=None if active.get("on_demand") else active.get("available", []),
                                                       crops=bool(vals.get("DETAIL_CROPPING")))
                         request = {"id": str(time.time_ns()), "values": {staging.PLAN_KEY: b["rows"]}}
                         _write_json(os.path.join(_run["output_dir"], stage_runtime.REQUEST), request)
