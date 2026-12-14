@@ -156,7 +156,9 @@ def test_resume_extension():
     (True, False, False, True, None), (True, False, False, False, "puresoap"),
     (True, False, False, False, "adamw_me"), (True, False, False, False, "lora_tsd"),
     (True, True, True, False, "puresoap"), (True, True, True, True, "puresoap"),
-    (True, True, False, True, "puresoap")])
+    (True, True, False, True, "puresoap"),
+    (True, "off", False, False, "puresoap"), (True, "decay", False, False, "puresoap"),
+    (True, "off", False, False, "polaris_me")])
 def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change, batch_change, optimizer_switch):
     import dataclasses
     import torch
@@ -190,22 +192,23 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     monkeypatch.setitem(registry.FAMILIES, "krea2", dataclasses.replace(desc, key="krea2"))
     path = tmp_path / "views.json"
     stages = staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS=1, STAGE2_EPOCHS=2, STAGE2_OPTIMIZER="Muon-ME"))
+    ema_target = 0. if ema_change == "off" or not ema_change else .99 if ema_change == "decay" else .98
     if ema_change:
-        stages[1]["ema"] = ["0.98", False]
+        stages[1]["ema"] = [str(ema_target) if ema_target else "Off", False]
     if rank_change:
         stages[1]["rank"] = [2, 2.0]
     if batch_change:
         stages[1]["batch"] = 2
     cfg = dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)
-    ema_source = rank_change and optimizer_switch == "puresoap"
+    ema_source = (rank_change and optimizer_switch == "puresoap") or isinstance(ema_change, str)
     if deferred:
         cfg.update(on_demand=True, initial_ema=["0.98" if ema_source else "Off", False], initial_rank=[4, 4.0], initial_batch=1, active_batch=1, views={})
     if optimizer_switch:
         from fizgig.training.vesper import COMPACT_ARGS
         cfg["initial_optimizer"] = ["polaris_me", .02, "", True, 1.0]
         cfg["stages"][1].update(optimizer=optimizer_switch,
-                                lr=.005 if optimizer_switch == "lora_tsd" else .00025,
-                                args={"puresoap": "max_precond_dim=32", "adamw_me": "", "lora_tsd": COMPACT_ARGS}[optimizer_switch])
+                                lr=.005 if optimizer_switch == "lora_tsd" else .02 if optimizer_switch == "polaris_me" else .00025,
+                                args={"puresoap": "max_precond_dim=32", "adamw_me": "", "lora_tsd": COMPACT_ARGS, "polaris_me": ""}[optimizer_switch])
     path.write_text(json.dumps(cfg))
     out = str(tmp_path / "out")
     kwargs = dict(network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
@@ -228,11 +231,35 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
         if batch_change:
             cfg.update(primary_mp=.25, active_batch=2, views={})
         path.write_text(json.dumps(cfg))
+        if ema_change == "off":
+            original_load = train._load_state
+            expected = torch.load(checkpoint / "ema.pt", map_location="cpu", weights_only=True)["shadow"]
+            def check_load(*args, **kwargs):
+                result = original_load(*args, **kwargs)
+                if str(args[0]) == str(checkpoint):
+                    assert kwargs["stage_promote_ema"]
+                    assert result[2]["fresh_optimizer"]
+                    assert not args[2].state
+                    for param, shadow in zip(args[1].parameters(), expected):
+                        torch.testing.assert_close(param.detach().cpu(), shadow)
+                return result
+            monkeypatch.setattr(train, "_load_state", check_load)
+        elif ema_change == "decay":
+            from fizgig.training.ema import EMAWeights
+            original_ema_load = EMAWeights.load_state_dict
+            restored_counts = []
+            def check_ema_load(self, state):
+                original_ema_load(self, state)
+                restored_counts.append(self.n)
+                assert self.decay == .99
+            monkeypatch.setattr(EMAWeights, "load_state_dict", check_ema_load)
         train.train_family("krea2", "x", str(tmp_path / ("64.toml" if batch_change else "128.toml")), out, "test", **kwargs,
-                           ema_decay=.98 if ema_change else 0., resume_state_dir=str(checkpoint))
+                           ema_decay=ema_target, resume_state_dir=str(checkpoint))
         second = Path(out) / "test-000002-state"
         assert checkpoint.is_dir()  # stage boundary survives rolling retention of one
-        assert (second / "ema.pt").exists() == ema_change
+        assert (second / "ema.pt").exists() == bool(ema_target)
+        if ema_change == "decay":
+            assert restored_counts and restored_counts[0] > 0
         if rank_change:
             assert (second / "stage_frozen.safetensors").exists()
             assert json.loads((second / "training_state.json").read_text())["stage_rank"] == [2, 2.0]
@@ -250,14 +277,14 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
         if optimizer_switch:
             after = json.loads((second / "training_state.json").read_text())
             assert after["stage_active_optimizer"] == staging.optimizer_at(cfg["stages"], 1, cfg["initial_optimizer"])
-            assert after["optimizer"] == {"puresoap": "SOAP", "adamw_me": "AdamW", "lora_tsd": "LoRATSD"}[optimizer_switch]
+            assert after["optimizer"] == {"puresoap": "SOAP", "adamw_me": "AdamW", "lora_tsd": "LoRATSD", "polaris_me": "Polora"}[optimizer_switch]
             assert "adaptive_lr_state" in after
             if optimizer_switch == "adamw_me":
                 assert after["bounded_me_recipe"]["name"] == "adamw_me"
             if optimizer_switch == "lora_tsd":
                 assert after["vesper_wip"] and (second / "vesper-wip.pt").exists()
         assert json.loads((second / "training_state.json").read_text())["stage_ema"] == (
-            ["0.98", False] if ema_change else ["Off", False])
+            [str(ema_target), False] if ema_target else ["Off", False])
     else:
         train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
         # Epoch-level recovery must exist even with normal state export disabled.
@@ -270,7 +297,7 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     train.train_family("krea2", "x", str(tmp_path / ("64.toml" if batch_change else "128.toml")), out, "test", network_dim=2 if rank_change else 4, network_alpha=2 if rank_change else 4,
                        optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
                        lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7,
-                       ema_decay=.98 if ema_change else 0.,
+                       ema_decay=ema_target,
                        resume_state_dir=str(Path(out) / "test-000002-state"),
                        **({"precision": "bf16", "blocks_to_swap": 0} if optimizer_switch == "adamw_me" else {}))
     resumed = step_log.read(step_log.loss_path(out, "test"))
