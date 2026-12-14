@@ -480,6 +480,19 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     if loaded == 0:
         raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
                            f"target modules?")
+    if stage_optimizer_transition and meta.get("optimizer") == "ProdigyPlusScheduleFree":
+        # A fresh optimizer cannot continue the former schedule-free y/z
+        # trajectory. Start it from the previous inference coordinates.
+        from fizgig.krea2.stage_runtime import schedule_free_eval_parameters
+        previous_optimizer = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu", weights_only=True)
+        parameters = dict(net.named_parameters())
+        averaged = schedule_free_eval_parameters(
+            {name: p.detach().cpu() for name, p in parameters.items()}, previous_optimizer, saved_identity)
+        with torch.no_grad():
+            for name, p in parameters.items():
+                p.copy_(averaged[name])
+        del previous_optimizer, averaged
+        logger.info("[resolution] Restored preceding schedule-free inference factors for the fresh optimizer")
     require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
     if restore_optimizer:
         optimizer.load_state_dict(sd)
@@ -3200,6 +3213,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     frozen_states[-1], previous_ema, _reg_meta.get("parameter_identity"), targets)
                 del previous_ema
                 logger.info("[resolution] Freezing preceding stage's EMA factors (the sampled adapter)")
+            elif stage_rank_transition and _reg_meta.get("optimizer") == "ProdigyPlusScheduleFree":
+                from fizgig.families.lora import TRAINABLE
+                targets = {full: net._keys(full) for full, wrapped in net.wrapped.items()
+                           if TRAINABLE in wrapped.adapters}
+                previous_optimizer = torch.load(os.path.join(resume_state_dir, "optimizer.pt"),
+                                                map_location="cpu", weights_only=True)
+                frozen_states[-1] = stage_runtime.freeze_schedule_free_factors(
+                    frozen_states[-1], previous_optimizer, _reg_meta.get("parameter_identity"), targets)
+                del previous_optimizer
+                logger.info("[resolution] Freezing preceding stage's schedule-free inference factors")
             net.attach_stage_frozen(frozen_states)
             del frozen_states
             logger.info("[resolution] Frozen earlier residuals attached; only rank %d is trainable", network_dim)
@@ -3324,6 +3347,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+        if "(fallback)" in opt_label and stage_active_optimizer is not None:
+            raise RuntimeError(f"Cannot initialize staged optimizer {optimizer_type}; no substitute optimizer was used.")
         if "(fallback)" in opt_label and (planned is not None or own_planned):
             raise RuntimeError("Auto VRAM plan cannot guarantee capacity after optimizer fallback; select AdamW explicitly and restart.")
         if planned is not None and planned.get("target_inventory") is not None:
