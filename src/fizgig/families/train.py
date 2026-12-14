@@ -2324,13 +2324,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     loader = _prefetch.Prefetch(loader, enabled=_bg)
     resolution = None
     stage_request_seen = None
+    stage_ema_recipe = None
+    stage_ema_reset = False
     if resolution_plan:
         from fizgig.krea2 import resolution_staging as staging, stage_runtime
         with open(resolution_plan, encoding="utf-8-sig") as handle:
             resolution = json.load(handle)
         if bsz != 1 or share_worker or finetune or slider or desc.key != "krea2":
             raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training with batch 1.")
-        resolution_recipe = {k: v for k, v in resolution.items() if k not in ("views", "sources", "on_demand")}
+        resolution_recipe = {k: v for k, v in resolution.items()
+                             if k not in ("views", "sources", "on_demand", "initial_ema")}
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
             saved_recipe = _reg_meta.get("resolution_recipe")
             if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or adaptive_lr or
@@ -2342,6 +2345,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                           mid_epoch=bool(_reg_meta.get("mid_epoch")),
                                           available=None if resolution.get("on_demand") else resolution["views"],
                                           crops=bool(resolution["percent"]))
+        if resolution.get("initial_ema"):
+            stage_ema_recipe = stage_runtime.ema_recipe(ema_decay, ema_device == "cpu")
+            saved_ema = _reg_meta.get("stage_ema")
+            if saved_ema is None and _reg_meta.get("resolution_recipe"):
+                old_stages = _reg_meta["resolution_recipe"]["stages"]
+                old_epoch = int(_reg_meta.get("epoch", 0))
+                old_index = staging.at_epoch(old_stages, max(0, old_epoch - (not _reg_meta.get("mid_epoch"))))[0]
+                saved_ema = stage_runtime.ema_at(old_stages, old_index, resolution["initial_ema"])
+            if saved_ema is not None and saved_ema != stage_ema_recipe:
+                if _reg_meta.get("mid_epoch"):
+                    raise ValueError("EMA cannot change inside an in-progress epoch.")
+                # A storage-only change preserves the existing average. A change
+                # of decay (including off/on) begins a fresh average of raw weights.
+                stage_ema_reset = saved_ema[0] != stage_ema_recipe[0]
+                logger.info("[resolution] EMA %s -> %s%s", saved_ema, stage_ema_recipe,
+                            " · reset average from raw LoRA" if stage_ema_reset else " · retain average")
         if _reg_meta.get("stage_optimizer"):
             optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
             optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
@@ -3366,7 +3385,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if (optimizer is not None and meta.get("own_state") and not meta.get("fresh_optimizer")
                 and (not owns_its_rate(optimizer) or _polora)):
             resume_lr(optimizer, _fresh_lrs, meta, box_learning_rate, adaptive)
-        if ema is not None and meta["own_state"] and os.path.exists(os.path.join(resume_state_dir, "ema.pt")):
+        if (ema is not None and not stage_ema_reset and meta["own_state"] and
+                os.path.exists(os.path.join(resume_state_dir, "ema.pt"))):
             _esd = torch.load(os.path.join(resume_state_dir, "ema.pt"), map_location="cpu")
             if meta.get("legacy_perm"):     # an older trainer's order, as the optimizer's
                 _sh = [None] * len(_esd["shadow"])
@@ -3385,7 +3405,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             ema.load_state_dict(_esd)
             del _esd
         elif ema is not None:
-            if meta.get("own_state") and meta.get("ema_active"):
+            if meta.get("own_state") and meta.get("ema_active") and not stage_ema_reset:
                 raise NumericalError("[resume] promised EMA shadow is missing")
             ema.reset_from_raw()
             logger.info("[resume] initialized new EMA shadow from restored raw adapter")
@@ -4192,7 +4212,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
-                                   **({"resolution_recipe": resolution_recipe, "stage_optimizer": switched_optimizer}
+                                   **({"resolution_recipe": resolution_recipe, "stage_optimizer": switched_optimizer,
+                                       "stage_ema": stage_ema_recipe}
                                       if resolution else {}),
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"vesper_adaptive_lr_on_val": bool(adaptive_lr_on_val)}
@@ -5234,17 +5255,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             number, current_stage = staging.at_epoch(resolution["stages"], epoch)
             missing = stage_runtime.required_views(resolution["stages"], current_stage,
                                                   crops=bool(resolution["percent"])) - view_indices.keys()
-            if missing:
+            ema_changed = bool(stage_ema_recipe is not None and
+                               stage_runtime.ema_at(resolution["stages"], number,
+                                                    resolution["initial_ema"]) != stage_ema_recipe)
+            if missing or ema_changed:
                 # Release the GPU completely before the web runner launches its
                 # cache subprocesses. No weights, moments or RNG are carried by
                 # an in-memory side channel: the native checkpoint is authoritative.
                 if (not resolution.get("on_demand") or epoch <= 0 or
                         (epoch == start_epoch and (resume_mid or not edit_accepted))):
-                    raise RuntimeError("Resolution cache plan incomplete: " + ", ".join(sorted(missing)))
+                    raise RuntimeError("Stage transition plan incomplete: " +
+                                       (", ".join(sorted(missing)) if missing else "EMA recipe"))
                 if not state(epoch, required=True):
                     raise RuntimeError("Cannot save the resolution handoff checkpoint.")
                 progress.close()
-                print("[resolution-handoff] " + json.dumps(dict(epoch=epoch, missing=sorted(missing))), flush=True)
+                print("[resolution-handoff] " + json.dumps(dict(epoch=epoch, missing=sorted(missing),
+                      ema_changed=ema_changed)), flush=True)
                 sys.exit(0)
             want = current_stage["optimizer"].lower().replace("-", "_")
             target_lr = current_stage.get("lr", .02 if want == "polaris_me" else .00045)
@@ -5268,7 +5294,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
             print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0),
-                  epoch=epoch+1, available=list(view_indices), on_demand=bool(resolution.get("on_demand")))), flush=True)
+                  epoch=epoch+1, available=list(view_indices), ema=stage_ema_recipe,
+                  on_demand=bool(resolution.get("on_demand")))), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
                         f"{resolution['percent']:g}% detail crops")
@@ -5725,7 +5752,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             print("[resolution-timing] " + json.dumps(dict(epoch=epoch+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=learning_rate, args=optimizer_args or "",
                   reinforce=resolution["reinforce"] if current_stage["mp"] < resolution["stages"][0]["mp"] else 0,
-                  swap=int(swapped or 0), seconds=between[0]-t0)), flush=True)
+                  swap=int(swapped or 0), ema=stage_ema_recipe, seconds=between[0]-t0)), flush=True)
         _off = ftr.epochs_done if ftr is not None else 0
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "
