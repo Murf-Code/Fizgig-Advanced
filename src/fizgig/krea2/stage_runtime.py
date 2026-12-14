@@ -61,6 +61,57 @@ def ema_at(stages, index, initial):
     return list(recipe)
 
 
+FROZEN_PAYLOAD = "stage_frozen.safetensors"
+FROZEN_ADAPTER = "resolution_stage_frozen"
+
+
+def rank_recipe(rank, alpha):
+    r, a = float(rank), float(alpha)
+    if not math.isfinite(r) or not r.is_integer() or r <= 0 or not math.isfinite(a) or a <= 0:
+        raise ValueError("Choose a positive whole rank and positive alpha.")
+    return [int(r), a]
+
+
+def rank_at(stages, index, initial):
+    recipe = initial
+    for stage in stages[:index+1]:
+        recipe = stage.get("rank", recipe)
+    return list(recipe)
+
+
+def concat_native_factors(states, triples):
+    """Exact real-arithmetic concatenation of native LoRA deltas, on CPU.
+
+    No dense matrix, SVD, truncation or optimizer moment migration. The
+    resulting rank is the sum of component ranks, alpha equals that rank.
+    """
+    import torch
+    from fizgig.training.numerical_safety import require_finite_tensors
+    triples = list(triples)
+    keys = {key for triple in triples for key in triple}
+    if not states or any(set(state) != keys for state in states):
+        raise ValueError("Stage adapters must cover the exact same native target keys.")
+    output = {}
+    for ka, kb, ks in triples:
+        down, up = [], []
+        for state in states:
+            a, b, alpha = state[ka], state[kb], state[ks]
+            if (a.ndim != 2 or b.ndim != 2 or a.shape[0] <= 0 or
+                    a.shape[0] != b.shape[1] or alpha.numel() != 1):
+                raise ValueError(f"Invalid native stage factors: {ka}")
+            if down and (a.shape[1] != down[0].shape[1] or b.shape[0] != up[0].shape[0]):
+                raise ValueError(f"Stage target dimensions differ: {ka}")
+            require_finite_tensors(((ka, a), (kb, b), (ks, alpha)), "stage factors")
+            scale = float(alpha.item()) / a.shape[0]
+            down.append(a.detach().to("cpu", torch.float32))
+            up.append(b.detach().to("cpu", torch.float32) * scale)
+        output[ka] = torch.cat(down, dim=0).contiguous()
+        output[kb] = torch.cat(up, dim=1).contiguous()
+        output[ks] = torch.tensor(float(output[ka].shape[0]), dtype=torch.float32)
+    require_finite_tensors(output.items(), "combined stage factors")
+    return output
+
+
 def required_views(stages, stage, *, crops=False):
     """The primary whole-image cache is always resident in the dataset plan."""
     mp = stage["mp"]
@@ -78,7 +129,7 @@ def estimate_remaining(stages, observations, *, completed=0):
     def key(row):
         return (float(row["mp"]), row["optimizer"], float(row["lr"]),
                 str(row.get("args", "")), float(row.get("reinforce", 0)),
-                int(row.get("swap", -1)), tuple(row.get("ema") or ()))
+                int(row.get("swap", -1)), tuple(row.get("ema") or ()), tuple(row.get("rank") or ()))
     samples = {}
     for row in observations:
         sec = float(row["seconds"])
