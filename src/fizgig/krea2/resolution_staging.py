@@ -226,9 +226,14 @@ def recover_stage_values(values, header, *, explicit_override=False):
             return False
         try:
             new = schedule(candidate)
-            if PLAN_KEY in candidate and header.get("stage_initial_optimizer") is not None:
-                if optimizer_recipe(explicit_rows(candidate)[0]) != header["stage_initial_optimizer"]:
+            if PLAN_KEY in candidate:
+                initial = explicit_rows(candidate)[0]
+                if header.get("stage_initial_optimizer") is not None and optimizer_recipe(initial) != header["stage_initial_optimizer"]:
                     return False
+                if header.get("stage_setup_rows"):
+                    original = explicit_rows({**candidate, PLAN_KEY: header["stage_setup_rows"]})[0]
+                    if initial != original:
+                        return False
             if compatible({"stages": old}, {"stages": new}):
                 return True
             validate_future(old, new, completed=completed, mid_epoch=mid, available=None)
