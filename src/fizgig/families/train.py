@@ -350,7 +350,7 @@ def _legacy_perm(driver, net):
 
 @training_activity(logger, "restore-load")
 def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, *,
-                already_resolved=False, stage_rank_transition=False):
+                already_resolved=False, stage_rank_transition=False, stage_optimizer_transition=False):
     """(epoch, global step, training_state.json) of a saved state, its LoRA weights and RNG restored. The optimizer
     (and, by the caller, the EMA) is restored only from a state this family wrote: another trainer's (the original
     Krea 2's) orders its parameters differently, so its moments would land on the wrong tensors - that state goes on
@@ -408,6 +408,13 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         require_finite_tensors(enumerate(net.parameters()), "fresh stage residual")
         return int(meta["epoch"]), int(meta["global_step"]), meta
     current_me = getattr(optimizer, "_fizgig_me_recipe", None)
+    if stage_optimizer_transition:
+        if (not meta["own_state"] or meta.get("mid_epoch") or not meta.get("resolution_recipe")
+                or meta.get("vesper_wip") or vesper_candidate or meta.get("bounded_me_recipe") is not None
+                or current_me is not None):
+            raise RuntimeError("Optimizer changes require an ordinary staged epoch-boundary checkpoint.")
+        meta["fresh_optimizer"] = True
+        logger.info("[resolution] optimizer recipe changed: restore raw LoRA and RNG, initialize fresh optimizer and LR state")
     if meta.get("bounded_me_recipe") != current_me:
         raise RuntimeError("Bounded ME checkpoint implementation differs; use exported LoRA weights to start fresh")
     if current_me is not None and (not meta["own_state"] or not meta.get("parameter_identity")):
@@ -433,7 +440,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         raise RuntimeError("[resume] historical fused Fibo 2 factors cannot safely reuse optimizer moments; "
                            "start a new run from the exported LoRA weights instead")
     restore_optimizer = False
-    if meta["own_state"]:
+    if meta["own_state"] and not stage_optimizer_transition:
         sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu")
         require_finite_tensors(tensor_leaves(sd), "loaded resume optimizer")
         validate_optimizer_scalars(sd)
@@ -464,7 +471,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
             if saved_identity is not None or perm is not None:
                 validate_optimizer_layout(optimizer, sd)
             restore_optimizer = True
-    else:
+    elif not stage_optimizer_transition:
         logger.info("[resume] this state was saved by another trainer: continuing from its LoRA weights, with a "
                     "fresh optimizer and weight average (they settle within a few steps)")
     if saved_identity is not None and meta["own_state"] and isinstance(net, FamilyLoRA):
@@ -1698,6 +1705,43 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         optimizer_type = optimizer_type or "adamw"
     else:
         ft_optimizer_type, optimizer_type = "adafactor", optimizer_type or "adamw"
+    if resume_state_dir and not finetune:
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(resume_state_dir)
+        if resolved is None:
+            raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
+        resume_state_dir = resolved
+    stage_active_optimizer = None
+    stage_initial_optimizer = None
+    stage_optimizer_transition = False
+    if resolution_plan and not finetune:
+        from fizgig.krea2 import resolution_staging as _stage_plan
+        with open(resolution_plan, encoding="utf-8-sig") as handle:
+            _early_resolution = json.load(handle)
+        stage_initial_optimizer = _early_resolution.get("initial_optimizer")
+        if stage_initial_optimizer is not None:
+            _early_header = {}
+            if resume_state_dir:
+                _header_path = os.path.join(resume_state_dir, "training_state.json")
+                if os.path.isfile(_header_path):
+                    with open(_header_path, encoding="utf-8") as handle:
+                        _early_header = json.load(handle)
+            _epoch = int(_early_header.get("epoch", 0))
+            _stages = _early_resolution["stages"]
+            _index = _stage_plan.at_epoch(_stages, min(_epoch, sum(s["epochs"] for s in _stages)-1))[0]
+            stage_active_optimizer = _stage_plan.optimizer_at(_stages, _index, stage_initial_optimizer)
+            if _early_header.get("resolution_recipe"):
+                _old_initial = _early_header.get("stage_initial_optimizer", stage_initial_optimizer)
+                if _old_initial != stage_initial_optimizer:
+                    raise ValueError("Restore the initial stage optimizer recipe before resuming.")
+                _old_stages = _early_header["resolution_recipe"]["stages"]
+                _old_index = _stage_plan.at_epoch(_old_stages, min(max(0, _epoch - (not _early_header.get("mid_epoch"))),
+                    sum(s["epochs"] for s in _old_stages)-1))[0]
+                _saved = _early_header.get("stage_active_optimizer") or _stage_plan.optimizer_at(_old_stages, _old_index, _old_initial)
+                stage_optimizer_transition = _saved != stage_active_optimizer
+                if stage_optimizer_transition and _early_header.get("mid_epoch"):
+                    raise ValueError("An optimizer recipe cannot change inside an in-progress epoch.")
+            optimizer_type, learning_rate, optimizer_args, adaptive_lr, max_grad_norm = stage_active_optimizer
     _prodigyplus = not finetune and str(optimizer_type).strip().lower() == "prodigyplus"
     if _prodigyplus:
         if share_worker is not None:
@@ -1707,12 +1751,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if context_lora_path and finetune:
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
-    if resume_state_dir and not finetune:
-        from fizgig.training.state_safety import resolve_state
-        resolved = resolve_state(resume_state_dir)
-        if resolved is None:
-            raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
-        resume_state_dir = resolved
     from fizgig.training.optimizer_me import BOUNDED_ME, can_park_optimizer_state
     bounded_me = str(optimizer_type or "").strip().lower() in BOUNDED_ME
     if bounded_me:
@@ -2359,14 +2397,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if bsz != 1 and (not resolution.get("on_demand") or resolution.get("active_batch") != bsz or
                 resolution.get("primary_mp") is None or resolution["percent"] or resolution["reinforce"] or
                 global_replay or refined_base is not None or auto_joint_resolved or deferred_joint or
-                lr_scheduler != "constant" or adaptive_lr or lr_warmup_steps or vesper_candidate):
-            raise ValueError("Batched stages require the native Standard BF16/INT8 whole-image sampler and fixed LR.")
+                lr_scheduler != "constant" or lr_warmup_steps or vesper_candidate):
+            raise ValueError("Batched stages require the native Standard BF16/INT8 whole-image sampler and constant or Adaptive LR.")
         resolution_recipe = {k: v for k, v in resolution.items()
                              if k not in ("views", "sources", "on_demand", "initial_ema", "initial_rank",
-                                          "initial_batch", "active_batch", "primary_mp")}
+                                          "initial_batch", "active_batch", "primary_mp", "initial_optimizer")}
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
             saved_recipe = _reg_meta.get("resolution_recipe")
-            if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or adaptive_lr or
+            if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or
                     {k: v for k, v in saved_recipe.items() if k != "stages"} !=
                     {k: v for k, v in resolution_recipe.items() if k != "stages"}):
                 raise ValueError("Restore the saved resolution and cropping settings before resuming.")
@@ -2401,7 +2439,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 saved_rank = stage_runtime.rank_at(old_stages, old_index, resolution["initial_rank"])
             stage_rank_transition = bool(saved_rank is not None and saved_rank != stage_rank_recipe)
             if stage_rank_transition:
-                if (_reg_meta.get("mid_epoch") or lr_scheduler != "constant" or adaptive_lr or
+                if (_reg_meta.get("mid_epoch") or lr_scheduler != "constant" or
                         str(network_type).lower() != "lora" or vesper_candidate or global_replay):
                     raise ValueError("Rank changes need ordinary LoRA and an epoch-boundary constant-LR state.")
                 stage_ema_reset = True
@@ -2410,7 +2448,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             stage_frozen_paths.append(os.path.join(resume_state_dir, stage_runtime.FROZEN_PAYLOAD))
         if stage_rank_transition:
             stage_frozen_paths.append(os.path.join(resume_state_dir, "lora.safetensors"))
-        if _reg_meta.get("stage_optimizer"):
+        if stage_active_optimizer is None and _reg_meta.get("stage_optimizer"):
             optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
             optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
         view_indices = {}
@@ -3382,7 +3420,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver,
-                                                     already_resolved=True, stage_rank_transition=stage_rank_transition)
+                                                     already_resolved=True, stage_rank_transition=stage_rank_transition,
+                                                     stage_optimizer_transition=stage_optimizer_transition)
         if sf_weights is not None:
             sf_weights.assert_raw()
         saved_best_clock = meta.get("best_checkpoint_clock", global_step)
@@ -3438,7 +3477,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         else:
             resume_es = None
         resume_validation_cadence = meta.get("validation_cadence")
-        if adaptive:
+        if adaptive and not (stage_optimizer_transition or stage_rank_transition):
             adaptive.load_state_dict(meta.get("adaptive_lr_state"))
         if _polora:                      # an older state's magnitude factors: the rate carries Adaptive LR now
             optimizer.set_magnitude_factors(image=1.0, adaptive=1.0)
@@ -3528,7 +3567,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler\.step\(\)` before")
             from fizgig.training.state_safety import resume_scheduler_steps
             _n = 0
-            if resume_state_dir:
+            if resume_state_dir and not (stage_optimizer_transition or stage_rank_transition):
                 if meta.get("scheduler_recipe") not in (None, scheduler_recipe):
                     logger.warning("[resume] scheduler configuration changed; continuing with the new schedule")
                 if meta.get("gradient_accumulation_steps") not in (None, accum):
@@ -4275,6 +4314,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    **({"resolution_recipe": resolution_recipe, "stage_optimizer": switched_optimizer,
                                        "stage_ema": stage_ema_recipe, "stage_rank": stage_rank_recipe}
                                       if resolution else {}),
+                                   **({"stage_initial_optimizer": stage_initial_optimizer,
+                                       "stage_active_optimizer": stage_active_optimizer}
+                                      if stage_active_optimizer is not None else {}),
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"vesper_adaptive_lr_on_val": bool(adaptive_lr_on_val)}
                                       if vesper_candidate and adaptive else {}),
@@ -5274,7 +5316,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 maps = None
     # Setup can consume global randomness after _load_state. Restore it at the training boundary.
     _resume_rng = (meta.get("_global_rng_state") if resume_state_dir and meta.get("own_state")
-                   and saved_batch_size == bsz and (not meta.get("fresh_optimizer") or stage_rank_transition) else None)
+                   and saved_batch_size == bsz and (not meta.get("fresh_optimizer") or stage_rank_transition
+                                                    or stage_optimizer_transition) else None)
     if _resume_rng is not None:
         from fizgig.training.state_safety import restore_global_rng
         restore_global_rng(_resume_rng)
@@ -5297,10 +5340,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 stage_request_seen = stage_request.get("id")
                 ack = {"id": stage_request_seen}
                 try:
-                    if lr_scheduler != "constant" or adaptive_lr:
-                        raise ValueError("Live edits require constant LR with Adaptive LR off.")
+                    if lr_scheduler != "constant":
+                        raise ValueError("Live edits require constant or Adaptive LR.")
                     request_values = stage_request["values"]
                     proposed = staging.explicit_schedule(request_values)
+                    staging.validate_optimizer_stages(request_values, proposed, on_demand=bool(resolution.get("on_demand")))
                     revised = stage_runtime.validate_future(resolution["stages"], proposed, completed=epoch,
                         mid_epoch=bool(epoch == start_epoch and resume_mid),
                         available=None if resolution.get("on_demand") else view_indices,
@@ -5323,25 +5367,28 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             rank_changed = bool(stage_rank_recipe is not None and
                                 stage_runtime.rank_at(resolution["stages"], number,
                                                       resolution["initial_rank"]) != stage_rank_recipe)
-            if missing or ema_changed or rank_changed or batch_changed:
+            optimizer_changed = (stage_active_optimizer is not None and
+                staging.optimizer_at(resolution["stages"], number, stage_initial_optimizer) != stage_active_optimizer)
+            if missing or ema_changed or rank_changed or batch_changed or optimizer_changed:
                 # Release the GPU completely before the web runner launches its
                 # cache subprocesses. No weights, moments or RNG are carried by
                 # an in-memory side channel: the native checkpoint is authoritative.
                 if (not resolution.get("on_demand") or epoch <= 0 or
                         (epoch == start_epoch and (resume_mid or not edit_accepted))):
                     raise RuntimeError("Stage transition plan incomplete: " +
-                                       (", ".join(sorted(missing)) if missing else "EMA/rank/batch recipe"))
+                                       (", ".join(sorted(missing)) if missing else "optimizer/EMA/rank/batch recipe"))
                 if not state(epoch, required=True):
                     raise RuntimeError("Cannot save the resolution handoff checkpoint.")
                 progress.close()
                 print("[resolution-handoff] " + json.dumps(dict(epoch=epoch, missing=sorted(missing),
-                      ema_changed=ema_changed, rank_changed=rank_changed, batch_changed=batch_changed)), flush=True)
+                      ema_changed=ema_changed, rank_changed=rank_changed, batch_changed=batch_changed,
+                      optimizer_changed=optimizer_changed)), flush=True)
                 sys.exit(0)
             want = current_stage["optimizer"].lower().replace("-", "_")
             target_lr = current_stage.get("lr", .02 if want == "polaris_me" else .00045)
             target_args = current_stage.get("args", "")
             explicit_recipe = "lr" in current_stage
-            if want != "inherit" and (want != optimizer_type or
+            if stage_active_optimizer is None and want != "inherit" and (want != optimizer_type or
                     (explicit_recipe and (target_lr != learning_rate or target_args != optimizer_args))):
                 from fizgig.training.optimizers import polora_pairs
                 optimizer_type = want

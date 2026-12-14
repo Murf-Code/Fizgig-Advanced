@@ -5958,8 +5958,8 @@ class Handler(BaseHTTPRequestHandler):
                             not vals.get("RESOLUTION_STAGING") or staging.PLAN_KEY not in vals or
                             not active.get("stage")):
                         return self.json({"error": "No editable staged Krea 2 training run."}, 400)
-                    if vals.get("LR_SCHEDULER", "constant") != "constant" or vals.get("ADAPTIVE_LR"):
-                        return self.json({"error": "Live edits require constant LR with Adaptive LR off."}, 400)
+                    if vals.get("LR_SCHEDULER", "constant") != "constant":
+                        return self.json({"error": "Live edits require constant or Adaptive LR."}, 400)
                     if (_run.get("stage_edit") or {}).get("pending"):
                         return self.json({"error": "The previous edit is waiting for the next epoch."}, 400)
                     if b.get("history_id") != _run.get("history_id"):
@@ -5971,6 +5971,7 @@ class Handler(BaseHTTPRequestHandler):
                         if old_rows[:n] != new_rows[:n]:
                             raise ValueError("Started stages cannot be edited.")
                         old, new = staging.schedule(vals), staging.schedule(new_vals)
+                        staging.validate_optimizer_stages(new_vals, new, on_demand=bool(active.get("on_demand")))
                         staging.validate_rank_changes(new_vals, new)
                         from fizgig.families.krea2 import KREA2
                         staging.validate_batch_changes(KREA2, new_vals, new)
@@ -5981,7 +5982,9 @@ class Handler(BaseHTTPRequestHandler):
                             staging.PLAN_KEY: b["rows"], "FAMILY_EMA": vals.get("FAMILY_EMA", "0.98"),
                             "FAMILY_EMA_CPU": vals.get("FAMILY_EMA_CPU", False),
                             "NETWORK_DIM": vals.get("NETWORK_DIM", 32), "NETWORK_ALPHA": vals.get("NETWORK_ALPHA", 32),
-                            "BATCH_SIZE": vals.get("BATCH_SIZE", 1)}}
+                            "BATCH_SIZE": vals.get("BATCH_SIZE", 1),
+                            "ADAPTIVE_LR": vals.get("ADAPTIVE_LR", False),
+                            "MAX_GRAD_NORM": vals.get("MAX_GRAD_NORM", 1)}}
                         _write_json(os.path.join(_run["output_dir"], stage_runtime.REQUEST), request)
                         _run["stage_edit"] = {"id": request["id"], "pending": True}
                     except (KeyError, TypeError, ValueError, OSError) as exc:

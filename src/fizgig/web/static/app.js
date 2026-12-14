@@ -1527,14 +1527,15 @@ const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_S
 const STAGE_PLAN_KEY="RESOLUTION_STAGE_PLAN", STAGE_EDIT_KEY="RESOLUTION_STAGE_EDIT";
 // -2 marks the new idle editor; old -1 drafts may still contain the last edited stage.
 const STAGE_IDLE=-2;
-const STAGE_KEYS={mp:"DATASET_MEGAPIXELS",epochs:"MAX_TRAIN_EPOCHS",optimizer:"OPTIMIZER_TYPE",lr:"LEARNING_RATE",args:"OPTIMIZER_ARGS",ema:"FAMILY_EMA",ema_cpu:"FAMILY_EMA_CPU",rank:"NETWORK_DIM",alpha:"NETWORK_ALPHA",batch:"BATCH_SIZE"};
+const STAGE_KEYS={mp:"DATASET_MEGAPIXELS",epochs:"MAX_TRAIN_EPOCHS",optimizer:"OPTIMIZER_TYPE",lr:"LEARNING_RATE",args:"OPTIMIZER_ARGS",ema:"FAMILY_EMA",ema_cpu:"FAMILY_EMA_CPU",rank:"NETWORK_DIM",alpha:"NETWORK_ALPHA",batch:"BATCH_SIZE",adaptive:"ADAPTIVE_LR",clip:"MAX_GRAD_NORM"};
 function stageEnabled(values=S.values) {
   return S.family==="krea2" && !!values.RESOLUTION_STAGING && (!S.state?.kind||S.state.kind==="standard");
 }
 function stageSnapshot(values=S.values) {
   return {mp:String(values.DATASET_MEGAPIXELS??""),epochs:String(values.MAX_TRAIN_EPOCHS??""),
     optimizer:String(values.OPTIMIZER_TYPE??""),lr:String(values.LEARNING_RATE??""),args:String(values.OPTIMIZER_ARGS??""),
-    ema:String(values.FAMILY_EMA||"0.98 (recommended)"),ema_cpu:[true,"1","true"].includes(values.FAMILY_EMA_CPU),rank:String(values.NETWORK_DIM||32),alpha:String(values.NETWORK_ALPHA||32),batch:String(values.BATCH_SIZE||1)};
+    ema:String(values.FAMILY_EMA||"0.98 (recommended)"),ema_cpu:[true,"1","true"].includes(values.FAMILY_EMA_CPU),rank:String(values.NETWORK_DIM||32),alpha:String(values.NETWORK_ALPHA||32),batch:String(values.BATCH_SIZE||1),
+    adaptive:[true,"1","true"].includes(values.ADAPTIVE_LR),clip:String(values.MAX_GRAD_NORM??"1")};
 }
 function stageFields(row) {
   return Object.fromEntries(Object.entries(STAGE_KEYS).filter(([k])=>k in row).map(([k,v])=>[v,row[k]??""]));
@@ -1550,7 +1551,8 @@ function stageToggle(enabled) {
   S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
 }
 function stageRows(values=S.values) {
-  const rows=Array.isArray(values[STAGE_PLAN_KEY])?values[STAGE_PLAN_KEY].map(s=>({...s})):[];
+  const rows=Array.isArray(values[STAGE_PLAN_KEY])?values[STAGE_PLAN_KEY].map(s=>({
+    adaptive:[true,"1","true"].includes(values.ADAPTIVE_LR),clip:String(values.MAX_GRAD_NORM??"1"),...s})):[];
   const i=Number(values[STAGE_EDIT_KEY]);
   if(Number.isInteger(i)&&i>0&&i<=rows.length&&rows[0])rows[i]=stageSnapshot(values);
   else rows[0]=stageSnapshot(values);
@@ -1673,7 +1675,7 @@ function stagePresetRows(initial,id){
 }
 function stagePresetMatches(rows,candidate){
   if(!candidate||rows.length!==candidate.length)return false;
-  const numeric=new Set(["mp","epochs","lr","rank","alpha","batch"]);
+  const numeric=new Set(["mp","epochs","lr","rank","alpha","batch","clip"]);
   return rows.every((row,i)=>Object.keys(STAGE_KEYS).every(key=>{
     const a=row[key],b=candidate[i][key];
     return numeric.has(key)&&a!=null&&b!=null&&a!==""&&b!==""?Number(a)===Number(b):String(a??"")===String(b??"");
@@ -6916,11 +6918,14 @@ function editFutureStages(run) {
       el("select",{},...available.map(m=>el("option",{value:String(m),text:m+" MP"})));
     mp.value=String(Number(row.mp));
     const epochs=el("input",{type:"number",min:1,max:10000,step:1});epochs.value=row.epochs;
-    const choices=[...new Set([row.optimizer,"muon_me","polaris_me"])];
+    const optimizerRow=S.fam?.form?.sections?.flatMap(s=>s.rows||[]).find(r=>r?.key==="OPTIMIZER_TYPE");
+    const choices=[...new Set([row.optimizer,...(optimizerRow?.choices||[]).filter(o=>typeof o==="string"&&o!=="vesper_me"),"muon_me","polaris_me"])];
     const opt=el("select",{},...choices.map(o=>el("option",{value:o,text:o.replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")})));
     opt.value=row.optimizer;
     const lr=el("input",{type:"number",min:0,step:"any"});lr.value=row.lr;
     const args=el("input",{type:"text"});args.value=row.args||"";
+    const adaptive=el("input",{type:"checkbox"});adaptive.checked=[true,"1","true"].includes(row.adaptive??run.values.ADAPTIVE_LR);
+    const clip=el("input",{type:"number",min:0,step:"any"});clip.value=String(row.clip??run.values.MAX_GRAD_NORM??1);
     const emaOptions=["Off","0.98 (recommended)","0.99 (stronger)","0.995 (long runs only)"];
     const ema=el("select",{},...emaOptions.map(label=>el("option",{value:label,text:label})));
     const oldEma=String(row.ema||run.values.FAMILY_EMA||"0.98").split(" ")[0];
@@ -6932,22 +6937,32 @@ function editFutureStages(run) {
     const alpha=el("input",{type:"number",min:0.000001,step:"any"});alpha.value=row.alpha||run.values.NETWORK_ALPHA||32;alpha.disabled=!deferred;
     const batch=el("select",{},...[1,2,3,4,6,8].map(n=>el("option",{value:String(n),text:String(n)})));batch.value=String(row.batch||run.values.BATCH_SIZE||1);batch.disabled=!deferred;
     const field=(name,input)=>el("label",{},el("span",{text:name}),input);
-    opt.addEventListener("change",()=>{if(opt.value!==row.optimizer){lr.value=opt.value==="polaris_me"?"0.02":"0.00045";args.value="";}else{lr.value=row.lr;args.value=row.args||"";}});
-    fields.push({i,mp,epochs,opt,lr,args,ema,emaCpu,rank,alpha,batch});
+    const syncNative=()=>{const native=["prodigy","prodigyplus","automagic3","automagic4"].includes(opt.value);
+      adaptive.disabled=native;if(native)adaptive.checked=false;
+      if(opt.value==="prodigyplus"){ema.value="Off";syncEma();clip.value="0";}
+      ema.disabled=!deferred||opt.value==="prodigyplus";clip.disabled=opt.value==="prodigyplus";
+    };
+    opt.addEventListener("change",()=>{if(opt.value!==row.optimizer){
+      lr.value=({"polaris_me":"0.02","polora":"0.02","muon_me":"0.00045","muon":"0.00045","puresoap":"0.00025","prodigy":"1.0","prodigyplus":"1.0","lora_tsd":"0.005"})[opt.value]||"0.00025";args.value="";
+    }else{lr.value=row.lr;args.value=row.args||"";adaptive.checked=[true,"1","true"].includes(row.adaptive??run.values.ADAPTIVE_LR);}
+      syncNative();
+    });syncNative();
+    fields.push({i,mp,epochs,opt,lr,args,ema,emaCpu,rank,alpha,batch,adaptive,clip});
     list.append(el("div",{class:"resolution-stage-row"},
       el("strong",{text:"Stage "+(i+1)}),
-      el("div",{class:"resolution-stage-edit-grid"},field("Resolution",mp),field("Epochs",epochs),field("Optimizer",opt),field("LR",lr),field("EMA",ema),field("CPU EMA",emaCpu),field("Residual rank",rank),field("Alpha",alpha),field("Batch",batch)),
+      el("div",{class:"resolution-stage-edit-grid"},field("Resolution",mp),field("Epochs",epochs),field("Optimizer",opt),field("LR",lr),field("Adaptive LR",adaptive),field("Gradient clipping",clip),field("EMA",ema),field("CPU EMA",emaCpu),field("Residual rank",rank),field("Alpha",alpha),field("Batch",batch)),
       field("Optimizer arguments",args)));
   });
   apply.onclick=async()=>{
     if(apply.disabled)return;
     const next=rows.map(s=>({...s}));
     for(const f of fields){
-      if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.checkValidity()||!f.mp.value||Number(f.lr.value)<=0||!f.rank.checkValidity()||!f.alpha.checkValidity()||!f.rank.value||!f.alpha.value){
+      if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.checkValidity()||!f.mp.value||Number(f.lr.value)<=0||!f.rank.checkValidity()||!f.alpha.checkValidity()||!f.rank.value||!f.alpha.value||!f.clip.checkValidity()||f.clip.value===""){
         message.textContent="Enter a valid resolution, whole epochs and a positive learning rate.";return;
       }
       next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value,lr:f.lr.value,args:f.args.value,
-        ema:f.ema.value,ema_cpu:f.emaCpu.checked,rank:f.rank.value,alpha:f.alpha.value,batch:f.batch.value};
+        ema:f.ema.value,ema_cpu:f.emaCpu.checked,rank:f.rank.value,alpha:f.alpha.value,batch:f.batch.value,
+        adaptive:f.adaptive.checked,clip:f.clip.value};
     }
     if(next.reduce((n,s)=>n+Number(s.epochs),0)!==total){message.textContent="Keep the total at "+total+" epochs.";return;}
     apply.disabled=true;
@@ -7079,7 +7094,7 @@ function runSummary() {
       list.append(row);before=end;
     });
     const editable=live&&r.stage==="Training"&&active>0&&active<stages.length&&Array.isArray(v[STAGE_PLAN_KEY])&&
-      Array.isArray(current?.available)&&(v.LR_SCHEDULER||"constant")==="constant"&&!yes("ADAPTIVE_LR");
+      Array.isArray(current?.available)&&(v.LR_SCHEDULER||"constant")==="constant";
     const editStatus=r.stage_edit;
     const editButton=editable?el("button",{type:"button",class:"btn btn-sm",text:"Edit upcoming",onclick:()=>editFutureStages(r)}):null;
     if(editButton)editButton.disabled=!!editStatus?.pending;

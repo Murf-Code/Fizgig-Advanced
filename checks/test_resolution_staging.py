@@ -141,8 +141,11 @@ def test_resume_extension():
     assert not staging.compatible(initial, dict(stages=staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS="15"))))
 
 
-@pytest.mark.parametrize("deferred,ema_change,rank_change,batch_change", [(False, False, False, False), (True, False, False, False), (True, True, False, False), (True, True, True, False), (True, False, False, True)])
-def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change, batch_change):
+@pytest.mark.parametrize("deferred,ema_change,rank_change,batch_change,soap_switch", [
+    (False, False, False, False, False), (True, False, False, False, False),
+    (True, True, False, False, False), (True, True, True, False, False),
+    (True, False, False, True, False), (True, False, False, False, True)])
+def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change, batch_change, soap_switch):
     import dataclasses
     import torch
     from safetensors.torch import load_file, save_file
@@ -184,11 +187,14 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     cfg = dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)
     if deferred:
         cfg.update(on_demand=True, initial_ema=["Off", False], initial_rank=[4, 4.0], initial_batch=1, active_batch=1, views={})
+    if soap_switch:
+        cfg["initial_optimizer"] = ["polaris_me", .02, "", True, 1.0]
+        cfg["stages"][1].update(optimizer="puresoap", lr=.00025, args="max_precond_dim=32")
     path.write_text(json.dumps(cfg))
     out = str(tmp_path / "out")
     kwargs = dict(network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
                   max_train_epochs=3, compile_blocks="off", lr_scheduler="constant",
-                  resolution_plan=str(path), save_state=True, seed=7)
+                  resolution_plan=str(path), save_state=True, seed=7, adaptive_lr=soap_switch)
     if deferred:
         with pytest.raises(SystemExit) as exited:
             train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
@@ -215,13 +221,18 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
             assert first_factors.keys() == frozen.keys()
             for k in first_factors:
                 torch.testing.assert_close(first_factors[k].float(), frozen[k].float())
+        if soap_switch:
+            after = json.loads((second / "training_state.json").read_text())
+            assert after["stage_active_optimizer"] == ["puresoap", .00025, "max_precond_dim=32", True, 1.0]
+            assert after["optimizer"] == "SOAP"
+            assert "adaptive_lr_state" in after
         assert json.loads((second / "training_state.json").read_text())["stage_ema"] == (
             ["0.98", False] if ema_change else ["Off", False])
     else:
         train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
     log = step_log.read(step_log.loss_path(out, "test"))
     assert log["steps"] == (4 if batch_change else 3)
-    assert [s[2] for s in log["stages"]] == ["polaris_me", "muon_me"]
+    assert [s[2] for s in log["stages"]] == ["polaris_me", "puresoap" if soap_switch else "muon_me"]
     train.train_family("krea2", "x", str(tmp_path / ("64.toml" if batch_change else "128.toml")), out, "test", network_dim=2 if rank_change else 4, network_alpha=2 if rank_change else 4,
                        optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
                        lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7,
@@ -251,8 +262,8 @@ def test_explicit_stage_snapshots_and_first_launch():
     assert staging.total_epochs(canonical) == 19
     with pytest.raises(ValueError):
         staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[row(1, 2), row(2, 1)]))
-    with pytest.raises(ValueError):
-        staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[row(1, 2), row(.5, 1, "adamw")]))
+    general = staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[row(1, 2), row(.5, 1, "adamw")]))
+    assert general[1]["optimizer"] == "adamw"
     with pytest.raises(ValueError):
         staging.schedule(dict(values, RESOLUTION_STAGE_PLAN=[]))
 
@@ -347,3 +358,44 @@ def test_training_method_and_stages_are_independent():
         assert launch.obsolete_krea2_method(KREA2, values)
     state = form.state(KREA2, {**form.DEFAULTS, "KREA2_TRAINING_METHOD": "Latent Forge"})
     assert state["notes"]["KREA2_TRAINING_METHOD"] == launch.OBSOLETE_KREA2_METHOD_NOTE
+
+
+def test_general_optimizer_recipes_and_adaptive():
+    first = dict(mp=1, epochs=2, optimizer="polaris_me", lr=".02", adaptive=True, args="")
+    second = dict(first, mp=.5, optimizer="puresoap", lr=".00025",
+                  args="max_precond_dim=3072 precondition_frequency=10 weight_decay=0.01")
+    third = dict(second, mp=.25, lr=".0001", args="max_precond_dim=512")
+    fourth = dict(third, optimizer="prodigyplus", lr="1", args="", ema="Off")
+    fifth = dict(first, mp=.25, optimizer="adamw", lr=".0002")
+    values = dict(BASE, RESOLUTION_STAGE_PLAN=[first, second, third, fourth, fifth])
+    rows = staging.explicit_rows(values)
+    stages = staging.schedule(values)
+    staging.validate_optimizer_stages(values, stages)
+    initial = staging.optimizer_recipe(rows[0])
+    assert [staging.optimizer_at(stages, i, initial) for i in range(len(rows))] == [
+        staging.optimizer_recipe(row) for row in rows]
+    assert stages[1]["optimizer"] == "puresoap" and stages[2]["lr"] == .0001
+    assert rows[3]["adaptive"] is False and rows[3]["ema"] == ["Off", False]
+    assert rows[4]["adaptive"] is True
+    assert staging.first_stage_values(values)["ADAPTIVE_LR"] is True
+    with pytest.raises(ValueError, match="staged web runner"):
+        staging.validate_optimizer_stages(values, stages, on_demand=False)
+    bad = dict(values, RESOLUTION_STAGE_PLAN=[first, dict(second, args="not_a_soap_arg=1")])
+    with pytest.raises(ValueError, match="PureSOAP"):
+        staging.schedule(bad)
+    special = dict(values, RESOLUTION_STAGE_PLAN=[first, dict(second, optimizer="adamw_me", args="")])
+    with pytest.raises(ValueError, match="sealed"):
+        staging.validate_optimizer_stages(special, staging.schedule(special))
+
+
+@pytest.mark.parametrize("optimizer", ["adamw", "muon", "muon_me", "polora", "polaris_me", "lora_tsd",
+    "soap", "puresoap", "adafactor", "came", "adamw8bit", "pagedadamw8bit", "ademamix8bit",
+    "pagedademamix8bit", "lion8bit", "automagic3", "automagic4", "prodigy", "prodigyplus"])
+def test_catalog_stage_recipes(optimizer):
+    rows = [dict(mp=1, epochs=2, optimizer="adamw", lr=".00025"),
+            dict(mp=.5, epochs=2, optimizer=optimizer, lr=".00025", adaptive=True)]
+    values = dict(BASE, RESOLUTION_STAGE_PLAN=rows)
+    canonical = staging.explicit_rows(values)
+    stages = staging.schedule(values)
+    staging.validate_optimizer_stages(values, stages)
+    assert staging.optimizer_at(stages, 1, staging.optimizer_recipe(canonical[0])) == staging.optimizer_recipe(canonical[1])

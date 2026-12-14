@@ -302,3 +302,16 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   const limit=api.stagePresetRows({...first,epochs:"9999"},"gentle");
   assert.deepEqual(limit.slice(1).map(r=>[r.mp,r.epochs]),[["0.5","1"]]);
 })();
+
+
+(()=> {
+  const S={family:"krea2",state:{kind:"standard"},values:{RESOLUTION_STAGING:true,DATASET_MEGAPIXELS:"1",MAX_TRAIN_EPOCHS:"10",OPTIMIZER_TYPE:"polaris_me",LEARNING_RATE:".02",ADAPTIVE_LR:true,MAX_GRAD_NORM:"1"}};
+  const api=new Function("S","syncInputs",cut("const STAGE_PLAN_KEY=","function stageLegacy(")+"return {stageRows,stageBegin,stageLaunchValues};")(S,()=>{});
+  assert.equal(api.stageBegin(1),true);
+  S.values.OPTIMIZER_TYPE="prodigyplus";S.values.ADAPTIVE_LR=false;S.values.MAX_GRAD_NORM="0";
+  assert.equal(api.stageBegin(0),true);
+  assert.equal(S.values.ADAPTIVE_LR,true);assert.equal(S.values.MAX_GRAD_NORM,"1");
+  assert.equal(api.stageBegin(1),true);
+  assert.equal(S.values.ADAPTIVE_LR,false);assert.equal(S.values.MAX_GRAD_NORM,"0");
+  assert.equal(api.stageLaunchValues().ADAPTIVE_LR,true);
+})();

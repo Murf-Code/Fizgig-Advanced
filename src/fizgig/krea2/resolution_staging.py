@@ -6,6 +6,53 @@ PLAN_KEY = "RESOLUTION_STAGE_PLAN"
 MAX_STAGES = 64
 
 
+def _enabled(value):
+    return value is True or str(value).strip().lower() in ("1", "true", "on", "yes")
+
+
+def optimizer_recipe(row):
+    """Requested recipe, not the mutable runtime LR."""
+    return [row["optimizer"], float(row["lr"]), row["args"],
+            bool(row["adaptive"]), float(row["clip"])]
+
+
+def optimizer_at(stages, index, initial):
+    recipe = list(initial)
+    for stage in stages[:index+1]:
+        if stage["optimizer"] != "Inherit":
+            name = {"Muon-ME": "muon_me", "Polaris-ME": "polaris_me"}.get(
+                stage["optimizer"], stage["optimizer"])
+            recipe[:3] = [name, float(stage.get("lr", .02 if name == "polaris_me" else .00045)),
+                          stage.get("args", "")]
+        if "adaptive" in stage:
+            recipe[3] = bool(stage["adaptive"])
+        if "clip" in stage:
+            recipe[4] = float(stage["clip"])
+    return recipe
+
+
+def _special_optimizer(row):
+    from fizgig.training.optimizer_metadata import parse_optimizer_args
+    name = row["optimizer"].lower()
+    return name in ("adamw_me", "lion_me", "ademamix_me") or (
+        name == "lora_tsd" and parse_optimizer_args(row["args"]).get("research_r13") == "compact")
+
+
+def validate_optimizer_stages(values, stages, *, on_demand=True):
+    if PLAN_KEY not in values:
+        return
+    rows = explicit_rows(values)
+    for i, (previous, row) in enumerate(zip(rows, rows[1:]), 2):
+        if optimizer_recipe(previous) == optimizer_recipe(row):
+            continue
+        if _special_optimizer(previous) or _special_optimizer(row):
+            raise ValueError(f"Stage {i}: switching into or out of the sealed Vesper/Matrix ME checkpoint protocol is not yet supported.")
+        if not on_demand:
+            raise ValueError(f"Stage {i}: optimizer recipe changes require the staged web runner.")
+        if values.get("LR_SCHEDULER", "constant") != "constant":
+            raise ValueError(f"Stage {i}: use constant or Adaptive LR for optimizer recipe changes.")
+
+
 def explicit_rows(values):
     """Validate the normal Setup snapshots; never silently reinterpret a draft."""
     rows = values.get(PLAN_KEY)
@@ -38,7 +85,25 @@ def explicit_rows(values):
         rank = rank_recipe(row.get("rank", values.get("NETWORK_DIM") or 32),
                            row.get("alpha", values.get("NETWORK_ALPHA") or 32))
         batch = batch_recipe(row.get("batch", values.get("BATCH_SIZE") or 1))
-        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip(), ema=ema, rank=rank, batch=batch))
+        from fizgig.training.optimizer_metadata import lora_optimizer_problem
+        problem = lora_optimizer_problem(opt, args)
+        if problem:
+            raise ValueError(f"Stage {i}: {problem}")
+        adaptive = _enabled(row.get("adaptive", values.get("ADAPTIVE_LR", False)))
+        try:
+            clip = float(row.get("clip", values.get("MAX_GRAD_NORM", 1.0) or 0))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Stage {i}: invalid gradient clipping.") from exc
+        if not math.isfinite(clip) or clip < 0:
+            raise ValueError(f"Stage {i}: invalid gradient clipping.")
+        if opt in ("automagic3", "automagic4", "prodigy", "prodigyplus"):
+            adaptive = False
+        if opt in ("prodigy", "prodigyplus"):
+            lr = 1.0
+        if opt == "prodigyplus":
+            ema, clip = ["Off", False], 0.0
+        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip(),
+                        ema=ema, rank=rank, batch=batch, adaptive=adaptive, clip=clip))
     if sum(s['epochs'] for s in out) > 10000:
         raise ValueError("Choose at most 10000 total epochs.")
     return out
@@ -50,7 +115,8 @@ def first_stage_values(values):
         return values
     first = explicit_rows(values)[0]
     result = dict(values, DATASET_MEGAPIXELS=str(first['mp']), MAX_TRAIN_EPOCHS=str(first['epochs']),
-                  OPTIMIZER_TYPE=first['optimizer'], LEARNING_RATE=str(first['lr']), OPTIMIZER_ARGS=first['args'])
+                  OPTIMIZER_TYPE=first['optimizer'], LEARNING_RATE=str(first['lr']), OPTIMIZER_ARGS=first['args'],
+                  ADAPTIVE_LR=first["adaptive"], MAX_GRAD_NORM=str(first["clip"]))
     from fizgig.krea2.stage_runtime import EMA_LABELS
     result.update(FAMILY_EMA=EMA_LABELS[first["ema"][0]], FAMILY_EMA_CPU=first["ema"][1],
                   NETWORK_DIM=str(first["rank"][0]), NETWORK_ALPHA=f"{first['rank'][1]:g}", BATCH_SIZE=str(first["batch"]))
@@ -68,17 +134,10 @@ def explicit_schedule(values):
         recipe = ('optimizer', 'lr', 'args')
         if any(previous[k] != row[k] for k in recipe):
             names = {'muon_me': 'Muon-ME', 'polaris_me': 'Polaris-ME'}
-            if previous['optimizer'] not in names or row['optimizer'] not in names:
-                raise ValueError(f"Stage {i}: optimizer recipe changes currently require Muon-ME or Polaris-ME.")
-            from fizgig.training.optimizer_metadata import lora_optimizer_problem
-            problem = lora_optimizer_problem(row['optimizer'], row['args'])
-            if problem:
-                raise ValueError(f"Stage {i}: {problem}")
-            stage.update(optimizer=names[row['optimizer']], lr=row['lr'], args=row['args'])
-        if row["ema"] != previous["ema"]:
-            if row["optimizer"] == "prodigyplus":
-                raise ValueError(f"Stage {i}: this optimizer owns its averaging; choose another optimizer for EMA switching.")
-            stage["ema"] = row["ema"]
+            stage.update(optimizer=names.get(row['optimizer'], row['optimizer']), lr=row['lr'], args=row['args'])
+        for key in ("adaptive", "clip", "ema"):
+            if row[key] != previous[key]:
+                stage[key] = row[key]
         if row["rank"] != previous["rank"]:
             stage["rank"] = row["rank"]
         if row["batch"] != previous["batch"]:
@@ -164,10 +223,11 @@ def validate_rank_changes(inputs, stages):
     method = str(inputs.get("KREA2_TRAINING_METHOD") or
                  (inputs.get("FAMILY_OPTIONS") or {}).get("training_method") or "Standard").lower()
     if (str(inputs.get("NETWORK_TYPE", "LoRA")).lower().startswith("lokr") or
-            inputs.get("ADAPTIVE_LR") or inputs.get("LR_SCHEDULER", "constant") != "constant" or
+            inputs.get("LR_SCHEDULER", "constant") != "constant" or
             "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower() or
+            (PLAN_KEY in inputs and any(_special_optimizer(row) for row in explicit_rows(inputs))) or
             "replay" in method):
-        raise ValueError("Rank changes require Standard LoRA, constant LR, Adaptive LR off, and a non-Vesper optimizer.")
+        raise ValueError("Rank changes require Standard LoRA, constant or Adaptive LR, and an optimizer with ordinary checkpoint state.")
 
 
 def validate_batch_changes(desc, inputs, stages):
@@ -180,12 +240,12 @@ def validate_batch_changes(desc, inputs, stages):
                  (inputs.get("FAMILY_OPTIONS") or {}).get("training_method") or "Standard").lower()
     if (inputs.get("DETAIL_CROPPING") or float(inputs.get("STAGE_REINFORCE") or 0) or
             "replay" in method or run.precision_key(desc, inputs.get("FAMILY_PRECISION")) not in ("bf16", "int8") or
-            inputs.get("ADAPTIVE_LR") or inputs.get("LR_SCHEDULER", "constant") != "constant" or
+            inputs.get("LR_SCHEDULER", "constant") != "constant" or
             run.holdout_on(inputs) or inputs.get("VALIDATION_LOSS") or inputs.get("VALIDATION_EARLY_STOP") or
             "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower() or
             str(inputs.get("LR_WARMUP_STEPS") or "0") not in ("0", "0.0") or
             run.batch_size(desc, {**inputs, "BATCH_SIZE": "2"}) != 2):
-        raise ValueError("Staged batch >1 requires Standard BF16/INT8 LoRA, fixed constant LR, no warmup or adaptive LR, validation off, and no mixed-resolution crops/reinforcement or single-image-only features.")
+        raise ValueError("Staged batch >1 requires Standard BF16/INT8 LoRA, constant or Adaptive LR, no warmup, validation off, and no mixed-resolution crops/reinforcement or single-image-only features.")
 
 
 def plan_views(desc, inputs, plan, train):
@@ -201,11 +261,9 @@ def plan_views(desc, inputs, plan, train):
                                    "BALANCE_BUCKETS", "KREA2_AUTO_RECAPTION", "smart_bucketing", "balance_buckets")):
         raise ValueError("Use standard LoRA with ordinary buckets and fixed source captions.")
     stages = schedule(inputs)
-    if any(s["optimizer"] != "Inherit" for s in stages):
-        if inputs.get("LR_SCHEDULER", "constant") != "constant":
-            raise ValueError("Choose the constant scheduler for optimizer switching.")
-        if str(inputs.get("OPTIMIZER_TYPE")).lower() not in ("muon_me", "polaris_me") or inputs.get("ADAPTIVE_LR"):
-            raise ValueError("Optimizer switches require Muon-ME or Polaris-ME in Stage 1 with Adaptive LR off.")
+    if PLAN_KEY not in inputs and any(s["optimizer"] != "Inherit" for s in stages):
+        if inputs.get("LR_SCHEDULER", "constant") != "constant" or inputs.get("ADAPTIVE_LR"):
+            raise ValueError("Legacy stage recipes require fixed LR. Recreate the schedule in Training stages to use Adaptive LR.")
     if run.multi_person_on(desc, inputs) or run.detail_crops_on(desc, inputs):
         raise ValueError("Turn off LoRA Isolation and Image Prep's separate crop dataset for this run.")
     crops = bool(inputs.get("DETAIL_CROPPING"))
@@ -237,6 +295,9 @@ def plan_views(desc, inputs, plan, train):
     if on_demand and not 0 <= completed < total:
         on_demand = False  # ordinary completed-run validation owns this case
     cfg["on_demand"] = on_demand
+    validate_optimizer_stages(inputs, stages, on_demand=on_demand)
+    if PLAN_KEY in inputs and on_demand:
+        cfg["initial_optimizer"] = optimizer_recipe(explicit_rows(inputs)[0])
     if any("ema" in stage or "rank" in stage for stage in stages) and not on_demand:
         raise ValueError("Per-stage EMA and rank changes require the staged web runner.")
     validate_rank_changes(inputs, stages)
@@ -274,7 +335,9 @@ def plan_views(desc, inputs, plan, train):
             if flag in train:
                 idx = train.index(flag)
                 del train[idx:idx+2]
-        if decay != "Off" and str(inputs.get("OPTIMIZER_TYPE")).lower() != "prodigyplus":
+        active_optimizer = (optimizer_at(stages, active, cfg["initial_optimizer"])[0]
+                            if "initial_optimizer" in cfg else str(inputs.get("OPTIMIZER_TYPE")).lower())
+        if decay != "Off" and active_optimizer != "prodigyplus":
             train.extend(["--ema_decay", decay, "--ema_device", "cpu" if cpu else "gpu"])
     grids = ([] if cfg.get("primary_mp") is not None else [at_epoch(stages, completed)[1]["mp"]]) if on_demand else list(dict.fromkeys(s["mp"] for s in stages))
     train[train.index("--max_train_epochs")+1] = str(total)
