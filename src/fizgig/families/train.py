@@ -5250,7 +5250,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
             print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0),
-                  available=list(view_indices))), flush=True)
+                  epoch=epoch+1, available=list(view_indices))), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
                         f"{resolution['percent']:g}% detail crops")
