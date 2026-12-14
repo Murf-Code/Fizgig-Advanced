@@ -1174,6 +1174,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         torch.cuda.empty_cache()
     _preview_vram("preview start", reset_peak=True)
     paths = []
+    preview_multiplier = getattr(net, "set_preview_multiplier", net.set_trainable_multiplier)
     was_training = dit.training
     done = set()           # what this preview has changed, so the finally undoes exactly that, wherever it failed
     try:
@@ -1212,7 +1213,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         for i, cond in enumerate(encoded):
             for m in mults:
                 if m is not None or extra:
-                    net.set_trainable_multiplier(1.0 if m is None else m)
+                    preview_multiplier(1.0 if m is None else m)
                 if speed is not None:
                     # the speed LoRA's own CFG, unless the Samples tab asks for more (then the negative applies too)
                     _cfg = cfg if cfg and cfg > 1.0 else speed.cfg
@@ -1256,7 +1257,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         if "i8a" in done:
             actions.append(("attention", lambda: _i8.__exit__(None, None, None)))
         if slider or strengths:
-            actions.append(("multiplier", lambda: net.set_trainable_multiplier(1.0)))
+            actions.append(("multiplier", lambda: preview_multiplier(1.0)))
         if "decode_park" in done:
             actions.append(("decode park", lambda: driver.unpark(dit, device, tok)))
         if "lowmem_park" in done:
