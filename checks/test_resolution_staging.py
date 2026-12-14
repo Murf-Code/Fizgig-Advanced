@@ -209,7 +209,7 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     out = str(tmp_path / "out")
     kwargs = dict(network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
                   max_train_epochs=3, compile_blocks="off", lr_scheduler="constant",
-                  resolution_plan=str(path), save_state=deferred, seed=7, adaptive_lr=bool(optimizer_switch))
+                  resolution_plan=str(path), save_state=deferred, keep_last_n_states=1, seed=7, adaptive_lr=bool(optimizer_switch))
     if optimizer_switch == "adamw_me":
         kwargs.update(precision="bf16", blocks_to_swap=0)
     if deferred:
@@ -230,6 +230,7 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
         train.train_family("krea2", "x", str(tmp_path / ("64.toml" if batch_change else "128.toml")), out, "test", **kwargs,
                            ema_decay=.98 if ema_change else 0., resume_state_dir=str(checkpoint))
         second = Path(out) / "test-000002-state"
+        assert checkpoint.is_dir()  # stage boundary survives rolling retention of one
         assert (second / "ema.pt").exists() == ema_change
         if rank_change:
             assert (second / "stage_frozen.safetensors").exists()
