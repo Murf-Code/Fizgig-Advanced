@@ -36,6 +36,7 @@ def test_ratios_and_overrides():
 
 
 def build(tmp_path, **values):
+    on_demand = values.pop("_resolution_on_demand", False)
     folder = tmp_path / "photos"
     folder.mkdir()
     Image.new("RGB", (640, 640), "white").save(folder / "wolf.png")
@@ -43,6 +44,7 @@ def build(tmp_path, **values):
     opts = form.inputs(KREA2, dict(BASE, **values), models={}, python=sys.executable, repo_dir=str(tmp_path),
                        image_folder=str(folder), cache_root=str(tmp_path / "cache"), samples_dir=str(tmp_path))
     opts["DATASET_CONFIG"] = str(tmp_path / "train.toml")
+    opts["_resolution_on_demand"] = on_demand
     plan = launch.LaunchPlan()
     args = ["--max_train_epochs", "10"]
     staging.plan_views(KREA2, opts, plan, args)
@@ -139,7 +141,8 @@ def test_resume_extension():
     assert not staging.compatible(initial, dict(stages=staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS="15"))))
 
 
-def test_cpu_training_handoff(tmp_path, monkeypatch):
+@pytest.mark.parametrize("deferred,ema_change", [(False, False), (True, False), (True, True)])
+def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change):
     import dataclasses
     import torch
     from safetensors.torch import load_file, save_file
@@ -169,17 +172,41 @@ def test_cpu_training_handoff(tmp_path, monkeypatch):
     monkeypatch.setitem(registry.FAMILIES, "krea2", dataclasses.replace(desc, key="krea2"))
     path = tmp_path / "views.json"
     stages = staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS=1, STAGE2_EPOCHS=2, STAGE2_OPTIMIZER="Muon-ME"))
-    path.write_text(json.dumps(dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)))
+    if ema_change:
+        stages[1]["ema"] = ["0.98", False]
+    cfg = dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)
+    if deferred:
+        cfg.update(on_demand=True, initial_ema=["Off", False], views={})
+    path.write_text(json.dumps(cfg))
     out = str(tmp_path / "out")
-    train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", network_dim=4, network_alpha=4,
-                       optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
-                       lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7)
+    kwargs = dict(network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
+                  max_train_epochs=3, compile_blocks="off", lr_scheduler="constant",
+                  resolution_plan=str(path), save_state=True, seed=7)
+    if deferred:
+        with pytest.raises(SystemExit) as exited:
+            train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
+        assert exited.value.code == 0
+        checkpoint = Path(out) / "test-000001-state"
+        header = json.loads((checkpoint / "training_state.json").read_text())
+        assert header["epoch"] == 1 and not header.get("mid_epoch")
+        assert step_log.read(step_log.loss_path(out, "test"))["steps"] == 1
+        cfg["views"] = {"whole-0.25":str(toml)}
+        path.write_text(json.dumps(cfg))
+        train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs,
+                           ema_decay=.98 if ema_change else 0., resume_state_dir=str(checkpoint))
+        second = Path(out) / "test-000002-state"
+        assert (second / "ema.pt").exists() == ema_change
+        assert json.loads((second / "training_state.json").read_text())["stage_ema"] == (
+            ["0.98", False] if ema_change else ["Off", False])
+    else:
+        train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
     log = step_log.read(step_log.loss_path(out, "test"))
     assert log["steps"] == 3
     assert [s[2] for s in log["stages"]] == ["polaris_me", "muon_me"]
     train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", network_dim=4, network_alpha=4,
                        optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
                        lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7,
+                       ema_decay=.98 if ema_change else 0.,
                        resume_state_dir=str(Path(out) / "test-000002-state"))
     resumed = step_log.read(step_log.loss_path(out, "test"))
     assert resumed["points"] == log["points"]
@@ -251,3 +278,26 @@ def test_resolution_cache_key_collision_and_repeat():
     group.datasets.append(NS(batch_manager=second))
     with pytest.raises(ValueError, match="Ambiguous resolution cache key"):
         staging.index_view(group)
+
+
+def test_on_demand_only_prepares_active_grid(tmp_path):
+    _, plan, _, cfg = build(tmp_path, RESOLUTION_STAGES="3", _resolution_on_demand=True)
+    assert cfg["on_demand"] and cfg["views"] == {}
+    assert not plan.stages
+    assert len(cfg["stages"]) == 3
+
+
+def test_on_demand_resume_prepares_new_grid_and_ema(tmp_path):
+    checkpoint = tmp_path / "state"
+    checkpoint.mkdir()
+    (checkpoint / "training_state.json").write_text(json.dumps({"epoch": 2}))
+    rows = [dict(mp=1, epochs=2, optimizer="muon_me", lr=.00045, ema="Off"),
+            dict(mp=.5, epochs=2, optimizer="muon_me", lr=.00045, ema="0.98 (recommended)"),
+            dict(mp=.25, epochs=2, optimizer="muon_me", lr=.00045, ema="Off")]
+    args, plan, _, cfg = build(tmp_path, RESOLUTION_STAGE_PLAN=rows, FAMILY_EMA="Off",
+                               RESUME_TRAINING=str(checkpoint), _resolution_on_demand=True)
+    assert cfg["on_demand"] and list(cfg["views"]) == ["whole-0.5"]
+    assert cfg["initial_ema"] == ["Off", False]
+    assert cfg["stages"][1]["ema"] == ["0.98", False]
+    assert args[args.index("--ema_decay")+1] == "0.98"
+    assert len(plan.stages) == 2
