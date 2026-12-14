@@ -7818,7 +7818,7 @@ function startupOffer() {
   };
   const rows = [];
   if (o.can_continue) rows.push(pick(" main", `Carry on with ${name}`,
-    `From ${o.unit} ${o.done}, with its own settings.` + (n ? " The queue follows after it." : ""), "continue"));
+    `From ${o.unit} ${o.done}, with its own settings.` + (o.stage ? ` Next: Stage ${o.stage} of ${o.stages} · ${o.stage_done}/${o.stage_epochs} epochs complete.` : "") + (n ? " The queue follows after it." : ""), "continue"));
   if (n) rows.push(pick(o.can_continue ? "" : " main", "Start the next in the queue",
     `${name} stays on Runs & outputs, where Continue still carries it on later.`, "queue"));
   rows.push(pick("", n ? "Clear the queue and start fresh" : "Start fresh",
