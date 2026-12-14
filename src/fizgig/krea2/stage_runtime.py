@@ -65,6 +65,20 @@ FROZEN_PAYLOAD = "stage_frozen.safetensors"
 FROZEN_ADAPTER = "resolution_stage_frozen"
 
 
+def batch_recipe(value):
+    n = float(value)
+    if not math.isfinite(n) or not n.is_integer() or int(n) not in (1, 2, 3, 4, 6, 8):
+        raise ValueError("Choose a fixed batch size (1, 2, 3, 4, 6 or 8).")
+    return int(n)
+
+
+def batch_at(stages, index, initial):
+    batch = initial
+    for stage in stages[:index+1]:
+        batch = stage.get("batch", batch)
+    return batch_recipe(batch)
+
+
 def rank_recipe(rank, alpha):
     r, a = float(rank), float(alpha)
     if not math.isfinite(r) or not r.is_integer() or r <= 0 or not math.isfinite(a) or a <= 0:
@@ -129,7 +143,7 @@ def estimate_remaining(stages, observations, *, completed=0):
     def key(row):
         return (float(row["mp"]), row["optimizer"], float(row["lr"]),
                 str(row.get("args", "")), float(row.get("reinforce", 0)),
-                int(row.get("swap", -1)), tuple(row.get("ema") or ()), tuple(row.get("rank") or ()))
+                int(row.get("swap", -1)), tuple(row.get("ema") or ()), tuple(row.get("rank") or ()), int(row.get("batch") or 1), int(row.get("frozen_rank") or 0))
     samples = {}
     for row in observations:
         sec = float(row["seconds"])
