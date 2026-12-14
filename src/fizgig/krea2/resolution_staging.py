@@ -155,6 +155,18 @@ def at_epoch(stages, epoch):
     raise ValueError("Epoch exceeds the resolution schedule")
 
 
+def validate_rank_changes(inputs, stages):
+    if not any("rank" in stage for stage in stages):
+        return
+    method = str(inputs.get("KREA2_TRAINING_METHOD") or
+                 (inputs.get("FAMILY_OPTIONS") or {}).get("training_method") or "Standard").lower()
+    if (str(inputs.get("NETWORK_TYPE", "LoRA")).lower().startswith("lokr") or
+            inputs.get("ADAPTIVE_LR") or inputs.get("LR_SCHEDULER", "constant") != "constant" or
+            "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower() or
+            "replay" in method):
+        raise ValueError("Rank changes require Standard LoRA, constant LR, Adaptive LR off, and a non-Vesper optimizer.")
+
+
 def plan_views(desc, inputs, plan, train):
     import json
     import os
@@ -206,11 +218,7 @@ def plan_views(desc, inputs, plan, train):
     cfg["on_demand"] = on_demand
     if any("ema" in stage or "rank" in stage for stage in stages) and not on_demand:
         raise ValueError("Per-stage EMA and rank changes require the staged web runner.")
-    if any("rank" in stage for stage in stages):
-        if (str(inputs.get("NETWORK_TYPE", "LoRA")).lower().startswith("lokr") or
-                inputs.get("ADAPTIVE_LR") or inputs.get("LR_SCHEDULER", "constant") != "constant" or
-                "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower()):
-            raise ValueError("Rank changes require ordinary LoRA, constant LR, Adaptive LR off, and a non-Vesper optimizer.")
+    validate_rank_changes(inputs, stages)
     if on_demand:
         from fizgig.krea2.stage_runtime import ema_recipe, ema_at, rank_recipe, rank_at
         cfg["initial_ema"] = ema_recipe(inputs.get("FAMILY_EMA", "0.98"), inputs.get("FAMILY_EMA_CPU"))
