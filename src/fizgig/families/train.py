@@ -266,7 +266,7 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     with staged_state(state_dir) as stage:
         if isinstance(net, FamilyLoRA):
             net.save_training_state(os.path.join(stage, "lora.safetensors"))
-            if net.stage_frozen_state is not None:
+            if getattr(net, "stage_frozen_state", None) is not None:
                 from fizgig.krea2.stage_runtime import FROZEN_PAYLOAD
                 from fizgig.training.numerical_safety import save_finite_safetensors
                 save_finite_safetensors(net.stage_frozen_state, os.path.join(stage, FROZEN_PAYLOAD))
@@ -2396,7 +2396,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             stage_rank_transition = bool(saved_rank is not None and saved_rank != stage_rank_recipe)
             if stage_rank_transition:
                 if (_reg_meta.get("mid_epoch") or lr_scheduler != "constant" or adaptive_lr or
-                        str(network_type).lower() != "lora" or vesper_candidate):
+                        str(network_type).lower() != "lora" or vesper_candidate or global_replay):
                     raise ValueError("Rank changes need ordinary LoRA and an epoch-boundary constant-LR state.")
                 stage_ema_reset = True
                 logger.info("[resolution] Freeze raw rank %s · fresh residual rank %s", saved_rank, stage_rank_recipe)
