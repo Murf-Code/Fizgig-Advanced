@@ -670,7 +670,7 @@ def form(desc):
         params += [
             _row("RESOLUTION_STAGING", "Resolution Staging", "check",
                  "Use the normal Setup controls to capture each stage. Later stages continue the same LoRA. "
-                 "EMA and residual rank can differ by stage. Batch and precision are shared. Requires batch 1 and ordinary buckets."),
+                 "EMA, residual rank and fixed batch can differ by stage. Precision is shared. Batch above 1 requires Standard BF16/INT8 whole-image training with validation off; mixed views require batch 1. Ordinary buckets only."),
             _row("DETAIL_CROPPING", "Detail Cropping", "check",
                  "Replace a share of whole-image steps with closer views. Works at a single resolution too. "
                  "Originals stay untouched. Use batch 1 and ordinary buckets."),
