@@ -423,6 +423,33 @@ class FamilyLoRA:
                 for name, p in w.adapters[TRAINABLE].named_parameters():
                     yield f"{full}.{name}", p
 
+    def require_training_health(self, where):
+        """Check the live adapter before another forward or EMA update."""
+        from fizgig.training.numerical_safety import require_healthy_adapter
+        pairs = []
+        for full, w in self.wrapped.items():
+            if TRAINABLE not in w.adapters:
+                continue
+            ad = w.adapters[TRAINABLE]
+            if isinstance(w, LoRALinear) and isinstance(ad, nn.Sequential):
+                a, b = ad[0].weight, ad[1].weight
+                pairs.append((full, full + ".0.weight", full + ".1.weight",
+                              a, b, self._trainable_scale[full]))
+        require_healthy_adapter(self.named_parameters(), where, pairs=pairs)
+
+    def require_native_health(self, sd, where):
+        """Check native factor payloads before installation or publication."""
+        from fizgig.training.numerical_safety import require_healthy_adapter
+        pairs = []
+        for full, w in self.wrapped.items():
+            if TRAINABLE not in w.adapters:
+                continue
+            ka, kb, ks = self._keys(full)
+            if ka in sd and kb in sd and ks in sd and sd[ka].ndim == sd[kb].ndim == 2:
+                a, b = sd[ka], sd[kb]
+                pairs.append((full, ka, kb, a, b, float(sd[ks]) / a.shape[0]))
+        require_healthy_adapter(((k, v) for k, v in sd.items() if v.ndim > 0), where, pairs=pairs)
+
     # ---- reading LoRA files in any common layout ------------------------------------------------
     def _module_for(self, stem):
         """A file's module stem (dotted, prefixed, or kohya-flattened) -> a Linear name in this model, or None."""
@@ -771,6 +798,7 @@ class FamilyLoRA:
         targets = [(full, w) for full, w in self.wrapped.items() if TRAINABLE in w.adapters]
         triples = [self._keys(full) for full, _ in targets]
         merged = concat_native_factors(states, triples)
+        self.require_native_health(merged, "frozen stage adapter")
         for full, w in targets:
             if not isinstance(w, LoRALinear) or not isinstance(w.adapters[TRAINABLE], nn.Sequential):
                 raise ValueError("Staged rank transitions require native linear LoRA factors.")
