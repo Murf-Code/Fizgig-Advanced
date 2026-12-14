@@ -93,6 +93,18 @@ def rank_at(stages, index, initial):
     return list(recipe)
 
 
+def frozen_rank_at(stages, index, initial):
+    if initial is None:
+        return 0
+    frozen, recipe = 0, list(initial)
+    for stage in stages[:index+1]:
+        nxt = stage.get("rank", recipe)
+        if nxt != recipe:
+            frozen += recipe[0]
+            recipe = nxt
+    return frozen
+
+
 def concat_native_factors(states, triples):
     """Exact real-arithmetic concatenation of native LoRA deltas, on CPU.
 
