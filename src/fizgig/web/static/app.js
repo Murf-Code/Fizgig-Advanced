@@ -6819,7 +6819,7 @@ function followLog() {
     if (S.logSrc !== src) return;
     S.logSince = Number(e.lastEventId) || S.logSince;
     const line = JSON.parse(e.data);
-    if (polFactorHidden(line)) return;    // the loss graph's "PoLoRA factor size" switch hides it in the log too
+    if (polFactorHidden(line)) return;    // the loss graph's "LoRA factor scale" switch hides it in the log too
     hold(line);
     queue();
   };
@@ -10753,7 +10753,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     legend.replaceChildren(...[
     key("lg-sw-raw", "loss at each step"), key("lg-sw-smooth", "smoothed loss"),
     hasLr && set.lr ? key("lg-sw-lr", "learning rate (right-hand scale)") : null,
-    hasPf && pfOn.checked ? key("lg-sw-pf", "PoLoRA factor size (its own right-hand scale, green)") : null,
+    hasPf && pfOn.checked ? key("lg-sw-pf", "LoRA factor scale (own right-hand scale)") : null,
     set.emean && em.length ? key("lg-sw-emean", "average loss of each epoch") : null,
     set.ravg && ra.length ? key("lg-sw-ravg", "running avg (kohya-style: drifts down by itself)") : null,
     set.val && hasVal ? key("lg-sw-val", "fixed validation loss (same images, noise and seed)" +
@@ -10774,10 +10774,10 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       ["Running avg","lg-sw-ravg","Kohya-style running mean, which can drift down without improvement.",raOn,ra.length>0],
       ["Validation","lg-sw-val","Fixed validation loss, using the same images, noise and seed. May have its own teal axis.",valOn,hasVal],
       ["LR","lg-sw-lr","Learning rate on the right-hand scale.",lrOn,hasLr],
-      ["PoLoRA factor","lg-sw-pf","Factor size on its own right-hand scale; also controls its log lines.",pfOn,hasPf],
+      ["Factor scale","lg-sw-pf","Mean estimated spectral norm of the LoRA A and B factors (PoLoRA / Polaris-ME), not the update size. Also controls its log lines.",pfOn,hasPf],
       ["Val. groups","lg-sw-val","Show each validation group's offset trend alongside the validation mean. Exact group values are in the readout.",vgOn,hasGroups]
     ];
-    for(const [label,cls,description,input,available] of definitions)if(available||label!=="PoLoRA factor"){
+    for(const [label,cls,description,input,available] of definitions)if(available||cls!=="lg-sw-pf"){
       const swatch=label==="Val. groups"?vgSwatch(0):el("i",{class:"lg-sw "+cls,"aria-hidden":"true"});
       const b=trainingLossLegendButton(label,swatch,description,input,redraw);
       b.disabled=!available;
@@ -10820,7 +10820,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       svgHost,metrics,el("div",{class:"lg-summary-row"},metadata));
   } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
-    hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
+    hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("LoRA factor scale", pfOn), "Mean estimated spectral norm of the LoRA A and B factors (PoLoRA / Polaris-ME); not the update size. Also controls the log (its " +
       "\"[polora] step\" lines): one switch for both") : null),
   el("div", {class: "field-row loss-graph-ctl"}, el("span", {class: "field-label", text: "Trends:"}),
     tip(ctl("Epoch average", emOn), "One point an epoch: the mean loss of all its steps."),
@@ -11022,7 +11022,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       const FY = (v) => T + (H - T - B) * (1 - Math.min(Math.max(v, 0), top) / top);
       const line = mk("polyline", {class: "lg-pf", points: pf.map((p) => `${X(p[0]).toFixed(1)},${FY(p[1]).toFixed(1)}`).join(" ")});
       const lp = pf[pf.length - 1];
-      const ft = mk("title", {}); ft.textContent = `PoLoRA factor size ${lp[1].toFixed(4)} at step ${lp[0]} (magnitude ${lp[2].toFixed(2)})`;
+      const ft = mk("title", {}); ft.textContent = `LoRA factor scale ${lp[1].toFixed(4)} at step ${lp[0]} (magnitude ${lp[2].toFixed(2)})`;
       line.append(ft); svg.append(line);
       const t = mk("text", {x: W - R + 4, y: T + 28, class: "lg-axis lg-pf-axis"}); t.textContent = lp[1].toPrecision(3); svg.append(t);
     }
@@ -11413,7 +11413,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), savedEpoch: data.best_checkpoint ? em.find(p => Number(p[1]) === data.best_checkpoint.epoch) : null, empty: "Waiting for epoch averages.", stepDetail:trainingStepDetail(data,pts[pts.length-1][0])});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
-  if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  if (pf.length) chart("LoRA factor scale", [series("Factor scale", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
   return grid;
 }
 
