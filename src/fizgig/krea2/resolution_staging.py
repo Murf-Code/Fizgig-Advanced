@@ -298,7 +298,7 @@ def plan_views(desc, inputs, plan, train):
         validate_optimizer_stages(inputs, stages, on_demand=on_demand)
     if PLAN_KEY in inputs and on_demand:
         cfg["initial_optimizer"] = optimizer_recipe(explicit_rows(inputs)[0])
-        cfg["setup_rows"] = explicit_rows(inputs)
+        cfg["setup_rows"] = [dict(row) for row in inputs[PLAN_KEY]]
     if any("ema" in stage or "rank" in stage for stage in stages) and not on_demand:
         raise ValueError("Per-stage EMA and rank changes require the staged web runner.")
     validate_rank_changes(inputs, stages)
