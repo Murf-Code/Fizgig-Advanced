@@ -540,8 +540,7 @@ def test_shared_auto_joint_budget_prefers_packed_only_when_native_cannot_fit(tmp
             megapixels=mp, pictures=pictures, free_gb=gpu, card_gb=32., margin_gb=1.5,
             use_history=False, include_adapter=False)
     for precision in ("int8", "refined_int4"):
-        # Native fixed batch 1 historically uses the legacy planner, so compare
-        # only joint multi-image plans here; neither may hide the host costs.
+        # Neither precision may hide the host costs of multi-image batches.
         two = plan(48., gpu=40., swap=26, precision=precision, pictures=2)
         four = plan(48., gpu=40., swap=26, precision=precision, pictures=4)
         assert two["provisional"] and four["provisional"]
@@ -692,6 +691,29 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
     assert run["global_replay"] and not run["auto_reclaim"]
     census = vram_plan.target_inventory(driver,str(raw),global_replay=True)
     assert len(census)==224
+    # Selecting INT8 directly must retain the same launch budget as Auto
+    # resolving to INT8, even without any local packed model.
+    with monkeypatch.context() as m:
+        m.setattr(archive, "auto_device_supported", lambda: True)
+        for method in ("Standard", "Global replay"):
+            setup = dict(values, KREA2_TRAINING_METHOD=method, NETWORK_DIM="8", NETWORK_ALPHA="8",
+                         OPTIMIZER_TYPE="polaris_me", FAMILY_EMA="Off", SAMPLE_ENABLED=True, SAMPLE_PROMPT="wolf")
+            trial = batch_plan.run_for(desc, setup, files)
+            if method == "Standard":  # fixture contains only main-block targets
+                trial["train_blocks"] = [b.id for b in driver.block_map(None)[0].blocks]
+            def budget(precision, swap):
+                recipe = trial if precision == "auto" else dict(trial, refined_archive="")
+                return vram_plan.shared_plan(desc, driver, precision, swap, run=recipe, megapixels=.25,
+                    free_gb=10.8, card_gb=11.99, margin_gb=.30, previews=True, use_history=False)
+            auto = budget("auto", -1)
+            direct = budget("int8", -1)
+            assert direct["launch_budget_display"] and direct["precision"] == "int8"
+            assert direct["total_gb"] == pytest.approx(direct["peak_gb"] + .30)
+            assert "preview" in direct["phase_peaks"]
+            assert auto["precision"] == "int8"
+            for field in ("swap", "total_gb", "phase_peaks"):
+                assert auto[field] == direct[field]
+            assert budget("int8", 16)["swap"] == 16
     # Optimizer-only estimates remain available with no packed archive.
     isolated = batch_plan.optimizer_preview(desc,driver,{**run,"refined_archive":""})
     assert isolated["optimizer_components"]["exact_targets"]
@@ -723,7 +745,10 @@ def test_optimizer_panel_components_real_krea2_all_swap_counts(tmp_path, monkeyp
                 assert auto["launch_budget_display"]
                 assert not any(auto["corrections"].values())
                 if fitting:
-                    assert auto["fits"] and auto["swap"] == min(p["swap"] for p in fitting)
+                    # Native Auto swap has the same headroom preference as Auto precision.
+                    healthy = [p for p in fitting if precision == "int8" and gpu_free - p["total_gb"] >= .5
+                               and host_free - p["host_margin_gib"] - p["host_peak_gib"] >= 2.]
+                    assert auto["fits"] and auto["swap"] == min(p["swap"] for p in (healthy or fitting))
                     assert auto["total_gb"] <= gpu_free
                     assert auto["host_peak_gib"] <= host_free
                     assert auto["total_gb"] == manual[auto["swap"]]["total_gb"]

@@ -515,7 +515,9 @@ def choose_replay_estimate(candidates, budget, *, precision="auto", swap=-1,
     """
     selected, results = choose(candidates, budget, precision=precision, swap=swap,
                                preferred=("int8", "refined_int4"))
-    if (not pressure_trial or precision != "auto" or selected is None
+    # An explicit native precision still allows Auto swap to seek headroom.
+    # choose() already filtered out any other precision and any unrequested layout.
+    if (not pressure_trial or precision not in ("auto", "int8") or selected is None
             or selected.candidate.precision != "int8"):
         return selected, results
 

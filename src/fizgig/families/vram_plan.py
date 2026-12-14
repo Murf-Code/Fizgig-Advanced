@@ -753,7 +753,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     batched_native = desc.key == "krea2" and pictures > 1 and bool(run.get("global_replay")) and precision in ("auto", "int8")
     if (desc.key == "krea2" and full_joint_inventory is not None and inventory is not None and pictures >= 1
             and math.isfinite(megapixels) and megapixels > 0
-            and (precision == "refined_int4" or (precision == "auto" and run.get("refined_auto"))
+            and (precision == "refined_int4" or (precision in ("auto", "int8") and run.get("refined_auto"))
                  or (precision == "int8" and run.get("refined_auto_resolved")) or batched_native)):
         from fizgig.krea2.refined_int4_archive import available_archive, auto_device_supported
         try:
@@ -834,7 +834,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 and str(gpu or "").strip().lower().endswith("rtx 4070 ti"))
             candidates = krea2_estimated_candidates(full_joint_inventory, raw_gib, megapixels,
                 native_peak=native_peak, global_replay=bool(run.get("global_replay")),
-                refined_available=refined_ok and (precision == "refined_int4" or bool(run.get("refined_auto")) or bool(run.get("refined_auto_resolved"))),
+                refined_available=refined_ok and precision != "int8" and packed_joint,
                 adjustment_gib=delta, rank=int(rank), pictures=pictures,
                 batch_extra_gib=quant.batch_extra(desc, megapixels, pictures),
                 optimizer_growth_gib=optimizer_growth,

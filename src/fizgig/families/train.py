@@ -1769,16 +1769,21 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # Only resumes have a sealed architecture before cache construction.
     explicit_packed_auto_swap = precision == "refined_int4" and blocks_to_swap == -1
     deferred_joint = False
-    if desc.key == "krea2" and (requested_precision == "auto" or explicit_packed_auto_swap):
+    joint_eligible = False
+    if desc.key == "krea2" and (requested_precision in ("auto", "int8") or explicit_packed_auto_swap):
         from fizgig.krea2.refined_int4_archive import auto_recipe, available_archive, auto_device_supported
-        deferred_joint = bool(not resume_state_dir and (available_archive(refined_int4_archive) or refined_int4_on_demand) and auto_recipe(
+        # Native INT8 uses the same phase budgets without requiring an INT4 archive or device.
+        joint_eligible = auto_recipe(
                 global_replay=global_replay, selective=selective_global_replay,
                 optimizer=optimizer_type, rank=network_dim, alpha=network_alpha,
                 auto_batch=batch_size_auto, auto_reclaim=auto_reclaim_vram,
                 ordinary=(str(network_type).lower() == "lora" and not
                           (finetune or slider_pairs or slider_prompts or dop or share_worker
                            or stage_dataset_config or int8_rotated_backward or auto_recaption
-                           or training_adapter or context_lora_path))) and auto_device_supported())
+                           or training_adapter or context_lora_path)))
+        deferred_joint = bool(requested_precision != "int8" and not resume_state_dir and joint_eligible
+                              and (available_archive(refined_int4_archive) or refined_int4_on_demand)
+                              and auto_device_supported())
         if explicit_packed_auto_swap and not deferred_joint:
             raise RuntimeError("Refined INT4 Auto block swap could not be resolved; "
                                "check optimizer, fixed batch size, archive and CUDA support.")
@@ -2487,7 +2492,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         gradient_accumulation_steps=1 if slider else max(1, int(gradient_accumulation_steps or 1)),
         gradient_checkpointing=gradient_checkpointing, compile_blocks=compile_blocks,
         auto_reclaim=auto_reclaim_vram, refined_archive=refined_int4_archive,
-        refined_auto=deferred_joint, preview_mp=sample_width*sample_height/1e6,
+        refined_auto=deferred_joint or (precision == "int8" and joint_eligible),
+        preview_mp=sample_width*sample_height/1e6,
         estimate_without_archive=bool(deferred_joint and refined_int4_on_demand),
         retire_krea_nf4=retire_krea_nf4,
         ema_decay=0.98 if str(ema_decay).lower().startswith("short") else ema_decay,
