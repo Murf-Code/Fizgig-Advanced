@@ -1544,9 +1544,9 @@ function stageRestore(row) {
   Object.assign(S.values,fields);syncInputs(Object.keys(fields));
 }
 function stageToggle(enabled) {
-  const saved=Array.isArray(S.values[STAGE_PLAN_KEY])?S.values[STAGE_PLAN_KEY]:[];
-  if(Number(S.values[STAGE_EDIT_KEY])>0&&saved[0])stageRestore(saved[0]);
-  S.values[STAGE_PLAN_KEY]=[stageSnapshot(),...saved.slice(1)];
+  const rows=stageRows();
+  if(Number(S.values[STAGE_EDIT_KEY])>0&&rows[0])stageRestore(rows[0]);
+  S.values[STAGE_PLAN_KEY]=rows;
   S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
 }
 function stageRows(values=S.values) {
@@ -1556,18 +1556,37 @@ function stageRows(values=S.values) {
   else rows[0]=stageSnapshot(values);
   return rows;
 }
+function stageSelected(values=S.values) {
+  const i=Number(values[STAGE_EDIT_KEY]);
+  return Number.isInteger(i)&&i>0?i:0;
+}
 function stageBegin(i) {
   const rows=stageRows();
-  if(Number(S.values[STAGE_EDIT_KEY])>0||i<1||i>rows.length||i>=64)return false;
-  S.values[STAGE_PLAN_KEY]=rows;S.values[STAGE_EDIT_KEY]=i;
-  stageRestore(rows[i]||rows.at(-1));
+  if(!Number.isInteger(i)||i<0||i>rows.length||i>=64||i===stageSelected())return false;
+  if(i===rows.length)rows.push({...rows.at(-1)});
+  S.values[STAGE_PLAN_KEY]=rows;
+  S.values[STAGE_EDIT_KEY]=i===0?STAGE_IDLE:i;
+  stageRestore(rows[i]);
   return true;
 }
-function stageFinish(save) {
-  const i=Number(S.values[STAGE_EDIT_KEY]), saved=S.values[STAGE_PLAN_KEY];
-  if(!(i>0&&Array.isArray(saved)&&saved[0]))return;
-  if(save)S.values[STAGE_PLAN_KEY]=stageRows();
-  stageRestore(saved[0]);S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+function stageMove(i,to) {
+  const rows=stageRows(), selected=stageSelected();
+  if(i<1||to<1||i>=rows.length||to>=rows.length||i===to)return false;
+  [rows[i],rows[to]]=[rows[to],rows[i]];
+  S.values[STAGE_PLAN_KEY]=rows;
+  const next=selected===i?to:selected===to?i:selected;
+  S.values[STAGE_EDIT_KEY]=next===0?STAGE_IDLE:next;
+  return true;
+}
+function stageRemove(i) {
+  const rows=stageRows(), selected=stageSelected();
+  if(i<1||i>=rows.length)return false;
+  rows.splice(i,1);
+  S.values[STAGE_PLAN_KEY]=rows;
+  const next=selected===i?0:selected>i?selected-1:selected;
+  S.values[STAGE_EDIT_KEY]=next===0?STAGE_IDLE:next;
+  if(selected===i)stageRestore(rows[0]);
+  return true;
 }
 function stageLaunchValues(values=S.values) {
   if(S.family!=="krea2"||!values.RESOLUTION_STAGING||!Array.isArray(values[STAGE_PLAN_KEY]))return values;
@@ -1590,7 +1609,7 @@ function stageLegacy(values) {
   return rows;
 }
 function stageEditorChanged() {
-  // Refresh the enabled/locked controls immediately, not after the planner round trip.
+  // Refresh the selected stage immediately, not after the planner round trip.
   if(S.state?.hidden&&S.fam?.form)applyFormDisplay();else renderStagePreview();
   saveStateSoon();refreshStateSoon();
 }
@@ -1612,7 +1631,7 @@ function renderStagePreview() {
   }
   if(!readOnly&&Number(S.values[STAGE_EDIT_KEY])===0)S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
   const rows=stageRows(), edit=Number(S.values[STAGE_EDIT_KEY]);
-  if(!readOnly&&!(edit>0))S.values[STAGE_PLAN_KEY]=rows;
+  if(!readOnly)S.values[STAGE_PLAN_KEY]=rows;
   const saved=S.values[STAGE_PLAN_KEY];
   const reinforceSlot=$("f_STAGE_REINFORCE")?.closest(".training-core-slot");
   if(reinforceSlot)reinforceSlot.hidden=!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
@@ -1627,44 +1646,36 @@ function renderStagePreview() {
   const pretty=s=>({muon_me:"Muon-ME",polaris_me:"Polaris-ME"}[s.optimizer]||s.optimizer);
   const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
   const body=el("div",{class:"resolution-stage-list"});
-  host.append(el("div",{class:"resolution-stage-shared",text:readOnly?"Saved training stages":edit>0?"Editing Stage "+(edit+1)+" in Setup above":"Initial training follows Setup above"}));
+  host.append(el("div",{class:"resolution-stage-shared",text:readOnly?"Saved training stages":"Select a stage to edit its Setup above"}));
   for(const [i,s] of rows.entries()){
-    const active=!readOnly&&i>0&&edit===i, locked=!active;
-    const tick=el("input",{type:"checkbox","aria-label":(locked?"Unlock":"Lock in")+" stage "+(i+1)});
-    tick.checked=locked;tick.disabled=readOnly||(!active&&edit>0)||(active&&(!valid(s,i)||total>10000));
-    tick.addEventListener("change",()=>{
-      if(active){
-        if(!valid(s,i)||total>10000){tick.checked=false;return;}
-        stageFinish(true);
-      }else{
-        stageBegin(i);
-      }
-      stageEditorChanged();
-    });
-    const label=el("label",{class:"resolution-stage-lock",title:locked?"Unlock and restore these settings":"Lock in current Setup settings"},tick,el("span",{text:locked?"Edit":"Save stage"}));
+    const active=!readOnly&&stageSelected()===i;
+    const name=i===0?"Initial training":"Stage "+(i+1);
+    const select=()=>{if(stageBegin(i))stageEditorChanged();};
+    const heading=readOnly?el("strong",{text:name}):el("button",{type:"button",class:"resolution-stage-select",text:name,title:"Edit "+name,"aria-pressed":String(active),onclick:select});
     const ratio=first>0&&Number(s.mp)>0?Math.min(1,Number(s.mp)/first):0;
     const delta=first>0?Math.round(100*(1-Number(s.mp)/first)):0;
-    const main=el("div",{class:"resolution-stage-row"+(active?" active":"")},
-      el("div",{class:"resolution-stage-line"},el("strong",{text:i===0?"Initial training":"Stage "+(i+1)}),i===0?el("span",{class:"resolution-stage-shared",text:"From Setup"}):label),
+    const main=el("div",{class:"resolution-stage-row"+(active?" active":"")+(readOnly?"":" selectable")},
+      el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-shared",text:active?"Editing":""})),
       el("div",{class:"resolution-stage-line"},el("span",{text:s.mp+" MP · "+pretty(s)+" · "+s.epochs+" ep · r"+String(s.rank||S.values.NETWORK_DIM||32)+" · B"+String(s.batch||S.values.BATCH_SIZE||1)+" · EMA "+String(s.ema||S.values.FAMILY_EMA||"Off").split(" ")[0]}),
         el("span",{class:"resolution-stage-saving",text:delta>0?"↓ "+delta+"% pixels":""})));
+    if(!readOnly)main.addEventListener("click",e=>{if(!e.target.closest("button"))select();});
     if(active){
-      const bar=el("div",{class:"resolution-stage-track",title:"Image pixel count relative to Stage 1, not wall-clock time"});
+      const bar=el("div",{class:"resolution-stage-track",title:"Image pixel count relative to initial training, not wall-clock time"});
       const fill=el("div",{class:"resolution-stage-fill"});fill.style.width=(ratio*100)+"%";bar.append(fill);
-      main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr,title:s.args||"Default optimizer arguments"}),
-        button("Cancel","Return to initial Setup without saving changes",()=>{stageFinish(false);stageEditorChanged();})));
-    }else if(!readOnly&&edit<0){
+      main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr,title:s.args||"Default optimizer arguments"})));
+    }
+    if(!readOnly&&i>0){
       const actions=el("div",{class:"resolution-stage-actions"});
-      const move=(to)=>{const next=saved.slice();[next[i],next[to]]=[next[to],next[i]];S.values[STAGE_PLAN_KEY]=next;stageEditorChanged();};
+      const move=to=>{if(stageMove(i,to))stageEditorChanged();};
       if(i>1)actions.append(button("↑","Move stage earlier",()=>move(i-1)));
-      if(i>0&&i<saved.length-1)actions.append(button("↓","Move stage later",()=>move(i+1)));
-      if(i>0)actions.append(button("×","Remove stage "+(i+1),()=>{S.values[STAGE_PLAN_KEY]=saved.filter((_,j)=>i!==j);stageEditorChanged();}));
-      if(actions.children.length)main.firstElementChild.append(actions);
+      if(i<saved.length-1)actions.append(button("↓","Move stage later",()=>move(i+1)));
+      actions.append(button("×","Remove stage "+(i+1),()=>{if(stageRemove(i))stageEditorChanged();}));
+      main.firstElementChild.append(actions);
     }
     body.append(main);
   }
   host.append(body);
-  if(!readOnly&&!(edit>0)&&saved.length<64)host.append(button("+ Add stage","Configure another stage in Setup",()=>{
+  if(!readOnly&&saved.length<64)host.append(button("+ Add stage","Configure another stage in Setup",()=>{
     if(stageBegin(saved.length))stageEditorChanged();
   }));
   if(total>0&&total<=10000&&first>0&&rows.every(valid)){
@@ -1741,7 +1752,7 @@ function trainingCoreSync(host=$("trainingForm")) {
       const title=card.querySelector(":scope > .card-title");
       const base=card.id==="sec-core-parameters"?"Training parameters":"Optimizer & learning rate";
       const edit=Number(S.values[STAGE_EDIT_KEY]);
-      if(title)title.textContent=base+(stageEnabled()&&edit>0?" · Editing Stage "+(edit+1):"");
+      if(title)title.textContent=base+(stageEnabled()?(edit>0?" · Editing Stage "+(edit+1):" · Initial training"):"");
     }
   }
   renderStagePreview();

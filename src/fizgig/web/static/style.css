@@ -8628,6 +8628,10 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 .resolution-stage-list{display:grid;gap:5px}
 .resolution-stage-row{border:1px solid var(--border,#555);border-radius:6px;padding:6px 8px;display:grid;gap:3px;min-width:0}
 .resolution-stage-row.active{border-color:var(--accent,#a18bc8)}
+.resolution-stage-row.selectable{cursor:pointer}
+.resolution-stage-row.selectable:hover{border-color:var(--accent,#a18bc8)}
+.resolution-stage-select{appearance:none;background:none;border:0;color:inherit;font:inherit;font-weight:700;padding:0;text-align:left;cursor:pointer}
+.resolution-stage-select:focus-visible{outline:2px solid var(--accent,#a18bc8);outline-offset:3px;border-radius:2px}
 .resolution-stage-line{display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px}
 .resolution-stage-lock,.resolution-stage-actions{display:inline-flex;gap:4px;align-items:center;font-size:11px}
 .resolution-stage-actions .btn{padding:1px 5px;min-height:0}
