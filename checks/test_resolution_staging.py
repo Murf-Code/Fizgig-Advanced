@@ -381,6 +381,26 @@ def test_native_batch_stage_plan(tmp_path):
     assert len(plan.stages) == 2
 
 
+@pytest.mark.parametrize("mp", [1., .5])
+def test_return_from_initial_batch_two_to_one(tmp_path, mp):
+    checkpoint = tmp_path / "state"
+    checkpoint.mkdir()
+    (checkpoint / "training_state.json").write_text(json.dumps({"epoch": 2}))
+    rows = [dict(mp=1, epochs=2, optimizer="muon_me", lr=.00045, batch=2),
+            dict(mp=mp, epochs=2, optimizer="muon_me", lr=.00045, batch=1)]
+    args, plan, _, cfg = build(tmp_path, RESOLUTION_STAGE_PLAN=rows, BATCH_SIZE="2",
+                               FAMILY_PRECISION=launch.PRECISION_LABELS["int8"],
+                               VALIDATION_HOLDOUT=False, RESUME_TRAINING=str(checkpoint),
+                               _resolution_on_demand=True)
+    import toml
+    assert cfg["initial_batch"] == 2 and cfg["active_batch"] == 1
+    assert cfg.get("primary_mp") is None
+    assert toml.load(args[args.index("--dataset_config")+1])["general"]["batch_size"] == 1
+    for view in cfg["views"].values():
+        assert toml.load(view)["general"]["batch_size"] == 1
+    assert list(cfg["views"]) == ([] if mp == 1 else ["whole-0.5"])
+
+
 def test_training_method_and_stages_are_independent():
     rows = {r["key"]: r for sec in form.form(KREA2)["sections"] for r in sec["rows"]}
     assert rows["RESOLUTION_STAGING"]["label"] == "Training stages"
