@@ -39,14 +39,12 @@ def _special_optimizer(row):
 
 
 def validate_optimizer_stages(values, stages, *, on_demand=True):
-    if PLAN_KEY not in values:
+    if PLAN_KEY not in values or not values.get("RESOLUTION_STAGING", True):
         return
     rows = explicit_rows(values)
     for i, (previous, row) in enumerate(zip(rows, rows[1:]), 2):
         if optimizer_recipe(previous) == optimizer_recipe(row):
             continue
-        if _special_optimizer(previous) or _special_optimizer(row):
-            raise ValueError(f"Stage {i}: switching into or out of the sealed Vesper/Matrix ME checkpoint protocol is not yet supported.")
         if not on_demand:
             raise ValueError(f"Stage {i}: optimizer recipe changes require the staged web runner.")
         if values.get("LR_SCHEDULER", "constant") != "constant":
@@ -295,7 +293,8 @@ def plan_views(desc, inputs, plan, train):
     if on_demand and not 0 <= completed < total:
         on_demand = False  # ordinary completed-run validation owns this case
     cfg["on_demand"] = on_demand
-    validate_optimizer_stages(inputs, stages, on_demand=on_demand)
+    if inputs.get("RESOLUTION_STAGING"):
+        validate_optimizer_stages(inputs, stages, on_demand=on_demand)
     if PLAN_KEY in inputs and on_demand:
         cfg["initial_optimizer"] = optimizer_recipe(explicit_rows(inputs)[0])
     if any("ema" in stage or "rank" in stage for stage in stages) and not on_demand:

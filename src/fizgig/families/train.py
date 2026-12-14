@@ -410,18 +410,17 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     current_me = getattr(optimizer, "_fizgig_me_recipe", None)
     if stage_optimizer_transition:
         if (not meta["own_state"] or meta.get("mid_epoch") or not meta.get("resolution_recipe")
-                or meta.get("vesper_wip") or vesper_candidate or meta.get("bounded_me_recipe") is not None
-                or current_me is not None):
-            raise RuntimeError("Optimizer changes require an ordinary staged epoch-boundary checkpoint.")
+                or meta.get("integrity_version") != 1):
+            raise RuntimeError("Optimizer changes require a sealed staged epoch-boundary checkpoint.")
         meta["fresh_optimizer"] = True
         logger.info("[resolution] optimizer recipe changed: restore raw LoRA and RNG, initialize fresh optimizer and LR state")
-    if meta.get("bounded_me_recipe") != current_me:
+    if not stage_optimizer_transition and meta.get("bounded_me_recipe") != current_me:
         raise RuntimeError("Bounded ME checkpoint implementation differs; use exported LoRA weights to start fresh")
     if current_me is not None and (not meta["own_state"] or not meta.get("parameter_identity")):
         raise RuntimeError("Bounded ME requires its own identified checkpoint")
-    if meta.get("vesper_checkpoint") or bool(meta.get("vesper_wip")) != vesper_candidate:
+    if not stage_optimizer_transition and (meta.get("vesper_checkpoint") or bool(meta.get("vesper_wip")) != vesper_candidate):
         raise RuntimeError("Vesper checkpoint implementation differs; use exported LoRA weights to start fresh")
-    if vesper_candidate:
+    if vesper_candidate and not stage_optimizer_transition:
         if not meta["own_state"] or meta.get("mid_epoch"):
             raise RuntimeError("Vesper requires its own sealed epoch-boundary checkpoint")
         meta["_vesper_wip"] = torch.load(os.path.join(state_dir, "vesper-wip.pt"), map_location="cpu", weights_only=True)
@@ -1754,6 +1753,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     from fizgig.training.optimizer_me import BOUNDED_ME, can_park_optimizer_state
     bounded_me = str(optimizer_type or "").strip().lower() in BOUNDED_ME
     if bounded_me:
+        if stage_active_optimizer is not None:
+            # Same native bounded-optimizer policy as the ordinary launch command.
+            auto_reclaim_vram = False
         # Preserve the initial Matrix scope. Slab-backed factors cannot be relocated/rebound.
         if (desc.key != "krea2" or finetune or str(network_type or "lora").lower() != "lora"
                 or getattr(desc, "trainable_dtype", "fp32") != "fp32"
@@ -3425,7 +3427,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if sf_weights is not None:
             sf_weights.assert_raw()
         saved_best_clock = meta.get("best_checkpoint_clock", global_step)
-        if vesper_candidate:
+        if vesper_candidate and not stage_optimizer_transition:
             vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
                                          batch=bsz, accumulation=accum, adaptive=adaptive is not None,
                                          adaptive_on_val=adaptive_lr_on_val)
@@ -3497,7 +3499,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 from fizgig.training.update_cadence import restored_short_ema
                 ema.decay, ema.ramp = restored_short_ema(_esd)
                 ema_decay = ema.decay
-            if vesper_candidate and float(_esd.get("decay", .98)) != ema.decay:
+            if vesper_candidate and not stage_optimizer_transition and float(_esd.get("decay", .98)) != ema.decay:
                 raise RuntimeError("Vesper resume requires the original EMA decay")
             if len(_esd["shadow"]) != len(ema.shadow) or any(a.shape != b.shape for a, b in zip(_esd["shadow"], ema.shadow)):
                 raise NumericalError("[resume] EMA shadow layout mismatch")
@@ -3511,7 +3513,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info(f"[resume] from {resume_state_dir}: continuing at epoch {start_epoch + 1}/{max_train_epochs}"
                     + (f", after the {len(resume_mid.get('batches') or [])} of its steps trained before Save & stop"
                        if resume_mid else ""))
-        if vesper_candidate:
+        if stage_optimizer_transition:
+            # Selector statistics describe the old update rule. Re-anchor at
+            # the restored raw weights and let the new optimizer warm up.
+            if selective_global_replay:
+                driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8,
+                                                         score_decay=0.5, effective_score=vesper_candidate)
+        elif vesper_candidate:
             payload = meta["_vesper_wip"]
             # Historical compact checkpoints used magnitude 3 exclusively.
             # Preserve the original magnitude for exact continuation, just as with LR.
@@ -3530,7 +3538,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             driver.load_selective_state_dict(meta.get("selective_global_replay"))
             from fizgig.krea2.refined_int4_archive import release_restored_anchors
             release_restored_anchors(meta)
-        if selective_global_replay and meta.get("selective_global_replay") is not None:
+        if selective_global_replay and not stage_optimizer_transition and meta.get("selective_global_replay") is not None:
             logger.info("[selective-replay] restored block activity and descent scores from the resume state: "
                         f"{len(driver.selective_active_blocks())}/{len(dit.blocks)} blocks active.")
     from fizgig.families.loss_watch import Watch

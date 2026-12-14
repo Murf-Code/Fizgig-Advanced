@@ -2850,6 +2850,23 @@ def plan(desc, inputs):
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if not p.problems and desc.key == "krea2" and inputs.get("RESOLUTION_STAGING") and "RESOLUTION_STAGE_PLAN" in inputs:
+        from fizgig.krea2.resolution_staging import explicit_rows
+        from fizgig.krea2.stage_runtime import EMA_LABELS
+        try:
+            rows = explicit_rows(inputs)
+            for index, row in enumerate(rows[1:], 2):
+                current = {**inputs, "OPTIMIZER_TYPE": row["optimizer"], "LEARNING_RATE": row["lr"],
+                           "OPTIMIZER_ARGS": row["args"], "ADAPTIVE_LR": row["adaptive"], "MAX_GRAD_NORM": row["clip"],
+                           "FAMILY_EMA": EMA_LABELS[row["ema"][0]], "FAMILY_EMA_CPU": row["ema"][1],
+                           "NETWORK_DIM": row["rank"][0], "NETWORK_ALPHA": row["rank"][1],
+                           "BATCH_SIZE": str(row["batch"]), "batch_size": row["batch"],
+                           "DATASET_MEGAPIXELS": str(row["mp"]), "megapixels": row["mp"],
+                           "MAX_TRAIN_EPOCHS": row["epochs"]}
+                problems = start_problems(desc, current)
+                p.problems.extend(f"Stage {index}: {problem}" for problem in problems)
+        except (ValueError, TypeError) as exc:
+            p.problems.append(f"Resolution and crops · {exc}")
     if (inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING")) and (inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS")):
         p.problems.append("Smart Bucketing and Balance Buckets are mutually exclusive.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""

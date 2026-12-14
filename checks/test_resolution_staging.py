@@ -141,11 +141,12 @@ def test_resume_extension():
     assert not staging.compatible(initial, dict(stages=staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS="15"))))
 
 
-@pytest.mark.parametrize("deferred,ema_change,rank_change,batch_change,soap_switch", [
-    (False, False, False, False, False), (True, False, False, False, False),
-    (True, True, False, False, False), (True, True, True, False, False),
-    (True, False, False, True, False), (True, False, False, False, True)])
-def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change, batch_change, soap_switch):
+@pytest.mark.parametrize("deferred,ema_change,rank_change,batch_change,optimizer_switch", [
+    (False, False, False, False, None), (True, False, False, False, None),
+    (True, True, False, False, None), (True, True, True, False, None),
+    (True, False, False, True, None), (True, False, False, False, "puresoap"),
+    (True, False, False, False, "adamw_me"), (True, False, False, False, "lora_tsd")])
+def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change, batch_change, optimizer_switch):
     import dataclasses
     import torch
     from safetensors.torch import load_file, save_file
@@ -187,14 +188,19 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     cfg = dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)
     if deferred:
         cfg.update(on_demand=True, initial_ema=["Off", False], initial_rank=[4, 4.0], initial_batch=1, active_batch=1, views={})
-    if soap_switch:
+    if optimizer_switch:
+        from fizgig.training.vesper import COMPACT_ARGS
         cfg["initial_optimizer"] = ["polaris_me", .02, "", True, 1.0]
-        cfg["stages"][1].update(optimizer="puresoap", lr=.00025, args="max_precond_dim=32")
+        cfg["stages"][1].update(optimizer=optimizer_switch,
+                                lr=.005 if optimizer_switch == "lora_tsd" else .00025,
+                                args={"puresoap": "max_precond_dim=32", "adamw_me": "", "lora_tsd": COMPACT_ARGS}[optimizer_switch])
     path.write_text(json.dumps(cfg))
     out = str(tmp_path / "out")
     kwargs = dict(network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
                   max_train_epochs=3, compile_blocks="off", lr_scheduler="constant",
-                  resolution_plan=str(path), save_state=True, seed=7, adaptive_lr=soap_switch)
+                  resolution_plan=str(path), save_state=True, seed=7, adaptive_lr=bool(optimizer_switch))
+    if optimizer_switch == "adamw_me":
+        kwargs.update(precision="bf16", blocks_to_swap=0)
     if deferred:
         with pytest.raises(SystemExit) as exited:
             train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
@@ -221,23 +227,28 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
             assert first_factors.keys() == frozen.keys()
             for k in first_factors:
                 torch.testing.assert_close(first_factors[k].float(), frozen[k].float())
-        if soap_switch:
+        if optimizer_switch:
             after = json.loads((second / "training_state.json").read_text())
-            assert after["stage_active_optimizer"] == ["puresoap", .00025, "max_precond_dim=32", True, 1.0]
-            assert after["optimizer"] == "SOAP"
+            assert after["stage_active_optimizer"] == staging.optimizer_at(cfg["stages"], 1, cfg["initial_optimizer"])
+            assert after["optimizer"] == {"puresoap": "SOAP", "adamw_me": "AdamW", "lora_tsd": "LoRATSD"}[optimizer_switch]
             assert "adaptive_lr_state" in after
+            if optimizer_switch == "adamw_me":
+                assert after["bounded_me_recipe"]["name"] == "adamw_me"
+            if optimizer_switch == "lora_tsd":
+                assert after["vesper_wip"] and (second / "vesper-wip.pt").exists()
         assert json.loads((second / "training_state.json").read_text())["stage_ema"] == (
             ["0.98", False] if ema_change else ["Off", False])
     else:
         train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
     log = step_log.read(step_log.loss_path(out, "test"))
     assert log["steps"] == (4 if batch_change else 3)
-    assert [s[2] for s in log["stages"]] == ["polaris_me", "puresoap" if soap_switch else "muon_me"]
+    assert [s[2] for s in log["stages"]] == ["polaris_me", optimizer_switch or "muon_me"]
     train.train_family("krea2", "x", str(tmp_path / ("64.toml" if batch_change else "128.toml")), out, "test", network_dim=2 if rank_change else 4, network_alpha=2 if rank_change else 4,
                        optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
                        lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7,
                        ema_decay=.98 if ema_change else 0.,
-                       resume_state_dir=str(Path(out) / "test-000002-state"))
+                       resume_state_dir=str(Path(out) / "test-000002-state"),
+                       **({"precision": "bf16", "blocks_to_swap": 0} if optimizer_switch == "adamw_me" else {}))
     resumed = step_log.read(step_log.loss_path(out, "test"))
     assert resumed["points"] == log["points"]
     assert resumed["stages"] == log["stages"]
@@ -384,13 +395,13 @@ def test_general_optimizer_recipes_and_adaptive():
     with pytest.raises(ValueError, match="PureSOAP"):
         staging.schedule(bad)
     special = dict(values, RESOLUTION_STAGE_PLAN=[first, dict(second, optimizer="adamw_me", args="")])
-    with pytest.raises(ValueError, match="sealed"):
-        staging.validate_optimizer_stages(special, staging.schedule(special))
+    staging.validate_optimizer_stages(special, staging.schedule(special))
 
 
 @pytest.mark.parametrize("optimizer", ["adamw", "muon", "muon_me", "polora", "polaris_me", "lora_tsd",
     "soap", "puresoap", "adafactor", "came", "adamw8bit", "pagedadamw8bit", "ademamix8bit",
-    "pagedademamix8bit", "lion8bit", "automagic3", "automagic4", "prodigy", "prodigyplus"])
+    "pagedademamix8bit", "lion8bit", "automagic3", "automagic4", "prodigy", "prodigyplus",
+    "adamw_me", "lion_me", "ademamix_me"])
 def test_catalog_stage_recipes(optimizer):
     rows = [dict(mp=1, epochs=2, optimizer="adamw", lr=".00025"),
             dict(mp=.5, epochs=2, optimizer=optimizer, lr=".00025", adaptive=True)]

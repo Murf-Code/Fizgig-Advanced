@@ -1625,7 +1625,8 @@ function stageMetricData(row, previous, values={}){
   const now=normalized(row), before=previous?normalized(previous):null;
   const changed=key=>!!before&&(key==="optimizer"||key==="ema"?now[key]!==before[key]:
     now[key]!==before[key]&&!(now[key]!==""&&before[key]!==""&&Number.isFinite(Number(now[key]))&&Number(now[key])===Number(before[key])));
-  const pretty=({muon_me:"Muon-ME",polaris_me:"Polaris-ME"})[now.optimizer]||now.optimizer;
+  const pretty=now.optimizer==="lora_tsd"&&/(?:^|\s)research_r13=compact(?:\s|$)/.test(String(row.args||""))?"Vesper-ME":
+    ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",soap:"SOAP",adamw:"AdamW",adamw_me:"AdamW-ME",lion_me:"Lion-ME",ademamix_me:"AdEMAMix-ME",prodigy:"Prodigy",prodigyplus:"Prodigy+SF",lora_tsd:"LoRA-TSD"})[now.optimizer]||now.optimizer;
   return [
     ["mp","Resolution",now.mp+" MP"],
     ["optimizer","Optimizer",pretty],
@@ -1758,7 +1759,7 @@ function renderStagePreview() {
     if(active){
       const bar=el("div",{class:"resolution-stage-track",title:"Image pixel count relative to initial training, not wall-clock time"});
       const fill=el("div",{class:"resolution-stage-fill"});fill.style.width=(ratio*100)+"%";bar.append(fill);
-      main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr,title:s.args||"Default optimizer arguments"})));
+      main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr+(s.adaptive?" · Adaptive":""),title:s.args||"Default optimizer arguments"})));
     }
     if(!readOnly&&i>0){
       const actions=el("div",{class:"resolution-stage-actions"});
@@ -6919,9 +6920,10 @@ function editFutureStages(run) {
     mp.value=String(Number(row.mp));
     const epochs=el("input",{type:"number",min:1,max:10000,step:1});epochs.value=row.epochs;
     const optimizerRow=S.fam?.form?.sections?.flatMap(s=>s.rows||[]).find(r=>r?.key==="OPTIMIZER_TYPE");
-    const choices=[...new Set([row.optimizer,...(optimizerRow?.choices||[]).filter(o=>typeof o==="string"&&o!=="vesper_me"),"muon_me","polaris_me"])];
+    const originalOptimizer=optimizerDisplayValue({OPTIMIZER_TYPE:row.optimizer,OPTIMIZER_ARGS:row.args});
+    const choices=[...new Set([originalOptimizer,...(optimizerRow?.choices||[]).filter(o=>typeof o==="string"),"muon_me","polaris_me","vesper_me"])];
     const opt=el("select",{},...choices.map(o=>el("option",{value:o,text:o.replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")})));
-    opt.value=row.optimizer;
+    opt.value=originalOptimizer;
     const lr=el("input",{type:"number",min:0,step:"any"});lr.value=row.lr;
     const args=el("input",{type:"text"});args.value=row.args||"";
     const adaptive=el("input",{type:"checkbox"});adaptive.checked=[true,"1","true"].includes(row.adaptive??run.values.ADAPTIVE_LR);
@@ -6942,8 +6944,9 @@ function editFutureStages(run) {
       if(opt.value==="prodigyplus"){ema.value="Off";syncEma();clip.value="0";}
       ema.disabled=!deferred||opt.value==="prodigyplus";clip.disabled=opt.value==="prodigyplus";
     };
-    opt.addEventListener("change",()=>{if(opt.value!==row.optimizer){
-      lr.value=({"polaris_me":"0.02","polora":"0.02","muon_me":"0.00045","muon":"0.00045","puresoap":"0.00025","prodigy":"1.0","prodigyplus":"1.0","lora_tsd":"0.005"})[opt.value]||"0.00025";args.value="";
+    opt.addEventListener("change",()=>{if(opt.value!==originalOptimizer){
+      lr.value=({"polaris_me":"0.02","polora":"0.02","muon_me":"0.00045","muon":"0.00045","puresoap":"0.00025","prodigy":"1.0","prodigyplus":"1.0","lora_tsd":"0.005","vesper_me":"0.005","automagic3":"0.000001","automagic4":"0.000001","lion_me":"0.000025","lion8bit":"0.000025"})[opt.value]||"0.00025";
+      args.value=opt.value==="vesper_me"?VESPER_ARGS:"";
     }else{lr.value=row.lr;args.value=row.args||"";adaptive.checked=[true,"1","true"].includes(row.adaptive??run.values.ADAPTIVE_LR);}
       syncNative();
     });syncNative();
@@ -6960,7 +6963,7 @@ function editFutureStages(run) {
       if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.checkValidity()||!f.mp.value||Number(f.lr.value)<=0||!f.rank.checkValidity()||!f.alpha.checkValidity()||!f.rank.value||!f.alpha.value||!f.clip.checkValidity()||f.clip.value===""){
         message.textContent="Enter a valid resolution, whole epochs and a positive learning rate.";return;
       }
-      next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value,lr:f.lr.value,args:f.args.value,
+      next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value==="vesper_me"?"lora_tsd":f.opt.value,lr:f.lr.value,args:f.args.value,
         ema:f.ema.value,ema_cpu:f.emaCpu.checked,rank:f.rank.value,alpha:f.alpha.value,batch:f.batch.value,
         adaptive:f.adaptive.checked,clip:f.clip.value};
     }
