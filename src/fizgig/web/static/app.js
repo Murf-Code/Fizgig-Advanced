@@ -3576,6 +3576,18 @@ function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
   if (Number.isFinite(plan.card_gb)) line("Dedicated VRAM",fmt(plan.card_gb));
   if (Number.isFinite(plan.host_total_gib)) line("Total system RAM",fmt(plan.host_total_gib));
   if (plan.reason) body.append(el("div",{class:"field-hint",text:plan.reason}));
+  if (Number.isFinite(plan.history_correction_gib) && plan.history_correction_gib !== 0)
+    line("Learned upward adjustment (included)",fmt(plan.history_correction_gib));
+  const history = plan.history_observation;
+  if (history?.ordinary) {
+    const h = history.ordinary;
+    line("Matched allocator reserved peak",fmt(h.reserved_peak_gib));
+    if (Number.isFinite(h.allocated_peak_gib)) line("Matched allocator allocated peak",fmt(h.allocated_peak_gib));
+    if (Number.isFinite(h.reference_delta_gib))
+      line("Observed vs training reference (advisory)",(h.reference_delta_gib>=0?"+":"")+fmt(h.reference_delta_gib));
+  }
+  for (const stage of history?.staged || [])
+    line("Stage "+stage.stage+" reserved peak (advisory)",fmt(stage.reserved_peak_gib));
   const breakdown=(plan.breakdown || []).filter(r=>Array.isArray(r)&&Number.isFinite(r[1]));
   if (breakdown.length) {
     body.append(el("div",{class:"block-memory-detail-title",text:"Launch budget breakdown"}));
@@ -3668,6 +3680,8 @@ function vramCapacityBreakdown(plan) {
       {label:"Optimizer state",value:opt.state_gib,color:"state"},
       {label:plan.ema_on_cpu?"CPU EMA — retained GPU allowance":"EMA",value:plan.ema_storage_gib,color:"ema"},
       {label:"Runtime allowance (unmeasured)",value:launchView ? (plan.runtime_allowance_gib ?? 0) : (plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0),color:"reserve"},
+      ...(Number.isFinite(plan.history_correction_gib) && plan.history_correction_gib > 0 ?
+        [{label:"Learned upward adjustment",value:plan.history_correction_gib,color:"other"}] : []),
       ...(launchView ? [{label:"Safety margin",value:margin,color:"reserve"},
         {label:"Preview phase allowance",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
     ].filter(r => Number.isFinite(r.value) && r.value >= 0);
@@ -4121,7 +4135,7 @@ function renderTotalVram(host, plan) {
     [plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
   advanced.append(residency);
   updateVramResidency(residency,plan);
-  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. No fixed device allowance; actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. Historical allocator observations are not dedicated-memory measurements." : plan.display_calibration === "matched_replay_delta" ?
     "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
     (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
      "Provisional combined phase estimate; component allocations are not separately calibrated.") :

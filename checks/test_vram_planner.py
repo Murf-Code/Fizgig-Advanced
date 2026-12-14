@@ -1841,3 +1841,43 @@ def test_replay_memory_history_includes_layout_and_preview_area():
     def key(swap, area):
         return p.recipe_key("krea2", "refined_int4", {**run, "preview_mp":area}, [], megapixels=1., pictures=1, swap=swap)
     assert len({key(24,.589824), key(26,.589824), key(24,1.048576)}) == 3
+
+
+
+def test_krea2_standard_history_is_layout_and_preview_scoped():
+    run = dict(network_type="lora", optimizer_type="polaris_me", network_dim=32)
+    def key(swap, preview, area):
+        return vram_plan.recipe_key("krea2", "int8", {**run, "previews": preview, "preview_mp": area},
+                                    [], megapixels=.984064, pictures=1, swap=swap)
+    assert len({key(24, True, 1.), key(26, True, 1.), key(26, False, 1.), key(26, True, .5)}) == 4
+
+
+def test_stage_and_partial_history_cannot_raise_ordinary_estimate(tmp_path):
+    h = str(tmp_path / "history.json")
+    run = dict(network_type="lora", optimizer_type="polaris_me", network_dim=32)
+    k = vram_plan.recipe_key("krea2", "int8", run, [], megapixels=.984064, pictures=1, swap=26)
+    info = dict(training_reference_gib=9.448274415096808, card=12., gpu="RTX 4070 Ti")
+    vram_plan.record(k, "partial", 9.448, 10.775, path=h, info={**info, "advisory_only": True})
+    vram_plan.record(vram_plan.stage_history_key(k, 1), "stage1", 9.448, 10.775, path=h,
+                     info={**info, "advisory_only": True, "stage_nominal_mp": 1., "allocated_peak_gib": 9.})
+    assert vram_plan.learned(k, path=h)[0] == 0.
+    obs = vram_plan.history_observation(k, path=h, card_gb=12., gpu="RTX 4070 Ti")
+    assert obs["ordinary"]["reference_delta_gib"] == pytest.approx(1.326725584903192)
+    assert obs["staged"][0]["reserved_peak_gib"] == 10.775
+    assert obs["staged"][0]["allocated_peak_gib"] == 9.
+    vram_plan.record(k, "complete", 9.448, 8., path=h, info=info)
+    assert vram_plan.learned(k, path=h, allow_lower=True)[0] == 0.
+    vram_plan.record(k, "complete", 9.448, 10.775, path=h, info=info)
+    assert vram_plan.learned(k, path=h)[0] == pytest.approx(1.326725584903192)
+
+
+def test_auto_swap_respects_exact_layout_history():
+    desc = SimpleNamespace(train_memory={"int8": (((.25, 12.), (1., 12.)), .5)},
+                           precisions=("int8",), auto_precisions=(), batch_gb=(0., 0.),
+                           display_name="test", train_memory_small={})
+    drv = SimpleNamespace(max_blocks_to_swap=lambda: 6)
+    # 2 swaps ordinarily fit at 11 GiB; history on that exact layout makes
+    # 3 the first fit. The correction must not be applied to 3 as well.
+    assert quant.plan(desc, drv, "int8", -1, free_gb=11., margin_gb=0.)[1] == 2
+    assert quant.plan(desc, drv, "int8", -1, free_gb=11., margin_gb=0.,
+                      layout_extra_gb={("int8", 2): 1.327})[1] == 3

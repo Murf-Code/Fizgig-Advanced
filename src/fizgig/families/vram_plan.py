@@ -629,10 +629,13 @@ def recipe_key(desc_key, precision, run, inventory, *, megapixels, pictures, swa
         archive=file_identity(run.get("refined_archive")) if precision == "refined_int4" else None,
         frozen=[file_identity(run.get(k)) for k in ("training_adapter", "context_lora_path")] + [file_identity(p) for p in run.get("stage_frozen_paths", [])],
         mp=round(float(megapixels), 6), pictures=int(pictures))
-    if desc_key == "krea2" and run.get("global_replay"):
-        # Earlier observations lack layout and effective preview identity.
-        payload["replay_memory_schema"] = 2
+    if desc_key == "krea2":
+        # Version 3 covers Standard as well as replay. Preserve older rows on
+        # disk, but do not silently reuse observations lacking layout/phase
+        # identity (including staged observations recorded at the primary MP).
+        payload["krea2_memory_schema"] = 3
         payload["swap"] = swap
+        payload["previews"] = bool(run.get("previews"))
         payload["preview_mp"] = round(float(run.get("preview_mp", 1.)), 6)
     if run.get("ema_on_cpu"):
         payload["ema_on_cpu"] = True
@@ -693,7 +696,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         if parse_background_kept(options.get("background_kept")) < 1:
             perf_terms.append(("Background thinning provisional reserve", 1.0))
     perf_reserve = sum(value for _, value in perf_terms)
-    replay_history = desc.key == "krea2" and bool(run.get("global_replay"))
+    replay_history = desc.key == "krea2"
+    # Normalize the preview flag to the same effective value at both callers.
+    run = {**run, "previews": bool(previews)}
     def keys_for(n):
         return {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures,
                               swap=n if replay_history else None) for p in desc.precisions}
@@ -916,15 +921,20 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         p, n, reason = "int8", swap, "Batched replay: joint memory estimate unavailable"
         packed_problem = reason
     else:
+        layout_history = None
+        if replay_history and swap == -1 and use_history:
+            layout_history = {(prec, layout): value
+                              for layout in range(driver.max_blocks_to_swap()+1)
+                              for prec, (value, _) in corrections_for(keys_for(layout)).items()}
         p, n, reason = quant.plan(desc, driver, precision, swap, free_gb=free_gb,
                                   margin_gb=safety, megapixels=megapixels, pictures=pictures,
                                   extra_gb={p: extra + perf_reserve + 2*selector_block + c for p, (c, _) in corr.items()}
                                   or (extra + perf_reserve + 2*selector_block), dit_path=dit,
+                                  layout_extra_gb=layout_history,
                                   retire_krea_nf4=bool(run.get("retire_krea_nf4")))
     if replay_history and swap == -1 and n >= 0:
         keys = keys_for(n)
-        if estimated is not None:
-            corr = corrections_for(keys)
+        corr = corrections_for(keys)
     correction_value = corr.get(p, (0.0, ""))[0]
     # The trainer preserves explicit swap; Auto NF4 on non-streaming families uses zero.
     base = quant.predicted_gb(desc, p, n, megapixels, pictures)
@@ -1222,6 +1232,9 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 batch_memory_calibrated=(pictures <= 1 or (batch_extra > 0 and base is not None and estimated is None)),
                 corrections={p: c for p, (c, _) in corr.items()},
                 correction_notes=sorted({w for _, w in corr.values() if w}),
+                history_correction_gib=correction_value,
+                history_observation=(history_observation(keys.get(p), card_gb=card_gb, gpu=gpu)
+                                     if desc.key == "krea2" and use_history else None),
                 peak_gb=peak, total_gb=total, free_gb=free_gb, card_gb=card_gb,
                 margin_gb=safety, breakdown=breakdown, census=census, exact_targets=exact,
                 history_keys=keys, target_inventory=inventory,
@@ -1431,7 +1444,7 @@ def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None, 
                 continue
             p = kk.split("|")[1] if "|" in kk else prec
             for r in v.values():
-                if not isinstance(r, dict):
+                if not isinstance(r, dict) or r.get("advisory_only"):
                     continue
                 # Real fingerprinted recipes only use observations on matching
                 # hardware. Keep the explicit legacy diagnostic API compatible.
@@ -1453,6 +1466,55 @@ def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None, 
         return c, (f"{'+' if c >= 0 else ''}{c:.2f} GB learned from {n} of {where}"
                    + (" (their previews counted)" if previews else "")), here
     return 0.0, "", False
+
+
+def stage_history_key(k, stage):
+    """Stage-specific evidence must never train an ordinary-run correction."""
+    return f"{k}|stage:{int(stage)}"
+
+
+def history_observation(k, *, path=None, card_gb=None, gpu=None):
+    """Matched reserved/allocated observations, not dedicated-memory predictions.
+
+    Signed deltas are visible in both directions. They remain advisory because
+    allocator peaks and physical device/launch budgets are different metrics.
+    Staged records are intentionally reported separately.
+    """
+    if not k:
+        return None
+    history = _read(path)
+    def rows_for(key):
+        rows = history.get(key, {})
+        if not isinstance(rows, dict):
+            return []
+        return [r for r in rows.values() if isinstance(r, dict)
+                and (not card_gb or same_card(r, card_gb, gpu))]
+    def summary(rows):
+        def numbers(name):
+            return [float(r[name]) for r in rows if isinstance(r.get(name), (int, float))
+                    and not isinstance(r[name], bool) and math.isfinite(r[name]) and r[name] >= 0]
+        reserved = numbers("measured")
+        if not reserved:
+            return None
+        allocated = numbers("allocated_peak_gib")
+        deltas = [r["measured"]-r["training_reference_gib"] for r in rows
+                  if all(isinstance(r.get(name), (int, float)) and math.isfinite(r[name])
+                         for name in ("measured", "training_reference_gib"))]
+        return dict(runs=len(reserved), reserved_peak_gib=max(reserved),
+                    allocated_peak_gib=max(allocated) if allocated else None,
+                    reference_delta_gib=max(deltas) if deltas else None)
+    ordinary = summary(rows_for(k))
+    staged = []
+    for key in sorted(history):
+        if key.startswith(k + "|stage:"):
+            rows = rows_for(key)
+            info = summary(rows)
+            if info:
+                # Only the observed range, never the primary cache resolution.
+                mps = [r.get("stage_nominal_mp") for r in rows if isinstance(r.get("stage_nominal_mp"), (int, float))]
+                info.update(stage=key.rsplit(":", 1)[-1], nominal_mp=mps[-1] if mps else None)
+                staged.append(info)
+    return dict(ordinary=ordinary, staged=staged) if ordinary or staged else None
 
 
 def correction(k, *, path=None, desc=None, previews=False, allow_lower=False) -> tuple:

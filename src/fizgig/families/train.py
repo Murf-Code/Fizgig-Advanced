@@ -3928,6 +3928,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     previews_off = [False]
 
     _train_peak = [0.0]                      # training's own reserved peak over the epochs so far
+    _history_epoch = [-1]
+    _history_allocated = [0.0]
+    _stage_memory = {}
 
     def _vram_record(completed_epoch=None):
         """What the plan said against what this run held - training's peak and its previews' (vram_plan.record)."""
@@ -3967,6 +3970,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "windows_seen": len(_memory_cal_windows)}, phases=_memory_cal_phases)
             except Exception:
                 logger.debug("[memory calibration] could not save local observation", exc_info=True)
+        if completed_epoch is not None:
+            _history_epoch[0] = completed_epoch
         if not (_vram_learn and not share_worker and torch.cuda.is_available() and _train_peak[0] > 0):
             return
         # Disconnected or zero-gradient replay is not qualified memory evidence.
@@ -3980,15 +3985,52 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             reference = planned.get("training_reference_gib")
             if reference is None or planned.get("swap") != _swap or planned.get("precision") != precision:
                 return
-            vram_plan.record(planned["history_keys"][precision], output_name,
-                             reference + _vram_corr.get(precision, 0.0), _train_peak[0],
-                             info={"rank": int(network_dim), "mp": round(_vram_mp, 3), "swap": _swap,
-                                   "batch": bsz, "training_reference_gib": reference,
-                                   "preview_reference_gib": planned.get("preview_reference_gib"),
-                                   "measurement": "torch_reserved_not_dedicated",
-                                   "previews": _vram_previews, "card": round(quant.card_gb(), 1),
-                                   **({"gpu": _vram_gpu} if _vram_gpu else {}),
-                                   **({"preview": round(PREVIEW_PEAK_GB[0], 3)} if PREVIEW_PEAK_GB[0] else {})})
+            history_key = planned["history_keys"][precision]
+            run_id = output_name
+            measured = _train_peak[0]
+            info = {"rank": int(network_dim), "mp": round(_vram_mp, 3), "swap": _swap,
+                    "batch": bsz, "training_reference_gib": reference,
+                    "preview_reference_gib": planned.get("preview_reference_gib"),
+                    "measurement": "torch_reserved_not_dedicated",
+                    "previews": _vram_previews, "card": round(quant.card_gb(), 1),
+                    **({"gpu": _vram_gpu} if _vram_gpu else {}),
+                    **({"preview": round(PREVIEW_PEAK_GB[0], 3)} if PREVIEW_PEAK_GB[0] else {})}
+            if desc.key == "krea2":
+                # One independent process/run identity, rather than a reused
+                # output name. An unfinished run is retained as evidence but
+                # cannot automatically change the next launch budget.
+                run_id = f"{output_name}:{_meta_t0}"
+                info.update(allocated_peak_gib=round(_history_allocated[0], 3),
+                            completed_epoch=_history_epoch[0]+1,
+                            advisory_only=(_history_epoch[0]+1 < max_train_epochs
+                                           or (_vram_previews and not PREVIEW_PEAK_GB[0])
+                                           or previews_off[0]))
+                try:
+                    free, capacity = torch.cuda.mem_get_info()
+                    info["device_used_snapshot_gib"] = round((capacity-free)/2**30, 3)
+                except Exception:
+                    pass  # a device-wide snapshot is not a measured dedicated peak
+                if resolution:
+                    # The primary cache may still be 1 MP while lower-resolution
+                    # alternate views actually train. Separate stage evidence
+                    # until the mixed workload/frozen payload is matched by the
+                    # UI planner. Never learn against the wrong phase reference.
+                    if not _stage_memory.get("reserved") or not _stage_memory.get("max_mp"):
+                        return
+                    history_key = vram_plan.stage_history_key(history_key, _stage_memory["stage"])
+                    measured = _stage_memory["reserved"]
+                    info.update(advisory_only=True, stage=_stage_memory["stage"],
+                                stage_nominal_mp=_stage_memory["nominal_mp"],
+                                planned_mp=round(_vram_mp, 6),
+                                mp=round(_stage_memory["max_mp"], 6),
+                                observed_min_mp=round(_stage_memory["min_mp"], 6),
+                                allocated_peak_gib=round(_stage_memory["allocated"], 3),
+                                actual_optimizer=optimizer_type,
+                                actual_optimizer_args=optimizer_args or "",
+                                reinforcement_percent=resolution["reinforce"],
+                                crop_percent=resolution["percent"])
+            vram_plan.record(history_key, run_id,
+                             reference + _vram_corr.get(precision, 0.0), measured, info=info)
         except Exception:
             logger.debug("[vram] couldn't record this run's peak", exc_info=True)
 
@@ -5483,6 +5525,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     ack.update(ok=False, error=str(exc))
                 print("[resolution-edit] " + json.dumps(ack), flush=True)
             number, current_stage = staging.at_epoch(resolution["stages"], epoch)
+            if _stage_memory.get("stage") != number+1:
+                _stage_memory.clear()
+                _stage_memory.update(stage=number+1, nominal_mp=float(current_stage["mp"]),
+                                     reserved=0., allocated=0., min_mp=float("inf"), max_mp=0.)
+                PREVIEW_PEAK_GB[0] = 0.
             target_batch = stage_runtime.batch_at(resolution["stages"], number, resolution.get("initial_batch", 1))
             batch_changed = target_batch != bsz or (bsz > 1 and current_stage["mp"] != resolution.get("primary_mp"))
             missing = (set() if target_batch > 1 else stage_runtime.required_views(resolution["stages"], current_stage,
@@ -5713,6 +5760,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _where = f"step {global_step + 1}, items={batch.get('item_keys')}"
             require_finite_tensors(tensor_leaves(batch), f"cached batch ({_where})")
             latents = batch["latents"].to(device)
+            if resolution and desc.key == "krea2":
+                # Qwen-Image VAE spatial compression is 8x in each dimension.
+                # Observe the selected cache tensor, including reinforcement
+                # and regularization, without allocating or synchronizing CUDA.
+                area = latents.shape[-2]*latents.shape[-1]*64/1e6
+                _stage_memory["min_mp"] = min(_stage_memory["min_mp"], area)
+                _stage_memory["max_mp"] = max(_stage_memory["max_mp"], area)
             # a batched step only when this step really holds more than one item: a single-item bucket in a batched
             # run (an H3 clip or voice, which always train alone, or a bucket's last picture) takes the one-item path
             _many = _batched_krea or (bsz > 1 and len(batch.get("item_keys") or [None] * latents.shape[0]) > 1)
@@ -6010,6 +6064,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     f"peak VRAM {torch.cuda.max_memory_reserved() / 1024 ** 3:.1f} GB")
         _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3
                              if torch.cuda.is_available() else 0.0)
+        if desc.key == "krea2" and torch.cuda.is_available():
+            allocated = torch.cuda.max_memory_allocated()/2**30
+            reserved = torch.cuda.max_memory_reserved()/2**30
+            _history_allocated[0] = max(_history_allocated[0], allocated)
+            if resolution:
+                _stage_memory["allocated"] = max(_stage_memory["allocated"], allocated)
+                _stage_memory["reserved"] = max(_stage_memory["reserved"], reserved)
         _vram_record(completed_epoch=epoch)
         steplog.flush()
         # Research-proven settled epoch-boundary clear; never discard an accumulation window.
