@@ -15,7 +15,7 @@ jobs:
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r checks/requirements.txt
       - name: Stage planning, cache, checkpoint and runtime contracts
-        run: python -m pytest -q checks/test_stage_runtime.py checks/test_resolution_staging.py checks/test_patch_queue.py checks/test_krea2_patch_sampling.py checks/test_step_log_read_cache.py checks/test_console_log.py
+        run: python -m pytest -q checks/test_stage_runtime.py checks/test_resolution_staging.py checks/test_patch_queue.py checks/test_krea2_patch_sampling.py checks/test_step_log_read_cache.py checks/test_console_log.py checks/test_concept_loss.py
       - name: UI syntax
         run: node --check src/fizgig/web/static/app.js
       - name: UI lifecycle
