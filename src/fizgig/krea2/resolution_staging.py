@@ -176,13 +176,28 @@ def plan_views(desc, inputs, plan, train):
     cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=bool(inputs.get("RARE_TARGETING", True)),
                verify=bool(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
     total = sum(s["epochs"] for s in stages)
+    # Only the web process runner understands a staged cache handoff. Existing
+    # direct/desktop launches keep their eager-cache behavior.
+    on_demand = bool(inputs.get("_resolution_on_demand") and inputs.get("RESOLUTION_STAGING"))
+    completed = 0
+    if on_demand and inputs.get("RESUME_TRAINING"):
+        state_path = os.path.join(str(inputs["RESUME_TRAINING"]), "training_state.json")
+        try:
+            with open(state_path, encoding="utf-8") as handle:
+                completed = int(json.load(handle)["epoch"])
+        except (OSError, KeyError, ValueError, TypeError):
+            on_demand = False  # legacy/unrecognized resume: don't invent its epoch
+    if on_demand and not 0 <= completed < total:
+        on_demand = False  # ordinary completed-run validation owns this case
+    cfg["on_demand"] = on_demand
+    grids = [at_epoch(stages, completed)[1]["mp"]] if on_demand else list(dict.fromkeys(s["mp"] for s in stages))
     train[train.index("--max_train_epochs")+1] = str(total)
     path = root + "_views.json"
     train.extend(["--resolution_plan", path])
     if crops:
         script = os.path.join(inputs["repo_dir"], "src", "fizgig", "krea2", "detail_crops.py")
         plan.stages.append(run.Stage("Prepare detail crops", [inputs["python"], script, path]))
-    for mp in dict.fromkeys(s["mp"] for s in stages):
+    for mp in grids:
         for detail in ([False, True] if crops else [False]):
             if not detail and mp == stages[0]["mp"]:
                 continue
@@ -193,7 +208,10 @@ def plan_views(desc, inputs, plan, train):
                 raise ValueError("Choose a cache directory for alternate resolutions.")
             if detail:
                 def replace(match):
-                    target = root + "_crops/" + key + "/" + str(len(cfg["sources"]))
+                    # Stable per-view source slot: adding/removing an earlier stage
+                    # must not move this stage's crops to another cache identity.
+                    slot = sum(1 for source in cfg["sources"] if source["mp"] == mp)
+                    target = root + "_crops/" + key + "/" + str(slot)
                     cfg["sources"].append(dict(folder=match[1], target=target, mp=mp,
                                                ext=inputs.get("caption_ext") or ".txt"))
                     return 'image_directory = "' + target.replace(chr(92), "/") + '"'
