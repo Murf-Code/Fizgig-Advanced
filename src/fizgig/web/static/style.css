@@ -8640,6 +8640,27 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 .resolution-stage-saving{color:#75bb94;font-variant-numeric:tabular-nums}
 .resolution-stage-total{padding-top:4px}
 .resolution-stage-shared{font-size:11px;opacity:.72}
+/* A restrained metallic highlight on the selected stage's editing indicator. */
+.resolution-stage-editing{font-size:11px;font-weight:600;color:#eac16b;white-space:nowrap}
+.resolution-stage-editing:empty{display:none}
+@supports ((background-clip:text) or (-webkit-background-clip:text)){
+  .resolution-stage-editing:not(:empty){
+    background-image:linear-gradient(110deg,#dca84e 0%,#f3d28a 35%,#fff5cc 49%,#f3d28a 57%,#dca84e 70%,#eac16b 100%);
+    background-size:260% 100%;background-position:100% 50%;
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    animation:stage-editing-shimmer 3.2s ease-in-out infinite;
+  }
+}
+@keyframes stage-editing-shimmer{
+  0%,18%{background-position:100% 50%}
+  65%,100%{background-position:0% 50%}
+}
+@media(prefers-reduced-motion:reduce){
+  .resolution-stage-editing:not(:empty){animation:none;background-position:50% 50%}
+}
+@media(forced-colors:active){
+  .resolution-stage-editing:not(:empty){animation:none;background:none;color:CanvasText}
+}
 
 .resolution-run-stages{padding:5px 0}
 

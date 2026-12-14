@@ -1655,7 +1655,7 @@ function renderStagePreview() {
     const ratio=first>0&&Number(s.mp)>0?Math.min(1,Number(s.mp)/first):0;
     const delta=first>0?Math.round(100*(1-Number(s.mp)/first)):0;
     const main=el("div",{class:"resolution-stage-row"+(active?" active":"")+(readOnly?"":" selectable")},
-      el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-shared",text:active?"Editing":""})),
+      el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-editing",text:active?"Editing":""})),
       el("div",{class:"resolution-stage-line"},el("span",{text:s.mp+" MP · "+pretty(s)+" · "+s.epochs+" ep · r"+String(s.rank||S.values.NETWORK_DIM||32)+" · B"+String(s.batch||S.values.BATCH_SIZE||1)+" · EMA "+String(s.ema||S.values.FAMILY_EMA||"Off").split(" ")[0]}),
         el("span",{class:"resolution-stage-saving",text:delta>0?"↓ "+delta+"% pixels":""})));
     if(!readOnly)main.addEventListener("click",e=>{if(!e.target.closest("button"))select();});
