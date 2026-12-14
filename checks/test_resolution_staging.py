@@ -155,7 +155,8 @@ def test_resume_extension():
     (True, True, False, False, None), (True, True, True, False, None),
     (True, False, False, True, None), (True, False, False, False, "puresoap"),
     (True, False, False, False, "adamw_me"), (True, False, False, False, "lora_tsd"),
-    (True, True, True, False, "puresoap")])
+    (True, True, True, False, "puresoap"), (True, True, True, True, "puresoap"),
+    (True, True, False, True, "puresoap")])
 def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change, batch_change, optimizer_switch):
     import dataclasses
     import torch
