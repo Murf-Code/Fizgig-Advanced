@@ -4332,7 +4332,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
                                    **({"resolution_recipe": resolution_recipe, "stage_optimizer": switched_optimizer,
-                                       "stage_ema": stage_ema_recipe, "stage_rank": stage_rank_recipe}
+                                       "stage_ema": stage_ema_recipe, "stage_rank": stage_rank_recipe,
+                                        "stage_setup_rows": resolution.get("setup_rows")}
                                       if resolution else {}),
                                    **({"stage_initial_optimizer": stage_initial_optimizer,
                                        "stage_active_optimizer": stage_active_optimizer}
@@ -5375,6 +5376,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         crops=bool(resolution["percent"]))
                     edit_accepted = True
                     resolution["stages"] = revised
+                    resolution["setup_rows"] = [dict(row) for row in request_values[staging.PLAN_KEY]]
                     resolution_recipe = dict(resolution_recipe, stages=revised)
                     ack.update(ok=True, rows=request_values[staging.PLAN_KEY])
                 except (KeyError, TypeError, ValueError, OverflowError) as exc:
