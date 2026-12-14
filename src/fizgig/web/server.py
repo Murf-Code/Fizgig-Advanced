@@ -2641,6 +2641,7 @@ def _run_stages(stages, out_dir):
             if stage.name == "Training" and line.startswith("[resolution-edit] "):
                 try:
                     ack = json.loads(line.split(" ", 1)[1])
+                    changes, hid = None, None
                     with _lock:
                         pending_edit = _run.get("stage_edit") or {}
                         if ack.get("id") == pending_edit.get("id"):
@@ -2648,8 +2649,9 @@ def _run_stages(stages, out_dir):
                             if ack.get("ok"):
                                 changes = {"RESOLUTION_STAGE_PLAN": ack["rows"], "RESOLUTION_STAGE_EDIT": -1}
                                 _run["values"] = {**_run["values"], **changes}
-                                if _run.get("history_id"):
-                                    history.set_values(_run["history_id"], changes)
+                                hid = _run.get("history_id")
+                    if changes and hid:
+                        history.set_values(hid, changes)
                 except (KeyError, TypeError, ValueError):
                     pass
             if stage.name == "Training" and line.startswith("[resolution-timing] "):
@@ -2800,6 +2802,26 @@ def _run_stages(stages, out_dir):
     if not paused and not webqueue.status()["items"] and not _h.moved_in_waiting(out_dir):
         from fizgig.web import pod_stop                    # the last run done: a pod can stop billing (a run moved
         pod_stop.maybe_start(load_prefs(), append_log)     # here waits until its computer has taken it back)
+
+
+def _stage_eta(r):
+    """No timing estimate until this run has observed a matching recipe."""
+    from fizgig.krea2 import resolution_staging as staging, stage_runtime
+    vals = r.get("values") or {}
+    active = r.get("progressive_step") or {}
+    samples = r.get("stage_timings") or []
+    if (not vals.get("RESOLUTION_STAGING") or not samples or staging.PLAN_KEY not in vals or
+            vals.get("LR_SCHEDULER", "constant") != "constant" or vals.get("ADAPTIVE_LR")):
+        return None
+    try:
+        rows = staging.explicit_rows(vals)
+        for row in rows:
+            row["swap"] = int(active["swap"])
+            row["reinforce"] = float(vals.get("STAGE_REINFORCE") or 0) if row["mp"] < rows[0]["mp"] else 0
+        completed = max([int(active.get("epoch", 1))-1] + [int(s["epoch"]) for s in samples])
+        return stage_runtime.estimate_remaining(rows, samples, completed=completed)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 def _perf_status(r):
@@ -4706,6 +4728,7 @@ class Handler(BaseHTTPRequestHandler):
             r["pod_stop"] = pod_stop.status()
             r["slider_live"] = _slider_live_status(r) if r["running"] else None
             r["perf"] = _perf_status(r)
+            r["stage_eta"] = _stage_eta(r)
             return self.json(r)
         if path == "/api/log":
             return self._log_stream(int((qs.get("since") or ["0"])[0] or 0))
