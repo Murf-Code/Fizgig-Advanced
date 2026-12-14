@@ -27,6 +27,8 @@ def validate_future(previous, proposed, *, completed, available, crops=False, mi
         locked = max(locked, at_epoch(old, completed)[0] + 1)
     if new[:locked] != old[:locked]:
         raise ValueError("A started stage cannot be changed.")
+    if available is None:
+        return new  # the web runner will prepare the missing views before the stage starts
     first_mp = old[0]["mp"]
     for stage in new[locked:]:
         mp = stage["mp"]
@@ -37,7 +39,14 @@ def validate_future(previous, proposed, *, completed, available, crops=False, mi
     return new
 
 
-def estimate_remaining(stages, observations, *, completed=0, reinforce=0):
+def required_views(stages, stage, *, crops=False):
+    """The primary whole-image cache is always resident in the dataset plan."""
+    mp = stage["mp"]
+    return ({f"whole-{mp:g}"} if mp != stages[0]["mp"] else set()) | (
+        {f"crop-{mp:g}"} if crops else set())
+
+
+def estimate_remaining(stages, observations, *, completed=0):
     """Training-only seconds using exact stage recipes observed in this run.
 
     No extrapolation across unknown MP, optimizer, reinforcement, or other
