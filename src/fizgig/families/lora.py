@@ -390,6 +390,16 @@ class FamilyLoRA:
         for full, base in getattr(self, "_trainable_scale", {}).items():
             self.wrapped[full].scales[TRAINABLE] = base * float(m)
 
+    def set_preview_multiplier(self, m):
+        """Match the exported composite LoRA's strength, including frozen stages."""
+        self.set_trainable_multiplier(m)
+        if self.stage_frozen_state is not None:
+            from fizgig.krea2.stage_runtime import FROZEN_ADAPTER
+            for w in self.wrapped.values():
+                if FROZEN_ADAPTER in w.adapters:
+                    # concat_native_factors normalizes frozen alpha/rank to 1.
+                    w.scales[FROZEN_ADAPTER] = float(m)
+
     def trainable_modules(self):
         return nn.ModuleList([w.adapters[TRAINABLE] for w in self.wrapped.values() if TRAINABLE in w.adapters])
 
@@ -774,7 +784,8 @@ class FamilyLoRA:
             sd = concat_native_factors([self.stage_frozen_state, self.state_dict(torch.float32)], triples)
             total_rank = max(sd[ka].shape[0] for ka, _, _ in triples)
             metadata = {**(metadata or {}), "fizgig_stage_trainable_rank": self.rank,
-                        "fizgig_stage_export_rank": total_rank}
+                        "fizgig_stage_export_rank": total_rank,
+                        "ss_network_dim": str(total_rank), "ss_network_alpha": str(total_rank)}
             sd = {key: val.to(dtype) if val.ndim == 2 else val for key, val in sd.items()}
         else:
             sd = self.state_dict(dtype)
