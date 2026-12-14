@@ -2354,10 +2354,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         from fizgig.krea2 import resolution_staging as staging, stage_runtime
         with open(resolution_plan, encoding="utf-8-sig") as handle:
             resolution = json.load(handle)
-        if bsz != 1 or share_worker or finetune or slider or desc.key != "krea2":
-            raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training with batch 1.")
+        if share_worker or finetune or slider or desc.key != "krea2":
+            raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training.")
+        if bsz != 1 and (not resolution.get("on_demand") or resolution.get("active_batch") != bsz or
+                resolution.get("primary_mp") is None or resolution["percent"] or resolution["reinforce"] or
+                global_replay or refined_base is not None or auto_joint_resolved or deferred_joint or
+                lr_scheduler != "constant" or adaptive_lr or lr_warmup_steps or vesper_candidate):
+            raise ValueError("Batched stages require the native Standard BF16/INT8 whole-image sampler and fixed LR.")
         resolution_recipe = {k: v for k, v in resolution.items()
-                             if k not in ("views", "sources", "on_demand", "initial_ema", "initial_rank")}
+                             if k not in ("views", "sources", "on_demand", "initial_ema", "initial_rank",
+                                          "initial_batch", "active_batch", "primary_mp")}
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
             saved_recipe = _reg_meta.get("resolution_recipe")
             if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or adaptive_lr or
@@ -3359,6 +3365,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     export_weights = sf_weights if sf_weights is not None else ema
 
     start_epoch = global_step = 0
+    stage_clock_offset = 0
+    staged_clock = bool(resolution and resolution.get("on_demand") and "initial_batch" in resolution)
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
     resume_es_embedded = False
@@ -3402,12 +3410,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             global_step = start_epoch * steps_per_epoch
             if resume_mid and saved_batch_size == bsz:
                 global_step += int(resume_mid.get("steps") or 0)
-        elif saved_batch_size != bsz:
+        elif saved_batch_size != bsz and not staged_clock:
             # It trained at another Batch size: count its completed epochs at this run's steps per epoch. A mid-epoch
             # batch set will not match the new batching, so those batches are trained again rather than counted here.
             logger.info(f"[resume] it trained {saved_batch_size} picture(s) a step and goes on at {bsz}: "
                         f"step {global_step} -> {start_epoch * steps_per_epoch}")
             global_step = start_epoch * steps_per_epoch
+        if staged_clock and saved_batch_size != bsz and resume_mid:
+            raise RuntimeError("Stage batch changes require a completed epoch checkpoint.")
+        if staged_clock:
+            stage_clock_offset = global_step - start_epoch * steps_per_epoch - int((resume_mid or {}).get("steps") or 0)
         if resume_mid and saved_batch_size != bsz:
             # New batching cannot safely skip the old epoch's batch identities.
             logger.warning("[resume] batch size changed: retraining the in-progress epoch, not exact continuation")
@@ -3741,7 +3753,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for k, v in training_metadata(
                     seed=seed, batch_size=bsz, grad_accum=accum, epochs=max_train_epochs, epoch=epoch,
                     steps=_steps, steps_per_epoch=steps_per_epoch,
-                    max_steps=steps_per_epoch * max_train_epochs, num_images=group.num_train_items,
+                    max_steps=stage_clock_offset + steps_per_epoch * max_train_epochs, num_images=group.num_train_items,
                     scheduler=_sched, warmup_steps=lr_warmup_steps, resolution=_res,
                     buckets=_buckets, mixed_precision="bf16", base_precision=precision,
                     base_model=dit_path, datasets=group.datasets,
@@ -4306,7 +4318,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     gen = torch.Generator().manual_seed(seed + start_epoch)
     if resume_state_dir:
         saved_gen = meta.get("_training_generator_state")
-        if saved_gen is not None and int(meta.get("batch_size", 1)) == bsz:
+        if saved_gen is not None and (int(meta.get("batch_size", 1)) == bsz or staged_clock):
             gen.set_state(saved_gen)
             logger.info("[resume] restored private training noise/timestep generator")
         else:
@@ -4376,7 +4388,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # a test setting, ignored unless set: FIZGIG_TEST_VRAM_CAP_GB caps this process's VRAM (a real CUDA out-of-memory
     # where Windows would otherwise spill into shared memory), from step FIZGIG_TEST_VRAM_CAP_AT_STEP (default 0)
     test_cap = _test_vram_cap(device)
-    progress = tqdm(total=step_off + steps_per_epoch * max_train_epochs, initial=step_off + global_step,
+    progress = tqdm(total=step_off + stage_clock_offset + steps_per_epoch * max_train_epochs, initial=step_off + global_step,
                     desc="steps", smoothing=0)
     between = [None]          # when the last epoch's steps ended: the time until the next epoch's is left out of s/it
     dit.train()
@@ -5301,27 +5313,29 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     ack.update(ok=False, error=str(exc))
                 print("[resolution-edit] " + json.dumps(ack), flush=True)
             number, current_stage = staging.at_epoch(resolution["stages"], epoch)
-            missing = stage_runtime.required_views(resolution["stages"], current_stage,
-                                                  crops=bool(resolution["percent"])) - view_indices.keys()
+            target_batch = stage_runtime.batch_at(resolution["stages"], number, resolution.get("initial_batch", 1))
+            batch_changed = target_batch != bsz or (bsz > 1 and current_stage["mp"] != resolution.get("primary_mp"))
+            missing = (set() if target_batch > 1 else stage_runtime.required_views(resolution["stages"], current_stage,
+                                                  crops=bool(resolution["percent"])) - view_indices.keys())
             ema_changed = bool(stage_ema_recipe is not None and
                                stage_runtime.ema_at(resolution["stages"], number,
                                                     resolution["initial_ema"]) != stage_ema_recipe)
             rank_changed = bool(stage_rank_recipe is not None and
                                 stage_runtime.rank_at(resolution["stages"], number,
                                                       resolution["initial_rank"]) != stage_rank_recipe)
-            if missing or ema_changed or rank_changed:
+            if missing or ema_changed or rank_changed or batch_changed:
                 # Release the GPU completely before the web runner launches its
                 # cache subprocesses. No weights, moments or RNG are carried by
                 # an in-memory side channel: the native checkpoint is authoritative.
                 if (not resolution.get("on_demand") or epoch <= 0 or
                         (epoch == start_epoch and (resume_mid or not edit_accepted))):
                     raise RuntimeError("Stage transition plan incomplete: " +
-                                       (", ".join(sorted(missing)) if missing else "EMA/rank recipe"))
+                                       (", ".join(sorted(missing)) if missing else "EMA/rank/batch recipe"))
                 if not state(epoch, required=True):
                     raise RuntimeError("Cannot save the resolution handoff checkpoint.")
                 progress.close()
                 print("[resolution-handoff] " + json.dumps(dict(epoch=epoch, missing=sorted(missing),
-                      ema_changed=ema_changed, rank_changed=rank_changed)), flush=True)
+                      ema_changed=ema_changed, rank_changed=rank_changed, batch_changed=batch_changed)), flush=True)
                 sys.exit(0)
             want = current_stage["optimizer"].lower().replace("-", "_")
             target_lr = current_stage.get("lr", .02 if want == "polaris_me" else .00045)
@@ -5345,12 +5359,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
             print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0),
-                  epoch=epoch+1, available=list(view_indices), ema=stage_ema_recipe, rank=stage_rank_recipe,
+                  epoch=epoch+1, available=list(view_indices), ema=stage_ema_recipe, rank=stage_rank_recipe, batch=bsz,
                   on_demand=bool(resolution.get("on_demand")))), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
                         f"{resolution['percent']:g}% detail crops")
-            if epoch == sum(s["epochs"] for s in resolution["stages"][:number]) and global_step <= epoch * steps_per_epoch:
+            if epoch == sum(s["epochs"] for s in resolution["stages"][:number]) and global_step <= stage_clock_offset + epoch * steps_per_epoch:
                 steplog.add_stage(global_step + 1, label, optimizer_type)
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
@@ -5366,9 +5380,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             # Global Replay block backward is still running. Resume keeps the
             # already completed micro-batches in the position.
             _epoch_off = ftr.epochs_done if ftr is not None else 0
-            _done_at_start = max(0, min(steps_per_epoch, global_step - epoch * steps_per_epoch))
+            _done_at_start = max(0, min(steps_per_epoch, global_step - stage_clock_offset - epoch * steps_per_epoch))
             logger.info(f"[training-progress] epoch {epoch + 1 + _epoch_off}/{max_train_epochs + _epoch_off} "
-                        f"start step {step_off + global_step}/{step_off + steps_per_epoch * max_train_epochs}, "
+                        f"start step {step_off + global_step}/{step_off + stage_clock_offset + steps_per_epoch * max_train_epochs}, "
                         f"{_done_at_start}/{steps_per_epoch} in epoch")
         if share_worker and epoch + 1 == int(share_now[0]["epoch"]):   # a round's first epoch: the lead's LoRA
             _sj = share_now[0]
@@ -5803,7 +5817,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             print("[resolution-timing] " + json.dumps(dict(epoch=epoch+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=learning_rate, args=optimizer_args or "",
                   reinforce=resolution["reinforce"] if current_stage["mp"] < resolution["stages"][0]["mp"] else 0,
-                  swap=int(swapped or 0), ema=stage_ema_recipe, rank=stage_rank_recipe, seconds=between[0]-t0)), flush=True)
+                  swap=int(swapped or 0), ema=stage_ema_recipe, rank=stage_rank_recipe, batch=bsz,
+                  frozen_rank=stage_runtime.frozen_rank_at(resolution["stages"], number, resolution.get("initial_rank")), seconds=between[0]-t0)), flush=True)
         _off = ftr.epochs_done if ftr is not None else 0
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "
