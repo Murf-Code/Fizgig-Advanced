@@ -3583,11 +3583,17 @@ function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
     const h = history.ordinary;
     line("Matched allocator reserved peak",fmt(h.reserved_peak_gib));
     if (Number.isFinite(h.allocated_peak_gib)) line("Matched allocator allocated peak",fmt(h.allocated_peak_gib));
+    if (Number.isFinite(h.device_used_snapshot_gib)) line("Device-wide used (sample, not peak)",fmt(h.device_used_snapshot_gib));
     if (Number.isFinite(h.reference_delta_gib))
       line("Observed vs training reference (advisory)",(h.reference_delta_gib>=0?"+":"")+fmt(h.reference_delta_gib));
   }
-  for (const stage of history?.staged || [])
-    line("Stage "+stage.stage+" reserved peak (advisory)",fmt(stage.reserved_peak_gib));
+  for (const stage of history?.staged || []) {
+    const tag = "Stage "+stage.stage+(Number.isFinite(stage.nominal_mp)?" · "+stage.nominal_mp+" MP":"");
+    line(tag+" reserved peak (advisory)",fmt(stage.reserved_peak_gib));
+    if (Number.isFinite(stage.allocated_peak_gib)) line(tag+" allocated peak",fmt(stage.allocated_peak_gib));
+    if (Number.isFinite(stage.observed_min_mp) && Number.isFinite(stage.observed_max_mp))
+      line(tag+" actual image area",stage.observed_min_mp.toFixed(3)+"–"+stage.observed_max_mp.toFixed(3)+" MP");
+  }
   const breakdown=(plan.breakdown || []).filter(r=>Array.isArray(r)&&Number.isFinite(r[1]));
   if (breakdown.length) {
     body.append(el("div",{class:"block-memory-detail-title",text:"Launch budget breakdown"}));

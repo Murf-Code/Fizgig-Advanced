@@ -278,6 +278,8 @@ def run_for(desc, values, files, *, margin_gb=None):
             "auto_batch": launch.batch_auto(desc, values),
             "auto_reclaim": launch.reclaim_on(values.get("vram_reclaim")),
             "train_blocks": blocks, "family_options": options,
+            "staged_memory_advisory": bool(desc.key == "krea2" and
+                                           (values.get("RESOLUTION_STAGING") or values.get("DETAIL_CROPPING"))),
             "global_replay": desc.key=="krea2" and options.get("training_method")=="global_replay",
             "network_dim": rank, "lokr_factor": factor,
             "optimizer_type": str(values.get("OPTIMIZER_TYPE") or "adamw").strip(),

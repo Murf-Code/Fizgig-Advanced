@@ -702,9 +702,12 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
     def keys_for(n):
         return {p: recipe_key(desc.key, p, run, inventory, megapixels=megapixels, pictures=pictures,
                               swap=n if replay_history else None) for p in desc.precisions}
+    # Staged/mixed-resolution workload evidence remains advisory until the
+    # active view mixture and frozen payload are matched at both call sites.
+    apply_history = use_history and not run.get("staged_memory_advisory")
     def corrections_for(keys):
         return {p: learned(keys[p], desc=desc, previews=previews, card_gb=card_gb, gpu=gpu)[:2]
-                for p in desc.precisions} if use_history else {}
+                for p in desc.precisions} if apply_history else {}
     keys = keys_for(swap)
     # Joint Auto candidates use their own layout-specific history below.
     corr = {} if replay_history and swap == -1 else corrections_for(keys)
@@ -796,7 +799,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
                 optimizer_growth = sum(current[k]-reference[k] for k in ("resident_gib","workspace_gib","compile_gib"))
                 delta = max(0., ref_extra-anchor_extra)
             history = {p: perf_reserve + corr.get(p, (0., ""))[0] for p in desc.precisions}
-            if replay_history and use_history and swap == -1:
+            if replay_history and apply_history and swap == -1:
                 for candidate_swap in range(27):
                     for candidate_precision, (value, _) in corrections_for(keys_for(candidate_swap)).items():
                         history[candidate_precision, candidate_swap] = perf_reserve + value
@@ -922,7 +925,7 @@ def shared_plan(desc, driver, precision, swap, *, run, megapixels, pictures=1,
         packed_problem = reason
     else:
         layout_history = None
-        if replay_history and swap == -1 and use_history:
+        if replay_history and swap == -1 and apply_history:
             layout_history = {(prec, layout): value
                               for layout in range(driver.max_blocks_to_swap()+1)
                               for prec, (value, _) in corrections_for(keys_for(layout)).items()}
@@ -1468,9 +1471,10 @@ def learned(k, *, path=None, desc=None, previews=False, card_gb=None, gpu=None, 
     return 0.0, "", False
 
 
-def stage_history_key(k, stage):
-    """Stage-specific evidence must never train an ordinary-run correction."""
-    return f"{k}|stage:{int(stage)}"
+def stage_history_key(k, stage, **recipe):
+    """Separate stage recipes even when they share a primary cache and stage number."""
+    suffix = hashlib.sha256(json.dumps(recipe, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return f"{k}|stage:{int(stage)}:{suffix}"
 
 
 def history_observation(k, *, path=None, card_gb=None, gpu=None):
@@ -1497,11 +1501,13 @@ def history_observation(k, *, path=None, card_gb=None, gpu=None):
         if not reserved:
             return None
         allocated = numbers("allocated_peak_gib")
+        device = numbers("device_used_snapshot_gib")
         deltas = [r["measured"]-r["training_reference_gib"] for r in rows
                   if all(isinstance(r.get(name), (int, float)) and math.isfinite(r[name])
                          for name in ("measured", "training_reference_gib"))]
         return dict(runs=len(reserved), reserved_peak_gib=max(reserved),
                     allocated_peak_gib=max(allocated) if allocated else None,
+                    device_used_snapshot_gib=max(device) if device else None,
                     reference_delta_gib=max(deltas) if deltas else None)
     ordinary = summary(rows_for(k))
     staged = []
@@ -1512,7 +1518,12 @@ def history_observation(k, *, path=None, card_gb=None, gpu=None):
             if info:
                 # Only the observed range, never the primary cache resolution.
                 mps = [r.get("stage_nominal_mp") for r in rows if isinstance(r.get("stage_nominal_mp"), (int, float))]
-                info.update(stage=key.rsplit(":", 1)[-1], nominal_mp=mps[-1] if mps else None)
+                lo = [r["observed_min_mp"] for r in rows if isinstance(r.get("observed_min_mp"), (int, float))]
+                hi = [r["mp"] for r in rows if isinstance(r.get("mp"), (int, float))]
+                info.update(stage=key.split("|stage:", 1)[1].split(":", 1)[0],
+                            nominal_mp=mps[-1] if mps else None,
+                            observed_min_mp=min(lo) if lo else None,
+                            observed_max_mp=max(hi) if hi else None)
                 staged.append(info)
     return dict(ordinary=ordinary, staged=staged) if ordinary or staged else None
 

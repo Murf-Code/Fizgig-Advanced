@@ -1881,3 +1881,27 @@ def test_auto_swap_respects_exact_layout_history():
     assert quant.plan(desc, drv, "int8", -1, free_gb=11., margin_gb=0.)[1] == 2
     assert quant.plan(desc, drv, "int8", -1, free_gb=11., margin_gb=0.,
                       layout_extra_gb={("int8", 2): 1.327})[1] == 3
+
+
+
+def test_stage_memory_history_separates_actual_stage_recipes_and_negative_evidence(tmp_path):
+    h = str(tmp_path / "history.json")
+    k = vram_plan.recipe_key("krea2", "int8", dict(network_type="lora", optimizer_type="polaris_me"),
+                             [], megapixels=.984064, pictures=1, swap=26)
+    info = dict(training_reference_gib=9.448274415096808, card=12., gpu="RTX 4070 Ti")
+    legacy = "krea2|int8|lora|polaris_me|9ec4a615c8af6d3b02a505d4"
+    vram_plan.record(legacy, "Bubblewolf_Krea2_v1", 9.448, 10.775, path=h, info=info)
+    assert vram_plan.learned(k, path=h)[0] == 0.
+    assert legacy in vram_plan._read(h)
+    for nominal, peak in ((.5, 9.), (.25, 8.)):
+        stage = vram_plan.stage_history_key(k, 2, nominal_mp=nominal, optimizer="puresoap", rank=8)
+        vram_plan.record(stage, "run", 9.448, peak, path=h, info={
+            **info, "stage_nominal_mp": nominal, "mp": .984064,
+            "observed_min_mp": nominal, "advisory_only": True})
+    vram_plan.record(k, "ordinary", 9.448, 8., path=h, info=info)
+    obs = vram_plan.history_observation(k, path=h)
+    assert len(obs["staged"]) == 2
+    assert {s["nominal_mp"] for s in obs["staged"]} == {.25, .5}
+    assert all(s["observed_max_mp"] == .984064 for s in obs["staged"])
+    assert obs["ordinary"]["reference_delta_gib"] < 0.
+    assert vram_plan.learned(k, path=h)[0] == 0.

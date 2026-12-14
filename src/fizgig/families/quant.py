@@ -445,14 +445,17 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
                 return p, n, f"{p} + {n} swapped blocks fit {free_gb:.1f} GB"
             # nothing fits with the margin: NF4 can't swap, so it only goes first when it needs less than the most
             # swapped base does (an NF4 that doesn't fit runs out of memory with nothing left to give)
-            left_n = swap_for(p)
+            left_n = swap_for(p) if layout_extra_gb else cap
             left = need_at(p, left_n)
             # a 4-bit base that streams (desc.streams_blocks: MiniMax H3 Image's NF4 ring) counts with its own swap
             nf4 = need_at("nf4", swap_for("nf4")) if ("nf4" in offered and "nf4" in mem) \
                 else float("inf")
             if left < nf4:
-                return p, keep(left_n if layout_extra_gb else cap), (f"nothing fits {free_gb:.1f} GB comfortably: {p} with "
-                                      f"{left_n if layout_extra_gb else cap} swapped blocks needs the least")
+                if not layout_extra_gb:
+                    return p, keep(cap), (f"nothing fits {free_gb:.1f} GB comfortably: {p} with the most blocks swapped "
+                                          f"({cap}) needs the least")
+                return p, keep(left_n), (f"nothing fits {free_gb:.1f} GB comfortably: {p} with "
+                                         f"{left_n} swapped blocks needs the least")
         p = "nf4" if "nf4" in offered else offered[-1]
         # a 4-bit base that streams (MiniMax H3 Image's NF4 ring) takes the blocks it needs: with none, a 12 GB card
         # planned 12.8 GB, spilled into system memory on Windows and trained at 40 s/step; 16 swapped ran 4.1 (#354)

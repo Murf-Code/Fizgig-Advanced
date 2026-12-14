@@ -2666,6 +2666,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             or share_worker or stage_dataset_config or masked_training or auto_recaption)),
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
         stage_frozen_paths=stage_frozen_paths,
+        staged_memory_advisory=bool(resolution),
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         selective_global_replay=selective_global_replay, auto_batch=batch_size_auto,
         gradient_accumulation_steps=1 if slider else max(1, int(gradient_accumulation_steps or 1)),
@@ -4002,7 +4003,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 run_id = f"{output_name}:{_meta_t0}"
                 info.update(allocated_peak_gib=round(_history_allocated[0], 3),
                             completed_epoch=_history_epoch[0]+1,
-                            advisory_only=(_history_epoch[0]+1 < max_train_epochs
+                            advisory_only=(bool(resume_state_dir) or _history_epoch[0]+1 < max_train_epochs
                                            or (_vram_previews and not PREVIEW_PEAK_GB[0])
                                            or previews_off[0]))
                 try:
@@ -4017,7 +4018,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     # UI planner. Never learn against the wrong phase reference.
                     if not _stage_memory.get("reserved") or not _stage_memory.get("max_mp"):
                         return
-                    history_key = vram_plan.stage_history_key(history_key, _stage_memory["stage"])
+                    history_key = vram_plan.stage_history_key(history_key, _stage_memory["stage"],
+                        nominal_mp=_stage_memory["nominal_mp"], optimizer=optimizer_type,
+                        args=optimizer_args or "", rank=int(network_dim), batch=bsz,
+                        reinforcement=resolution["reinforce"], crops=resolution["percent"])
                     measured = _stage_memory["reserved"]
                     info.update(advisory_only=True, stage=_stage_memory["stage"],
                                 stage_nominal_mp=_stage_memory["nominal_mp"],
