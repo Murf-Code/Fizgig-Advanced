@@ -1004,7 +1004,7 @@ function trainingSettingsLinks() {
   const available=folders.filter(folder=>[...folder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible));
   const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder);
   S.trainingMoreFolder=selected?.dataset.folder||"";
-  const locked=$("trainingForm").inert;
+  const locked=$("trainingForm").inert||!!(S.liveStageEditor&&(S.liveStageEditor.edit==null||S.liveStageEditor.pending));
   const modelFolder=$("training-more-training"), modelButton=$("trainingModelOpen");
   const modelCards=modelFolder?[...modelFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
   const modelCount=modelCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
@@ -1025,7 +1025,7 @@ function trainingSettingsLinks() {
   const masksOnly=dataCards.length===1&&dataCards[0].id==="sec-masks";
   if(dataButton){
     dataButton.hidden=!dataAvailable;
-    dataButton.disabled=locked;
+    dataButton.disabled=locked||!!S.liveStageEditor;
     const title=masksOnly?"Masked training":"Data & captions";
     dataButton.querySelector("strong").textContent=title;
     dataButton.title=masksOnly?"Configure masked training":"Open data, captions and mask settings";
@@ -1037,7 +1037,7 @@ function trainingSettingsLinks() {
     if(dataAvailable&&dataButton.closest(".training-core-card"))dataButton.closest(".training-core-card").hidden=false;
   }
   const dataDialog=$("trainingDataDialog");
-  if(dataDialog?.open&&(locked||!dataAvailable))dataDialog.close();
+  if(dataDialog?.open&&(locked||!dataAvailable||S.liveStageEditor))dataDialog.close();
   for(const folder of folders)folder.hidden=folder!==selected;
   for(const folder of [...folders,...(modelFolder?[modelFolder]:[]),...(dataFolder?[dataFolder]:[])]){
     for(const card of folder.querySelectorAll(".section-card[data-section]"))
@@ -3259,12 +3259,9 @@ function normalizeBucketModes(changed=null) {
   }
 }
 function onValue(r, val) {
-  if(S.liveStageEditor&&ctxKind()==="run"&&r.key!=="__SAMPLE_LIVE"&&
-      !["SAMPLE_PROMPT","SAMPLE_SEED","SAMPLE_WIDTH","SAMPLE_HEIGHT","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
-        "FAMILY_TURBO_STRENGTH","FAMILY_TURBO_ON","SAMPLE_EVERY_N_EPOCHS","SAMPLE_LATER","SAMPLE_UNTIL_EPOCH",
-        "SAMPLE_EVERY_AFTER","FAMILY_PREVIEW_LOOK","SAMPLE_CHECKPOINT"].includes(r.key)&&
-      (S.liveStageEditor.edit==null||S.liveStageEditor.pending||
-       ![...Object.values(STAGE_KEYS),"POLORA_MAGNITUDE","POLORA_CURL","POLORA_COMPILE","PURESOAP_BOUND"].includes(r.key))){
+  if(S.liveStageEditor&&ctxKind()==="run"&&
+      (liveStageField(r.key)||$("trainingForm")?.querySelector('.form-row[data-key="'+CSS.escape(r.key)+'"]'))&&
+      (S.liveStageEditor.edit==null||S.liveStageEditor.pending||!liveStageField(r.key))){
     syncInputs([r.key]);return;
   }
   if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
@@ -6981,7 +6978,7 @@ function renderStatusRows(host, rows) {
 function liveStageAvailable(run){
   const p=run?.progressive_step, rows=run?.values?.[STAGE_PLAN_KEY];
   return !!(run?.running&&run.stage==="Training"&&run.family==="krea2"&&
-    Array.isArray(rows)&&Number(p?.stage)>0&&Array.isArray(p?.available)&&
+    Array.isArray(rows)&&Number.isInteger(Number(p?.stage))&&Number(p?.stage)>0&&Number(p?.stage)<=rows.length&&Array.isArray(p?.available)&&
     (run.values.LR_SCHEDULER||"constant")==="constant");
 }
 function liveStageProgress(rows,active){
@@ -7005,11 +7002,13 @@ function liveStageFollow(run, message=""){
   S.values[STAGE_EDIT_KEY]=live.active>1?live.active-1:STAGE_IDLE;
   stageRestore(live.rows[live.active-1]);
 }
+function liveStageField(key){
+  return [...Object.values(STAGE_KEYS),...Object.keys(POLORA_BOXES),"PURESOAP_BOUND"].includes(key);
+}
 function lockLiveStageControls(){
   const host=$("trainingForm");
   if(!host)return;
   const live=S.liveStageEditor, editing=live&&live.edit!=null&&!live.pending;
-  const keys=new Set([...Object.values(STAGE_KEYS),"POLORA_MAGNITUDE","POLORA_COMPILE","POLORA_CURL","PURESOAP_BOUND"]);
   // Keep the shared form readable, with only the stage's own controls editable.
   // Restore only locks owned by this feature, never unrelated inert state.
   const controls=host.querySelectorAll("button,input,select,textarea,a,[role=button],[tabindex],label");
@@ -7018,7 +7017,7 @@ function lockLiveStageControls(){
     const field=node.dataset.field||row?.dataset.key;
     const nav=!!node.closest("#trainingModelOpen,#trainingModelClose,#trainingSectionLinks,.collapsible-header,.adv-toggle");
     const stage=!!node.closest("#resolutionStagePreview");
-    const allowed=stage||editing&&(keys.has(field)||nav);
+    const allowed=stage||editing&&(liveStageField(field)||nav);
     const lock=!!live&&!allowed;
     if(lock&&!node.inert){node.inert=true;node.dataset.liveStageLock="1";}
     else if(!lock&&node.dataset.liveStageLock){node.inert=false;delete node.dataset.liveStageLock;}
@@ -7033,10 +7032,26 @@ function tickLiveStageEditor(){
   const live=S.liveStageEditor;
   if(!live)return;
   const run=S.run;
-  if(ctxKind()!=="run"||!liveStageAvailable(run)||runKey(run)!==live.key){
+  if(ctxKind()!=="run"||runKey(run)!==live.key||!jobAlive()){
+    if(ctxKind()==="run"&&runKey(run)===live.key&&Array.isArray(run.values?.[STAGE_PLAN_KEY])){
+      S.values[STAGE_PLAN_KEY]=liveStageRows(run);
+      S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+      stageRestore(S.values[STAGE_PLAN_KEY][0]);
+    }
     S.liveStageEditor=null;
-    lockLiveStageControls();
+    lockLiveStageControls();renderStagePreview();
     return;
+  }
+  if(!liveStageAvailable(run)){
+    live.pending=true;
+    live.message=paused()?"Paused · live editing unavailable":"Waiting for the next training stage…";
+    lockLiveStageControls();renderStagePreview();
+    return;
+  }
+  if(live.submitting)return;
+  if(live.awaiting){
+    if(!run.stage_edit||run.stage_edit.id===live.previousRequest)return;
+    live.awaiting=false;
   }
   const active=Number(run.progressive_step.stage);
   if(live.edit!=null){
@@ -7044,6 +7059,8 @@ function tickLiveStageEditor(){
       // A boundary can pass while typing. Never submit a now-started recipe.
       liveStageFollow(run,"Stage changed while editing; unapplied edits discarded.");
       stageEditorChanged();
+    }else if(live.pending&&!run.stage_edit?.pending){
+      live.pending=false;live.message="";renderStagePreview();lockLiveStageControls();
     }
     return;
   }
@@ -7072,15 +7089,16 @@ async function applyLiveStageEdits(){
       !Number.isFinite(Number(r.lr))||Number(r.lr)<=0)){
     live.message="Check resolution, epochs and learning rate.";renderStagePreview();return;
   }
-  live.pending=true;live.message="Submitting…";renderStagePreview();lockLiveStageControls();
+  live.pending=true;live.submitting=true;live.previousRequest=run.stage_edit?.id;
+  live.message="Submitting…";renderStagePreview();lockLiveStageControls();
   try{
     await api("/api/run/resolution_stages",{history_id:run.history_id,rows:next});
     if(S.liveStageEditor!==live)return;
-    liveStageFollow(run,"Waiting for next epoch…");
-    live.pending=true;stageEditorChanged();pollRun();
+    liveStageFollow(S.run,"Waiting for next epoch…");
+    live.submitting=false;live.awaiting=true;live.pending=true;stageEditorChanged();pollRun();
   }catch(e){
     if(S.liveStageEditor!==live)return;
-    live.pending=false;live.message=e.message;renderStagePreview();lockLiveStageControls();
+    live.submitting=false;live.awaiting=false;live.pending=false;live.message=e.message;renderStagePreview();lockLiveStageControls();
   }
 }
 async function editFutureStages(run,{highlight=true}={}){
@@ -7710,6 +7728,7 @@ function ctxLock() {
   if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
   trainingSettingsLinks(); trainingSearch();
+  lockLiveStageControls();
   document.body.classList.toggle("ctx-view", ctxKind() !== "draft");
 }
 
