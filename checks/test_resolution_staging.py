@@ -556,3 +556,29 @@ def test_catalog_stage_recipes(optimizer):
     stages = staging.schedule(values)
     staging.validate_optimizer_stages(values, stages)
     assert staging.optimizer_at(stages, 1, staging.optimizer_recipe(canonical[0])) == staging.optimizer_recipe(canonical[1])
+
+
+def test_recover_stage_schedule_from_checkpoint_preserves_valid_edits():
+    first = dict(mp=1, epochs=2, optimizer="polaris_me", lr=.02, rank=32, alpha=32)
+    second = dict(mp=.5, epochs=2, optimizer="puresoap", lr=.00025, rank=8, alpha=8)
+    third = dict(second, mp=.25, epochs=2)
+    saved = dict(BASE, RESOLUTION_STAGE_PLAN=[first, second, third])
+    header = dict(epoch=3, resolution_recipe={"stages": staging.schedule(saved)},
+                  stage_initial_optimizer=staging.optimizer_recipe(staging.explicit_rows(saved)[0]),
+                  stage_setup_rows=saved["RESOLUTION_STAGE_PLAN"])
+    stale = dict(saved, RESOLUTION_STAGE_PLAN=[first, dict(second, rank=16), third])
+    restored = staging.recover_stage_values(stale, header)
+    assert staging.schedule(restored) == staging.schedule(saved)
+    assert restored["NETWORK_DIM"] == "32"
+    edited = dict(saved, RESOLUTION_STAGE_PLAN=[first, second, dict(third, mp=.75)])
+    assert staging.schedule(staging.recover_stage_values(edited, header)) == staging.schedule(edited)
+    with pytest.raises(ValueError, match="Edited stage"):
+        staging.recover_stage_values(stale, header, explicit_override=True)
+    assert staging.schedule(staging.recover_stage_values(dict(BASE, RESOLUTION_STAGING=False), header)) == staging.schedule(saved)
+    completed = dict(header, epoch=6)
+    assert staging.schedule(staging.recover_stage_values(stale, completed)) == staging.schedule(saved)
+
+
+def test_recover_legacy_stage_schedule_without_explicit_rows():
+    header = {"epoch": 4, "resolution_recipe": {"stages": staging.schedule(BASE)}}
+    assert staging.recover_stage_values(BASE, header) == BASE
