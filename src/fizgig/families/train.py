@@ -6017,10 +6017,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         # Staged runs retain a native recovery point every completed epoch,
         # independently of user-facing LoRA export cadence and Save State.
         _stage_recovery = bool(resolution and len(resolution["stages"]) > 1 and done < max_train_epochs)
+        _stage_boundaries = ({sum(s["epochs"] for s in resolution["stages"][:i])
+                              for i in range(1, len(resolution["stages"]))} if resolution else set())
         if ((save_state and cadence) or _stage_recovery) and not vesper_candidate:
             state_saved = state(done)
             if state_saved:
-                prune_state_dirs(output_dir, output_name, keep_last_n_states)
+                prune_state_dirs(output_dir, output_name, keep_last_n_states, protected_epochs=_stage_boundaries)
         if sample_every_n_epochs and _preview_due(done):
             previews(done)
             _vram_record()                  # the preview's peak, now measured too
@@ -6035,7 +6037,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if vesper_candidate and ((save_state and cadence) or _stage_recovery):
             state_saved = state(done)
             if state_saved:
-                prune_state_dirs(output_dir, output_name, keep_last_n_states)
+                prune_state_dirs(output_dir, output_name, keep_last_n_states, protected_epochs=_stage_boundaries)
         if (os.path.exists(pause_flag) and done < max_train_epochs and not stop_now[0]
                 and not (share_now[0] is not None and done < share_now[0]["last"])):   # a share round ends first
             if state_saved:
