@@ -202,3 +202,35 @@ def test_puresoap_bound_preserves_consistent_moment_update():
         safe.step()
         native.step()
         torch.testing.assert_close(p, q, atol=1e-7, rtol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_finite_adapter_health_detects_catastrophic_delta_and_preserves_cancellation(dtype):
+    import torch
+    from fizgig.training.numerical_safety import NumericalError, require_healthy_adapter
+    dtype = getattr(torch, dtype)
+    a = torch.full((8, 16), 20., dtype=dtype)
+    b = torch.full((12, 8), 20., dtype=dtype)
+    def check():
+        require_healthy_adapter([("a", a), ("b", b)], "test step",
+                                pairs=[("block.attn.wv", "a", "b", a, b, 1.)])
+    with pytest.raises(NumericalError, match="effective LoRA delta block.attn.wv"):
+        check()
+    # Large factor norms alone are not proof of an excessive effective delta.
+    b[:, 4:] = -20.
+    check()
+    b[0, 0] = 2048.
+    with pytest.raises(NumericalError, match="adapter factor b"):
+        check()
+    b[0, 0] = float("nan")
+    with pytest.raises(NumericalError, match="adapter factor b"):
+        check()
+
+
+def test_adapter_health_normal_zero_initialized_residual():
+    import torch
+    from fizgig.training.numerical_safety import require_healthy_adapter
+    a = torch.randn(8, 2560) * .02
+    b = torch.zeros(1536, 8)
+    require_healthy_adapter([("a", a), ("b", b)], "fresh residual",
+                            pairs=[("block.0", "a", "b", a, b, 4.)])
