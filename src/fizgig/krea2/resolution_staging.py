@@ -212,7 +212,18 @@ def index_view(group):
     for ds in group.datasets:
         manager = ds.batch_manager
         for idx, (bucket, offset) in enumerate(manager.bucket_batch_indices):
-            key = manager.buckets[bucket][offset].item_key
+            item = manager.buckets[bucket][offset]
+            key = item.item_key
+            if key.startswith("reg:"):
+                continue  # regularization steps always retain the original batch
+            if key in index:
+                old_manager, old_idx = index[key]
+                old_bucket, old_offset = old_manager.bucket_batch_indices[old_idx]
+                old_item = old_manager.buckets[old_bucket][old_offset]
+                if (old_manager is not manager or
+                        getattr(old_item, "latent_cache_path", None) != getattr(item, "latent_cache_path", None)):
+                    raise ValueError(f"Ambiguous resolution cache key {key!r}. Use unique image stems across datasets.")
+                continue  # repeated visits to the same cached image are valid
             index[key] = manager, idx
     return index
 
