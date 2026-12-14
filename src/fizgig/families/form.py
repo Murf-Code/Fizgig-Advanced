@@ -50,6 +50,8 @@ CAPTION_DROPOUTS = ("Off", "0.05", "0.10 (strong)")
 ROW_GROUPS = (
     ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR")),
     ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR")),
+    ("resolution", "Resolution Staging", ("RESOLUTION_STAGES", "STAGE2_MP", "STAGE2_EPOCHS",
+        "STAGE2_OPTIMIZER", "STAGE3_MP", "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE")),
     ("length", "Length", ("MAX_TRAIN_EPOCHS", "SEED")),
     ("size", "Picture size", ("DATASET_MEGAPIXELS", "CLIP_MEGAPIXELS", "STAGE_MP", "STAGE_UNTIL")),
     ("context", "Context LoRA", ("CONTEXT_LORA_PATH", "CONTEXT_LORA_STRENGTH")),
@@ -180,6 +182,10 @@ DEFAULTS = {
     "FAMILY_SUBJECTS": "1 subject", "FAMILY_PEOPLE_MODE": "Off - a normal LoRA", "FAMILY_SUBJECT_FIX": False,
     "FAMILY_MP_MANUAL": False, "FAMILY_MP_FACECROPS_FIRST": True, "FAMILY_SUBJECT_KIND": "From its captions", "FAMILY_SUBJECT_KIND2": "From its captions",
     "FAMILY_SUBJECT_KIND3": "From its captions", "FAMILY_SUBJECT_KIND4": "From its captions",
+    "RESOLUTION_STAGING": False, "RESOLUTION_STAGES": "2", "STAGE_REINFORCE": "0",
+    "DETAIL_CROPPING": False, "DETAIL_PERCENT": "50", "RARE_TARGETING": True, "VERIFY_CROPS": True,
+    "STAGE2_OPTIMIZER": "Inherit", "STAGE3_OPTIMIZER": "Inherit",
+    "STAGE2_MP": "", "STAGE3_MP": "", "STAGE2_EPOCHS": "", "STAGE3_EPOCHS": "",
     "SAVE_STATE_ON_TRAIN_END": True, "KEEP_LAST_N_STATES": "2", "KREA2_LOSS_WATCH": False,
     "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False, "TRAIN_SUBFOLDERS": False, "FOLDER_BALANCE": False, "FOLDER_OPTS": {}, "CAPTION_TRIGGER_WORD": "",
     "RECAPTION_FIRST": "Training caption (person or character)", "RECAPTION_SECOND": "Exhaustive detail (person or character)", "KREA2_WARMUP_LOOK": False,
@@ -660,10 +666,35 @@ def form(desc):
         params.append(_row("FAMILY_EMA_CPU", "Store EMA in system RAM (experimental)", "check",
                            "Keep the running average in system RAM, using pinned asynchronous copies. "
                            "The VRAM plan keeps its conservative allowance until GPU qualification."))
+    if desc.key == "krea2":
+        params += [
+            _row("RESOLUTION_STAGING", "Resolution Staging", "check",
+                 "Your current MP, optimizer and epochs become Stage 1. Later stages continue the same LoRA. "
+                 "Leave MP and epochs blank to follow Stage 1. Requires batch 1 and ordinary buckets."),
+            _row("DETAIL_CROPPING", "Detail Cropping", "check",
+                 "Replace a share of whole-image steps with closer views. Works at a single resolution too. "
+                 "Originals stay untouched. Use batch 1 and ordinary buckets."),
+            _row("RARE_TARGETING", "Prioritize rare tags", "check",
+                 "Rank five crop positions by visible tags and how seldom they occur. Requires JTP-3 or WD in Crop Tool."),
+            _row("VERIFY_CROPS", "Verify crop captions", "check",
+                 "Use the Crop Tool tagger to remove low-confidence tags from crop copies. Prose stays unchanged."),
+            _row("DETAIL_PERCENT", "Detail crops (%)", hint="Share of non-reinforcement steps. The rest use whole images."),
+            _row("RESOLUTION_STAGES", "Total stages", "choice", choices=["2", "3"])]
+        for n in (2, 3):
+            params += [
+                _row(f"STAGE{n}_MP", f"Stage {n} · MP", hint="Blank follows the first MP down to a minimum of 0.25 MP."),
+                _row(f"STAGE{n}_EPOCHS", f"Stage {n} · epochs", hint="Additional epochs. Blank follows Stage 1."),
+                _row(f"STAGE{n}_OPTIMIZER", f"Stage {n} · optimizer", "choice",
+                     "Inherit keeps optimizer state. Switching starts fresh at Muon-ME 0.00045 or Polaris-ME 0.02. "
+                     "Start with either optimizer and turn off Adaptive LR to switch.",
+                     choices=["Inherit", "Muon-ME", "Polaris-ME"])]
+        params.append(_row("STAGE_REINFORCE", "Reinforcement (%)",
+                           hint="Share of lower-resolution steps using whole Stage 1 images instead."))
     # the on/off tiles together at the bottom of the card, under every plain box
-    TILES = ("KREA2_LOSS_WATCH", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
+    TILES = ("KREA2_LOSS_WATCH", "RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "VERIFY_CROPS", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")
-    UNDER = ("RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
+    UNDER = ("RESOLUTION_STAGES", "STAGE2_MP", "STAGE2_EPOCHS", "STAGE2_OPTIMIZER", "STAGE3_MP",
+             "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE", "DETAIL_PERCENT", "RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
     params = ([r for r in params if not (r and r["key"] in TILES + UNDER)] + [r for r in params if r and r["key"] in TILES]
               + [r for r in params if r and r["key"] in UNDER])
     add("params", "Training Parameters", "training", params)
@@ -2072,6 +2103,33 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         optimizer_problem = lora_optimizer_problem(opt, force.get("OPTIMIZER_ARGS", raw_args))
         if optimizer_problem:
             notes["OPTIMIZER_ARGS"] = optimizer_problem
+    if desc.key == "krea2":
+        from fizgig.krea2.resolution_staging import schedule
+        if kind != "standard":
+            hidden.update(("RESOLUTION_STAGING", "DETAIL_CROPPING"))
+        if kind != "standard" or not values.get("DETAIL_CROPPING"):
+            hidden.update(("DETAIL_PERCENT", "VERIFY_CROPS", "RARE_TARGETING"))
+        enabled = kind == "standard" and values.get("RESOLUTION_STAGING")
+        if not enabled:
+            hidden.update(("RESOLUTION_STAGES", "STAGE_REINFORCE"))
+        for n in (2, 3):
+            if not enabled or (n == 3 and values.get("RESOLUTION_STAGES") != "3"):
+                hidden.update(f"STAGE{n}_{field}" for field in ("MP", "EPOCHS", "OPTIMIZER"))
+        if enabled:
+            labels["MAX_TRAIN_EPOCHS"] = "Stage 1 epochs"
+            try:
+                stages = schedule({**DEFAULTS, **values})
+                notes["RESOLUTION_STAGES"] = f"{sum(s['epochs'] for s in stages)} epochs · " + " → ".join(
+                    f"{s['epochs']} × {s['mp']:g} MP" for s in stages)
+                if all(s["mp"] == stages[0]["mp"] for s in stages):
+                    notes["RESOLUTION_STAGES"] += " · Same MP throughout. Raise Stage 1 MP to train at a higher resolution first."
+                for n, row in enumerate(stages[1:], 2):
+                    for k in ("mp", "epochs"):
+                        key = f"STAGE{n}_{k.upper()}"
+                        if not values.get(key):
+                            labels[key] = f"Stage {n} · {k.upper() if k == 'mp' else k} (auto {row[k]:g})"
+            except (TypeError, ValueError):
+                notes["RESOLUTION_STAGES"] = "Check MP and epoch counts for each stage."
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
             "shown": shown, "checkpoint_file": bool(checkpoint_file), "labels": labels, "checkpoint_turbo": ck_turbo,
@@ -2290,6 +2348,8 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
     s = lambda k: str(v.get(k, "") if v.get(k) is not None else "").strip()
     d = {k: val for k, val in v.items() if not k.startswith("_") and k not in ("FAMILY_KIND",)
          and k not in launch.LEGACY_RECLAIM_KEYS and k not in ("ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")}
+    if kind != "standard":
+        d.update(RESOLUTION_STAGING=False, DETAIL_CROPPING=False)
     # Start's own conversions (lora_trainer_gui._start_training_launch); text that does not convert stays text, so
     # the plan reports it as a problem
     for key, cast in (("LEARNING_RATE", float), ("LORA_LR_RATIO", int), ("NETWORK_DIM", int),

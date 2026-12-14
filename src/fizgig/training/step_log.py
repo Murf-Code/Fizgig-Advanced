@@ -62,6 +62,11 @@ class StepLog:
         if len(self.buf) >= FLUSH_EVERY:
             self.flush()
 
+    def add_stage(self, step, label, optimizer):
+        if self.path is not None:
+            self.buf.append(json.dumps(dict(k="stage", s=step, label=label, optimizer=optimizer)) + "\n")
+            self.flush()
+
     def add_polora(self, step, factor_size, magnitude):
         """PoLoRA's average factor size ((avg sigma_A + avg sigma_B) / 2) and effective magnitude:
         {"k": "pf", "s", "f", "m"}. No "l", so step readers skip it."""
@@ -172,6 +177,7 @@ def _read_uncached(path, max_points=4000):
     with 2 or 3 validation groups: [[step, epoch, [mean of each group], seg], ...], [] otherwise - the "val" rows
     keep their shape), and "stop": where an early stop finished the run ({step, epoch, best_step, best_epoch,
     best}) or None}."""
+    stages = []
     rows, val, stop, pf, vgroups = [], [], None, [], []
     progressive = os.path.basename(path) == "steps.jsonl"
     default_lr = None
@@ -190,6 +196,9 @@ def _read_uncached(path, max_points=4000):
                     d = json.loads(line)
                     if progressive and "step" in d:
                         rows.append([int(d["step"]), int(d["epoch"]), float(d["loss"]), d.get("lr", default_lr)])
+                        continue
+                    if d.get("k") == "stage":
+                        stages.append([int(d["s"]), str(d["label"]), str(d["optimizer"])])
                         continue
                     if d.get("k") == "stop":
                         stop = {"step": int(d["s"]), "epoch": int(d["e"]), "best_step": int(d["bs"]),
@@ -224,7 +233,7 @@ def _read_uncached(path, max_points=4000):
         pts.append(rows[-1])
     return {"points": pts, "epochs": epochs, "steps": len(rows), "stride": k, "epoch_mean": epoch_means(rows),
             "running_avg": _thin(running_avg(rows), max_points), "val": val, "val_groups": vgroups, "stop": stop,
-            "polora": _thin(pf, max_points)}
+            "polora": _thin(pf, max_points), **({"stages": stages} if stages else {})}
 
 _READ_CACHE_MAX = 4
 _READ_CACHE_MAX_BYTES = 16 * 2**20

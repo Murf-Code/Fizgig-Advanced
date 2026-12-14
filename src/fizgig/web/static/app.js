@@ -6620,7 +6620,7 @@ function runSummary() {
   }
   if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=true;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
-  const current = v.FAPS_PROGRESSIVE && r.progressive_step;
+  const current = (v.FAPS_PROGRESSIVE || v.RESOLUTION_STAGING || v.DETAIL_CROPPING) && r.progressive_step;
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
     return h ? `${h}h ${m}m` : `${m}m ${sec % 60}s`; };
@@ -6678,7 +6678,7 @@ function runSummary() {
   const setup = sec("Setup", [
     cell("Model", fam + (v.FAMILY_PRECISION ? ` · ${first(v.FAMILY_PRECISION)}` : "")),
     cell("Dataset", String(r.image_folder || "").split(/[\\/]/).filter(Boolean).pop()),
-    cell("Training", [v.MAX_TRAIN_EPOCHS ? `${v.MAX_TRAIN_EPOCHS} epochs` : "", p.total_steps ? `${p.total_steps} steps` : "",
+    cell("Training", [v.MAX_TRAIN_EPOCHS ? `${p.total_epochs || v.MAX_TRAIN_EPOCHS} epochs` : "", p.total_steps ? `${p.total_steps} steps` : "",
       `batch ${v.BATCH_SIZE || 1}`, current ? `Stage ${current.stage} · ${current.mp} MP` :
       v.DATASET_MEGAPIXELS ? `${v.DATASET_MEGAPIXELS} MP` : "",
       v.STAGE_MP && v.STAGE_MP !== "Off" ? `${v.STAGE_MP} MP for the first ${v.STAGE_UNTIL || "30%"}` : ""].filter(Boolean).join(" · ")),
@@ -10451,6 +10451,18 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     // that epoch's average-loss dot and the usual end-of-epoch validation point. The start of training (step 0)
     // is not labelled. data.epochs is still [[epoch, first step], ...]; the end is the epoch-average's step,
     // or one before the next epoch starts.
+    for (const [step, label, opt] of data.stages || []) {
+      if (step < x0 || step > x1) continue;
+      const x = X(step), right = x > W - 140;
+      svg.append(mk("line", {x1:x, x2:x, y1:T, y2:H-B, stroke:"currentColor",
+        "stroke-dasharray":"5 4", opacity:.65}));
+      const t = mk("text", {x:x+(right?-5:5), y:T+12, class:"lg-axis", "text-anchor":right?"end":"start"});
+      t.textContent = label;
+      const tip = mk("title", {});
+      tip.textContent = label + " · " + opt + " · step " + step;
+      t.append(tip);
+      svg.append(t);
+    }
     const starts = data.epochs || [];
     const emAt = new Map((data.epoch_mean || []).map((p) => [p[1], p[0]]));
     const ends = [];

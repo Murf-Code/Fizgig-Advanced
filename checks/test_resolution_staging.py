@@ -1,0 +1,186 @@
+import json
+from pathlib import Path
+import sys
+
+from PIL import Image
+import pytest
+
+from fizgig.families import form, launch
+from fizgig.families.krea2 import KREA2
+from fizgig.krea2 import detail_crops as crops, resolution_staging as staging
+from fizgig.training import step_log
+
+BASE = dict(DATASET_MEGAPIXELS="1", MAX_TRAIN_EPOCHS="10", RESOLUTION_STAGING=True)
+
+
+def test_normal_form():
+    rows = {r["key"]: r for s in form.form(KREA2)["sections"] if s["id"] == "params" for r in s["rows"]}
+    assert rows["RARE_TARGETING"]["default"] is True
+    assert not rows["DETAIL_CROPPING"]["default"]
+    assert not rows["RESOLUTION_STAGING"]["default"]
+    default = form.state(KREA2, form.DEFAULTS)["hidden"]
+    assert "RARE_TARGETING" in default and "STAGE2_MP" in default
+    on = form.state(KREA2, {**form.DEFAULTS, **BASE, "DETAIL_CROPPING": True})
+    assert "RARE_TARGETING" not in on["hidden"]
+    assert "STAGE3_MP" in on["hidden"]
+    assert "16 epochs" in on["notes"]["RESOLUTION_STAGES"]
+
+
+def test_ratios_and_overrides():
+    stages = staging.schedule(dict(BASE, RESOLUTION_STAGES="3", DATASET_MEGAPIXELS="1.5"))
+    assert [(s["mp"], s["epochs"]) for s in stages] == [(1.5, 10), (.75, 3), (.375, 3)]
+    assert [staging.at_epoch(stages, i)[0] for i in (9, 10, 12, 13, 15)] == [0, 1, 1, 2, 2]
+    assert staging.schedule(dict(BASE, STAGE2_EPOCHS="4", STAGE2_MP=".6"))[1]["mp"] == .6
+    with pytest.raises(ValueError):
+        staging.schedule(dict(BASE, STAGE2_MP="nan"))
+
+
+def build(tmp_path, **values):
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    Image.new("RGB", (640, 640), "white").save(folder / "wolf.png")
+    (folder / "wolf.txt").write_text("wolf, white fur")
+    opts = form.inputs(KREA2, dict(BASE, **values), models={}, python=sys.executable, repo_dir=str(tmp_path),
+                       image_folder=str(folder), cache_root=str(tmp_path / "cache"), samples_dir=str(tmp_path))
+    opts["DATASET_CONFIG"] = str(tmp_path / "train.toml")
+    plan = launch.LaunchPlan()
+    args = ["--max_train_epochs", "10"]
+    staging.plan_views(KREA2, opts, plan, args)
+    for file, body in plan.files:
+        Path(file).write_text(body)
+    path = Path(args[-1])
+    return args, plan, path, json.loads(path.read_text())
+
+
+def test_crop_only(tmp_path):
+    args, plan, path, cfg = build(tmp_path, RESOLUTION_STAGING=False, DETAIL_CROPPING=True,
+                                  RARE_TARGETING=False, VERIFY_CROPS=False, DETAIL_PERCENT="100")
+    assert args[1] == "10" and list(cfg["views"]) == ["crop-1"]
+    assert plan.stages[0].name == "Prepare detail crops"
+    crops.prepare(path)
+    out = Path(cfg["sources"][0]["target"])
+    assert Image.open(out / "wolf.png").size == (453, 453)
+    assert (out / "wolf.txt").read_text() == "wolf, white fur"
+    assert Image.open(tmp_path / "photos/wolf.png").size == (640, 640)
+    assert staging.select_view(cfg, cfg["stages"][0], 0, 0, 42) == "crop-1"
+
+
+def test_three_stages(tmp_path):
+    args, plan, path, cfg = build(tmp_path, RESOLUTION_STAGES="3", STAGE2_OPTIMIZER="Muon-ME",
+                                  OPTIMIZER_TYPE="polaris_me", STAGE_REINFORCE="100")
+    assert args[1] == "16" and list(cfg["views"]) == ["whole-0.5", "whole-0.25"]
+    assert len(plan.stages) == 4
+    assert staging.select_view(cfg, cfg["stages"][1], 10, 0, 42) is None
+    cfg.update(reinforce=0)
+    assert staging.select_view(cfg, cfg["stages"][2], 13, 0, 42) == "whole-0.25"
+
+
+def test_rare_target_and_verification():
+    class Tagger:
+        categories = {"wolf": crops.wd.GENERAL, "scarf": crops.wd.GENERAL}
+
+        def scores(self, image):
+            return {"wolf": 1, "scarf": 1 if image.getpixel((0, 0))[0] else 0}
+
+    image = Image.new("RGB", (100, 100))
+    image.putpixel((0, 0), (255, 0, 0))
+    args = image, None, .25, "wolf, scarf", dict(wolf=8, scarf=1), 8, Tagger(), .4
+    assert crops.choose(*args, True, True)["box"] == (0, 0, 50, 50)
+    assert "scarf" not in crops.choose(*args, False, True)["caption"]
+    assert "scarf" in crops.choose(*args, False, False)["caption"]
+
+
+def test_graph_resume(tmp_path):
+    log = step_log.StepLog(str(tmp_path), "run")
+    log.add_stage(1, "Stage 1", "polaris_me")
+    log.add(1, 1, .2)
+    log.flush()
+    log = step_log.StepLog(str(tmp_path), "run", start_step=1)
+    log.add_stage(2, "Stage 2", "muon_me")
+    log.add(2, 2, .1)
+    log.flush()
+    data = step_log.read(log.path)
+    assert data["steps"] == 2
+    assert data["stages"] == [[1, "Stage 1", "polaris_me"], [2, "Stage 2", "muon_me"]]
+
+
+def test_alternate_cache_roundtrip(tmp_path):
+    import argparse
+    import torch
+    from safetensors.torch import save_file
+    from fizgig.dataset import config
+    _, _, path, cfg = build(tmp_path, DETAIL_CROPPING=True, VERIFY_CROPS=False, RARE_TARGETING=False)
+    crops.prepare(path)
+    for view, toml in cfg["views"].items():
+        raw = config.load_user_config(toml)
+        directory = Path(raw["datasets"][0]["cache_directory"])
+        directory.mkdir(parents=True)
+        pic = Image.open(Path(raw["datasets"][0]["image_directory"]) / "wolf.png")
+        w, h = pic.size
+        side = min(raw["general"]["resolution"][0], round(w/16)*16)//8
+        save_file({f"latent_{side}x{side}": torch.zeros(16, side, side)},
+                  str(directory / f"wolf_{w:04}x{h:04}_krea2drv.safetensors"), metadata={"vae_encoder":"sha256:test"})
+        save_file({"cond__hidden_states":torch.zeros(1, 12, 2560), "cond__attention_mask":torch.ones(1, dtype=torch.bool)},
+                  str(directory / "wolf_krea2drv_te.safetensors"), metadata={"text_encoder":"sha256:test"})
+        bp = config.BlueprintGenerator(config.ConfigSanitizer()).generate(raw, argparse.Namespace(), architecture="krea2drv")
+        group = config.generate_dataset_group_by_blueprint(bp.dataset_group, training=True)
+        manager, idx = staging.index_view(group)["wolf"]
+        batch = manager[idx]
+        assert batch["item_keys"] == ["wolf"]
+        assert batch["latents"].shape[-1] == side
+
+
+def test_resume_extension():
+    assert staging.total_epochs(BASE) == 16
+    initial = dict(stages=staging.schedule(BASE))
+    extended = dict(stages=staging.schedule(dict(BASE, STAGE2_EPOCHS="9")))
+    assert staging.compatible(initial, extended)
+    assert not staging.compatible(extended, initial)
+    assert not staging.compatible(initial, dict(stages=staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS="15"))))
+
+
+def test_cpu_training_handoff(tmp_path, monkeypatch):
+    import dataclasses
+    import torch
+    from safetensors.torch import load_file, save_file
+    from test_save_stop import _CpuTorch, TinyDriver
+    from fizgig.families import cache, train, registry
+
+    desc = dataclasses.replace(registry.FAMILIES["zimage"], driver=f"{TinyDriver.__module__}:TinyDriver")
+    monkeypatch.setitem(registry.FAMILIES, "zimage", desc)
+    monkeypatch.setattr(train, "torch", _CpuTorch("torch"))
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda *a, **k: 0)
+    image = tmp_path / "photos"
+    image.mkdir()
+    Image.new("RGB", (128, 128), "blue").save(image / "wolf.png")
+    (image / "wolf.txt").write_text("blue wolf")
+    for side in (128, 64):
+        folder = tmp_path / str(side)
+        toml = tmp_path / f"{side}.toml"
+        toml.write_text(f'[general]\nresolution = [{side}, {side}]\nbatch_size = 1\ncaption_extension = ".txt"\n'
+                        f'[[datasets]]\nimage_directory = "{image.as_posix()}"\ncache_directory = "{folder.as_posix()}"\n')
+        for kind in ("latents", "text"):
+            monkeypatch.setattr(sys, "argv", ["cache", "--family", "zimage", "--stage", kind, "--dataset_config",
+                                              str(toml), "--model", "x", "--device", "cpu"])
+            cache.main()
+        for file in folder.glob("*.safetensors"):
+            save_file(load_file(file), file, metadata={"vae_encoder":"sha256:test", "text_encoder":"sha256:test"})
+    monkeypatch.setitem(registry.FAMILIES, "krea2", dataclasses.replace(desc, key="krea2"))
+    path = tmp_path / "views.json"
+    stages = staging.schedule(dict(BASE, MAX_TRAIN_EPOCHS=1, STAGE2_EPOCHS=2, STAGE2_OPTIMIZER="Muon-ME"))
+    path.write_text(json.dumps(dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)))
+    out = str(tmp_path / "out")
+    train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", network_dim=4, network_alpha=4,
+                       optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
+                       lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7)
+    log = step_log.read(step_log.loss_path(out, "test"))
+    assert log["steps"] == 3
+    assert [s[2] for s in log["stages"]] == ["polaris_me", "muon_me"]
+    train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", network_dim=4, network_alpha=4,
+                       optimizer_type="polaris_me", learning_rate=.02, max_train_epochs=3, compile_blocks="off",
+                       lr_scheduler="constant", resolution_plan=str(path), save_state=True, seed=7,
+                       resume_state_dir=str(Path(out) / "test-000002-state"))
+    resumed = step_log.read(step_log.loss_path(out, "test"))
+    assert resumed["points"] == log["points"]
+    assert resumed["stages"] == log["stages"]

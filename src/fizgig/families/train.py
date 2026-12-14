@@ -1654,7 +1654,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  preview_checkpoint_cache="auto", preview_int8=False, family_options=None,
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
                  lr_boost=None, vram_margin_gb=0.3, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
-                 caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
+                 caption_dropout=0.0, resolution_plan=None, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False):
     from fizgig.training.best_checkpoint import MODES as BEST_MODES
     best_checkpoint_mode = str(best_checkpoint_mode or "off").strip().lower()
@@ -2322,6 +2322,31 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info("[data] background loading: off (Preferences > Training memory or FIZGIG_BACKGROUND_LOADING=0)"
                     " - each step reads its pictures' cache as it starts")
     loader = _prefetch.Prefetch(loader, enabled=_bg)
+    resolution = None
+    if resolution_plan:
+        from fizgig.krea2 import resolution_staging as staging
+        with open(resolution_plan, encoding="utf-8-sig") as handle:
+            resolution = json.load(handle)
+        if bsz != 1 or share_worker or finetune or slider or desc.key != "krea2":
+            raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training with batch 1.")
+        resolution_recipe = {k: v for k, v in resolution.items() if k not in ("views", "sources")}
+        if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
+            raise ValueError("Restore the saved resolution and cropping settings before resuming.")
+        if _reg_meta.get("stage_optimizer"):
+            optimizer_type, learning_rate = _reg_meta["stage_optimizer"]
+            optimizer_args = ""
+        view_indices = {}
+        for name, path in resolution["views"].items():
+            bp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(path),
+                                                                 argparse.Namespace(), architecture=arch)
+            alternate = generate_dataset_group_by_blueprint(bp.dataset_group, training=True,
+                                                            num_timestep_buckets=None, shared_epoch=shared_epoch)
+            _validate_krea2_cache(alternate)
+            view_indices[name] = staging.index_view(alternate)
+            logger.info(f"[resolution] {name} ready · {len(view_indices[name])} images")
+    elif _reg_meta.get("resolution_recipe"):
+        raise ValueError("Resume with the original resolution and crop options enabled.")
+    switched_optimizer = _reg_meta.get("stage_optimizer")
     # Start at a smaller size: the first stage_until of the epochs draw from this dataset (its own cache folder),
     # blending into the full size over stage_blend of the run
     low_loader = low_group = None
@@ -4157,6 +4182,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
+                                   **({"resolution_recipe": resolution_recipe, "stage_optimizer": switched_optimizer}
+                                      if resolution else {}),
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"vesper_adaptive_lr_on_val": bool(adaptive_lr_on_val)}
                                       if vesper_candidate and adaptive else {}),
@@ -5014,6 +5041,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 batch = _low_batch()
                 if _low_order_gen is not None:
                     batch = _epoch_order.mark_low_batch(batch)
+            if resolution:
+                view = staging.select_view(resolution, current_stage, epoch, i, seed)
+                key = batch["item_keys"][0]
+                if view and not key.startswith("reg:"):
+                    if key not in view_indices[view]:
+                        raise ValueError(f"Missing {view} cache for {key}. Rebuild the dataset cache.")
+                    manager, index = view_indices[view][key]
+                    manager.epoch = epoch + 1
+                    batch = manager[index]
             yield i, batch, None
         sn = share_now[0]
         if share_worker is not None or sn is None or epoch + 1 != sn["last"]:
@@ -5156,6 +5192,31 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _prefix_rng = (_resume_rng if _strict_prefix and not _prefetch.reads_draw_global_random(group)
                    and (low_group is None or not _prefetch.reads_draw_global_random(low_group)) else None)
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
+        if resolution:
+            number, current_stage = staging.at_epoch(resolution["stages"], epoch)
+            want = current_stage["optimizer"].lower().replace("-", "_")
+            if want != "inherit" and want != optimizer_type:
+                from fizgig.training.optimizers import polora_pairs
+                optimizer_type = want
+                learning_rate = box_learning_rate = .02 if want == "polaris_me" else .00045
+                optimizer_args = ""
+                scheduler = scheduler_recipe = None
+                optimizer, opt_label = create_optimizer(want, polora_pairs(net) if want == "polaris_me" else params,
+                                                        learning_rate, optimizer_args)
+                if "(fallback)" in opt_label:
+                    raise RuntimeError(f"Cannot switch optimizer to {want}")
+                _polora = want == "polaris_me"
+                if _polora:
+                    optimizer.log_norms_every = optimizer.record_every = POLORA_FACTOR_EVERY
+                switched_optimizer = [want, learning_rate]
+                logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
+            print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
+                  optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0))), flush=True)
+            label = f"Stage {number+1} · {current_stage['mp']:g} MP"
+            logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
+                        f"{resolution['percent']:g}% detail crops")
+            if epoch == sum(s["epochs"] for s in resolution["stages"][:number]) and global_step <= epoch * steps_per_epoch:
+                steplog.add_stage(global_step + 1, label, optimizer_type)
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
         face_phase["epoch"] = epoch
@@ -5999,6 +6060,7 @@ def setup_parser():
                    help="experimental: items whose name contains PATTERN train at MULT x the LR on their step")
     p.add_argument("--dop_ft_samples", type=int, default=8,
                    help="DOP on a fine-tune: the original model's predictions made per image before the first step")
+    p.add_argument("--resolution_plan", default=None)
     p.add_argument("--stage_dataset_config", default=None,
                    help="Start at a smaller size: that size's dataset TOML (its own cache folder)")
     p.add_argument("--stage_until", type=float, default=0.3,
@@ -6123,7 +6185,7 @@ def main():
         dop_ft_samples=a.dop_ft_samples,
         lr_boost=[(x.split("=", 1)[0], float(x.split("=", 1)[1])) for x in a.lr_boost if "=" in x] or None,
         share_worker=a.share_worker, masked_training=a.masked_training, mask_floor=a.mask_floor,
-        mask_prior=a.mask_prior, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config,
+        mask_prior=a.mask_prior, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config, resolution_plan=a.resolution_plan,
         stage_until=a.stage_until, stage_blend=a.stage_blend)
 
 

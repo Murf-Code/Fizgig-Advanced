@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 from fizgig.dataset.masks import is_mask_file, mask_for_stem, indexed_sub_masks
 from fizgig.families import form, launch
+from fizgig.krea2.resolution_staging import schedule as resolution_schedule, total_epochs
 from fizgig.families.registry import get as get_family, training_families
 from fizgig.web import captions, history, oom, push_notifications
 from fizgig.web import queue as webqueue
@@ -1849,7 +1850,7 @@ def _record_pause(out_dir):
     side = {"mode": "ft" if ft else "state", "state_path": path, "output_name": name,
             "dataset_config": os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"),
             "network_dim": str(values.get("NETWORK_DIM", "")), "network_alpha": str(values.get("NETWORK_ALPHA", "")),
-            "max_train_epochs": str(values.get("MAX_TRAIN_EPOCHS", "")), "run": None,
+            "max_train_epochs": str(total_epochs(values)), "run": None,
             "web": {"family": fam, "values": values, "image_folder": folder}}
     try:
         _write_json(os.path.join(out_dir, PAUSED_FILE), side)
@@ -1968,7 +1969,7 @@ def _continue_point(rec, *, directory_entries=None):
     if not m:
         return None
     try:
-        of = int(str(values.get("MAX_TRAIN_EPOCHS") or "0").strip())
+        of = int(str(total_epochs(values) or "0").strip())
     except ValueError:
         of = 0
     return {"kind": "state", "path": path, "done": state_epochs_done(path, int(m.group(1))), "of": of,
@@ -2100,7 +2101,12 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
         values[PIN_KEY] = saved_pin
     if str(more or "").strip():
         try:
-            values[pt["key"]] = str(int(str(more).strip()))
+            target = int(str(more).strip())
+            if values.get("RESOLUTION_STAGING") and pt["kind"] == "state":
+                stages = resolution_schedule(values)
+                values[f"STAGE{len(stages)}_EPOCHS"] = str(target - sum(s["epochs"] for s in stages[:-1]))
+            else:
+                values[pt["key"]] = str(target)
         except ValueError:
             return {"error": f"Train to: a whole number of {pt['unit']}s, please."}
     unit = pt["unit"] + "s"
@@ -2109,7 +2115,7 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
                                                     values.get("FAMILY_FT_ROTATE_EVERY"))
         target = done + left
     else:
-        done, target = pt["done"], int(str(values.get("MAX_TRAIN_EPOCHS") or "0").strip() or 0)
+        done, target = pt["done"], int(str(total_epochs(values) or "0").strip() or 0)
     if done >= target:
         return {"need": pt["key"], "done": done, "unit": pt["unit"],
                 "error": f"This run has trained all {target} {unit}. Choose how many {unit} to train to, then "
@@ -2551,7 +2557,7 @@ def _run_stages(stages, out_dir):
         if not stopped_before_start:
             _run["state"] = "running"
         _run["progress"] = None
-        tracker = TrainingProgressTracker((_run.get("values") or {}).get("MAX_TRAIN_EPOCHS", 1))
+        tracker = TrainingProgressTracker(total_epochs(_run.get("values") or {}))
         _run["started_at"] = time.time()
         _run["training_at"] = None             # the Training stage's start (the run summary's Training time)
         _stats["vram_peak"] = 0                # this run's peak, not the server's
@@ -2617,6 +2623,13 @@ def _run_stages(stages, out_dir):
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         for line in proc.stdout:
             append_log(line)
+            if stage.name == "Training" and line.startswith("[resolution-stage] "):
+                try:
+                    placement = json.loads(line.split(" ", 1)[1])
+                    with _lock:
+                        _run["progressive_step"] = placement
+                except ValueError:
+                    pass
             if pilot_run and line.startswith("[FaPS] "):
                 placement = _PROGRESSIVE_STEP.fullmatch(line.strip())
                 with _lock:
@@ -5203,7 +5216,7 @@ class Handler(BaseHTTPRequestHandler):
                         m = re.search(r"-(\d{6})-state$", launch.latest_state(out, lora, rec.get("started_at") or began))
                     saved = int(m.group(1)) if m else 0
                     try:
-                        of = int(str(vals.get("MAX_TRAIN_EPOCHS") or "0").strip())
+                        of = int(str(total_epochs(vals) or "0").strip())
                     except ValueError:
                         of = 0
                 # page_age: seconds since a page last asked for anything (None: none yet), for a window that gave
@@ -5635,7 +5648,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "its model, LoRA name and output folder. For a new run, use Add to "
                                               "queue instead."}, 400)
                         try:
-                            to = int(str(vals.get(pt["key"]) or "0").strip())
+                            to = int(str((total_epochs(vals) if pt["kind"] == "state" else vals.get(pt["key"])) or "0").strip())
                         except ValueError:
                             to = 0
                         if pt["kind"] == "state" and to <= pt["done"]:

@@ -4,6 +4,25 @@
 
 Krea 2 is a from-scratch native port: 12.9B single-stream MMDiT, Qwen-Image VAE, Qwen3-VL-4B text encoder. Train on the **RAW model**; previews render on the training model itself with the official Turbo LoRA (auto-downloads) applied for the render only. Pick Krea 2 from the **Base Model selector** on the Training tab and the **✨ Krea 2 Ultra Fast (rank 8, adaptive LR)** preset applies on your first visit; the other built-in presets, including **✨ Krea 2 Standard (rank 32, full model)** and **✨ Krea 2 Style (rank 16, gentle LR)**, are in Load Preset.
 
+## Resolution Staging and Detail Cropping
+
+Set up a standard Krea 2 LoRA with batch 1, ordinary buckets and caching. Both switches are in Training Parameters beside per-image loss. Each works independently. Use **Start Training** or **Add to queue**. The Research queue still runs the comparison experiments.
+
+**Resolution Staging** uses your normal MP, epochs and optimizer as Stage 1. Later epochs are additional. Blank fields follow Stage 1, with a 0.25 MP floor. At 1 MP for 10 epochs you get these starting points.
+
+| Total stages | Stage 2 | Stage 3 | Total epochs |
+|---|---|---|---|
+| 2 | 0.25 MP × 6 | — | 16 |
+| 3 | 0.5 MP × 3 | 0.25 MP × 3 | 16 |
+
+Inherit keeps the previous optimizer and its state. To switch, start with Polaris-ME or Muon-ME, use a constant schedule and disable Adaptive LR. A change keeps the LoRA weights and starts fresh optimizer state at 0.02 for Polaris-ME or 0.00045 for Muon-ME. Reinforcement defaults to zero. A positive percentage gives each lower-resolution step that probability of using a whole Stage 1 image.
+
+**Detail Cropping** replaces roughly half of non-reinforcement steps with crops by default, including in Stage 1. Leave it off to train on whole images throughout. Crop copies cover half the source area or the current MP divided by Stage 1 MP, whichever is smaller. Bucketing and no-upscale settings can reduce the actual pixel count.
+
+- **Prioritize rare tags** ranks up to five crop positions by confidence in visible tags divided by their dataset frequency. It changes the region within the image and keeps the original image sampling frequency.
+- **Verify crop captions** trims low-confidence tags from crop copies. Natural-language captions stay unchanged. If no candidate survives, the whole image is used.
+- Both options start on. Install JTP-3 or WD EVA02 in Crop Tool, or disable both for unverified center crops. Crop preparation writes copies and a `_views.audit.json` report beside the generated dataset configuration. Allow additional disk space for alternate caches.
+
 ## What works
 
 Everything works on Krea 2:

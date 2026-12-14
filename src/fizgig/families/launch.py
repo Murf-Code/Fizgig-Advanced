@@ -3012,6 +3012,13 @@ def plan(desc, inputs):
                                       cache_command(desc, inputs, "text", stage_cfg)))
         train += ["--stage_dataset_config", stage_cfg, "--stage_until", f"{stage_until(inputs):g}",
                   "--stage_blend", f"{STAGE_BLEND:g}"]
+    if desc.key == "krea2" and (inputs.get("RESOLUTION_STAGING") or inputs.get("DETAIL_CROPPING")):
+        from fizgig.krea2.resolution_staging import plan_views
+        try:
+            plan_views(desc, inputs, p, train)
+        except (ValueError, TypeError) as exc:
+            p.problems.append(f"Resolution and crops · {exc}")
+            return p
     p.stages.append(Stage("Training", train))
     return p
 
