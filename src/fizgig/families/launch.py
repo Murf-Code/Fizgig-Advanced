@@ -2503,6 +2503,19 @@ def dop_problems(desc, v):
     return out
 
 
+OBSOLETE_KREA2_METHOD_NOTE = ("Latent Forge is not a training method in this build. "
+                             "Choose Standard or Global replay; Training stages is a separate option.")
+
+
+def obsolete_krea2_method(desc, values):
+    if desc.key != "krea2":
+        return False
+    options = values.get("FAMILY_OPTIONS") or {}
+    return any(str(v or "").strip().lower().replace("_", " ") == "latent forge"
+               for v in (values.get("KREA2_TRAINING_METHOD"), options.get("KREA2_TRAINING_METHOD"),
+                         options.get("training_method")))
+
+
 def start_problems(desc, inputs):
     """Everything Start refuses, in the order the desktop app lists it: the shared checks (fizgig.families.checks)
     with the family's own (problems) in their place. The dataset TOML is written by the plan itself, so only its
@@ -2510,6 +2523,8 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    if obsolete_krea2_method(desc, v):
+        out.append(OBSOLETE_KREA2_METHOD_NOTE)
     from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
     if ft_on(desc, v):
         try:
