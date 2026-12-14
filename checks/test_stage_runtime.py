@@ -156,3 +156,49 @@ def test_repeated_rank_handoffs_and_composite_preview_strength(tmp_path):
     helper.set_trainable_multiplier(.5)
     c.set_preview_multiplier(.5)
     torch.testing.assert_close(helper_model.layer(x), third.layer(x), rtol=.025, atol=.008)
+
+
+def test_puresoap_rotated_moment_cannot_explode_on_empty_variance_axis():
+    import torch
+    from fizgig.training.soap import SOAP
+    # A QR refresh can rotate the mean into an axis whose old diagonal
+    # variance was zero. This state is finite and structurally valid.
+    lr = .00025
+    p = torch.nn.Parameter(torch.zeros((2, 2)))
+    opt = SOAP([p], lr=lr, max_precond_dim=2, weight_decay=0.,
+               precondition_frequency=10)
+    opt.enable_puresoap()
+    p.grad = torch.ones_like(p)
+    opt.step()
+    state = opt.state[p]
+    state["step"] = 10
+    state["Q"] = [torch.eye(2), torch.eye(2)]
+    state["exp_avg"].copy_(torch.tensor([[.24, -.18], [0., 0.]]))
+    state["exp_avg_sq"].copy_(torch.tensor([[.2, 0.], [0., 0.]]))
+    p.grad.zero_()
+    before = p.detach().clone()
+    opt.step()
+    update = p.detach() - before
+    assert torch.isfinite(update).all()
+    assert abs(float(update[0, 1])) > 0.
+    assert float(update.abs().max()) <= lr * 1.00001
+
+
+def test_puresoap_bound_preserves_consistent_moment_update():
+    import torch
+    from fizgig.training.soap import SOAP
+    torch.manual_seed(19)
+    p = torch.nn.Parameter(torch.randn(3, 5))
+    q = torch.nn.Parameter(p.detach().clone())
+    kw = dict(lr=.00025, max_precond_dim=5, precondition_frequency=100,
+              weight_decay=.01)
+    safe, native = SOAP([p], **kw), SOAP([q], **kw)
+    safe.enable_puresoap()
+    # No QR refresh during this trajectory. The mathematical bound
+    # already holds, so the safeguard should be inactive.
+    for i in range(25):
+        g = torch.randn_like(p)
+        p.grad, q.grad = g.clone(), g.clone()
+        safe.step()
+        native.step()
+        torch.testing.assert_close(p, q, atol=1e-7, rtol=1e-6)
