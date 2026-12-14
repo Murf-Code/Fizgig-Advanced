@@ -218,3 +218,30 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(nodes.get("streamPin").checked,true);assert.equal(nodes.get("streamPin").disabled,false);
   console.log("Training memory consolidates pinning, preserves defaults, saves once and survives redraw or failure.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
+
+(()=> {
+  // Use the real stage editor functions with a minimal DOM; no duplicate editor.
+  const S={family:"krea2",state:{kind:"standard"},values:{DATASET_MEGAPIXELS:"1",MAX_TRAIN_EPOCHS:"10",OPTIMIZER_TYPE:"polaris_me",LEARNING_RATE:".02",NETWORK_DIM:"32",NETWORK_ALPHA:"32",BATCH_SIZE:"1",FAMILY_EMA:"0.98 (recommended)"}};
+  const api=new Function("S","syncInputs",cut('const STAGE_PLAN_KEY=', 'function stageLegacy(')+"return {stageToggle,stageSettingsLocked,stageSnapshot,stageRows,stageLaunchValues,stagePatchAllowed};")(S,()=>{});
+  assert.equal(api.stageSettingsLocked(),false);
+  S.values.RESOLUTION_STAGING=true;api.stageToggle(true);
+  assert.equal(S.values.RESOLUTION_STAGE_EDIT,0);
+  assert.equal(api.stageRows().length,1);
+  assert.equal(api.stageRows()[0].mp,"1");
+  S.values.RESOLUTION_STAGE_PLAN=[api.stageSnapshot()];S.values.RESOLUTION_STAGE_EDIT=-1;
+  assert.equal(api.stageSettingsLocked(),true);
+  assert.equal(api.stagePatchAllowed({NETWORK_DIM:"16"}),false);
+  assert.equal(api.stagePatchAllowed({KREA2_TRAINING_METHOD:"Global replay",BLOCKS_SWAP:"26"}),true);
+  S.values.RESOLUTION_STAGE_EDIT=1;S.values.DATASET_MEGAPIXELS=".25";
+  assert.equal(api.stageSettingsLocked(),false);
+  assert.equal(api.stageLaunchValues().DATASET_MEGAPIXELS,"1");
+  assert.equal(api.stageLaunchValues().RESOLUTION_STAGE_PLAN[1].mp,".25");
+  S.values.RESOLUTION_STAGING=false;api.stageToggle(false);
+  assert.equal(api.stageSettingsLocked(),false);
+  assert.equal(S.values.DATASET_MEGAPIXELS,"1");
+  S.values.RESOLUTION_STAGING=true;api.stageToggle(true);
+  assert.equal(api.stageSettingsLocked(),true);
+  assert.equal(S.values.RESOLUTION_STAGE_PLAN.length,1);
+  S.state.kind="finetune";assert.equal(api.stageSettingsLocked(),false);
+  console.log("Stage editor: normal Setup snapshot, shared method, locks, toggle and launch contract passed.");
+})();
