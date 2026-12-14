@@ -65,3 +65,31 @@ def test_rank_handoff_freezes_sampled_ema_not_raw():
         freeze_ema_factors(raw, state, {"adapter": []}, targets)
     with pytest.raises(ValueError, match="layout"):
         freeze_ema_factors(raw, {"shadow": [avg_a, avg_b]}, identity, targets)
+
+
+def test_schedule_free_handoff_matches_native_eval_and_parameter_order():
+    import torch
+    from fizgig.training.prodigy_plus import ProdigyPlusScheduleFree
+    from fizgig.krea2.stage_runtime import schedule_free_eval_parameters, freeze_schedule_free_factors
+    torch.manual_seed(12)
+    a = torch.nn.Parameter(torch.randn(4, 12))
+    b = torch.nn.Parameter(torch.randn(10, 4))
+    opt = ProdigyPlusScheduleFree([b, a], lr=1.0)
+    # Distinct raw train and z coordinates, independent of optimizer convergence.
+    opt.state[b]["z"] = b.detach().clone() + .25
+    opt.state[a]["z"] = a.detach().clone() - .5
+    raw = {"layer.0.weight": a.detach().clone(), "layer.1.weight": b.detach().clone()}
+    identity = {"groups": [[["layer.1.weight", [10, 4]], ["layer.0.weight", [4, 12]]]]}
+    state = opt.state_dict()
+    predicted = schedule_free_eval_parameters(raw, state, identity)
+    opt.eval()
+    torch.testing.assert_close(predicted["layer.0.weight"], a)
+    torch.testing.assert_close(predicted["layer.1.weight"], b)
+    native = {"a": raw["layer.0.weight"], "b": raw["layer.1.weight"], "alpha": torch.tensor(2.)}
+    frozen = freeze_schedule_free_factors(native, state, identity, {"layer": ("a", "b", "alpha")})
+    torch.testing.assert_close(frozen["a"], a)
+    torch.testing.assert_close(frozen["b"], b)
+    assert frozen["alpha"] == 2.
+    assert not torch.equal(native["a"], a)
+    with pytest.raises(ValueError, match="identity"):
+        schedule_free_eval_parameters(raw, state, {"groups": [[["layer.0.weight", [10, 4]], ["layer.1.weight", [4, 12]]]]})
