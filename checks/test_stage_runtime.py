@@ -234,3 +234,100 @@ def test_adapter_health_normal_zero_initialized_residual():
     b = torch.zeros(1536, 8)
     require_healthy_adapter([("a", a), ("b", b)], "fresh residual",
                             pairs=[("block.0", "a", "b", a, b, 4.)])
+
+
+@pytest.mark.parametrize("mode", ["permutation", "overlap"])
+@pytest.mark.parametrize("shape,cap", [((12, 4), 1), ((12, 4), 4), ((4, 12), 4), ((12, 4), 12)])
+def test_puresoap_centered_refresh_and_resume(mode, shape, cap):
+    import torch
+    from fizgig.training.soap import SOAP
+    torch.manual_seed(71)
+    p = torch.nn.Parameter(torch.zeros(shape))
+    kw = dict(lr=.00025, max_precond_dim=cap, precondition_frequency=3, weight_decay=0.)
+    opt = SOAP([p], **kw)
+    opt.enable_puresoap(transport=mode, skip_roundtrip=True, telemetry=True)
+    base = torch.randn(shape)
+    for i in range(11):
+        p.grad = base.clone() if i % 4 else torch.zeros_like(p)
+        opt.step()
+        st = opt.state[p]
+        if st["step"]:
+            mass = 1. - .95 ** st["step"]
+            floor = st["exp_avg"].square() / mass
+            # Raw V remains nonnegative and consistent to rounding tolerance.
+            assert torch.all(st["exp_avg_sq"] >= 0.)
+            assert torch.all(st["exp_avg_sq"] + 2e-6 * (floor + 1e-8) >= floor)
+            assert torch.isfinite(p).all()
+    assert opt.last_transport_stats["coordinates"] == p.numel()
+    q = torch.nn.Parameter(p.detach().clone())
+    restored = SOAP([q], **kw)
+    restored.enable_puresoap()
+    restored.load_state_dict(deepcopy(opt.state_dict()))
+    assert restored.puresoap_policy() == ((mode, True),)
+    for i in range(7):
+        g = torch.randn_like(p)
+        p.grad, q.grad = g.clone(), g.clone()
+        opt.step()
+        restored.step()
+        torch.testing.assert_close(p, q, rtol=0, atol=0)
+        for key in ("exp_avg", "exp_avg_sq"):
+            torch.testing.assert_close(opt.state[p][key], restored.state[q][key], rtol=0, atol=0)
+
+
+def test_puresoap_legacy_resume_keeps_guard_policy():
+    import torch
+    from fizgig.training.soap import SOAP
+    p = torch.nn.Parameter(torch.zeros(4, 8))
+    opt = SOAP([p], max_precond_dim=8)
+    opt.enable_puresoap()
+    p.grad = torch.ones_like(p)
+    opt.step()
+    state = deepcopy(opt.state_dict())
+    for g in state["param_groups"]:
+        del g["puresoap_transport"]
+        del g["puresoap_skip_roundtrip"]
+    new = SOAP([p], max_precond_dim=8)
+    new.enable_puresoap(transport="permutation", skip_roundtrip=True)
+    new.load_state_dict(state)
+    assert new.puresoap_policy() == (("guard", False),)
+
+
+@pytest.mark.parametrize("mode", ["permutation", "overlap"])
+def test_puresoap_refresh_preserves_second_moment_energy(mode):
+    import torch
+    from fizgig.training.soap import SOAP
+    torch.manual_seed(23)
+    p = torch.nn.Parameter(torch.zeros(5, 3))
+    opt = SOAP([p], max_precond_dim=5, precondition_frequency=1)
+    opt.enable_puresoap(transport=mode, skip_roundtrip=True)
+    p.grad = torch.randn_like(p)
+    opt.step()
+    s = opt.state[p]
+    s["step"] = 4
+    mass = 1. - .95 ** 4
+    s["exp_avg"].normal_()
+    s["exp_avg_sq"].copy_(s["exp_avg"].square() / mass + torch.rand_like(p))
+    energy = s["exp_avg_sq"].sum().clone()
+    mean = opt.project_back(s["exp_avg"], s)
+    opt.update_preconditioner(torch.randn_like(p), s, max_precond_dim=5,
+                             transport=mode, skip_roundtrip=True, beta=.95)
+    torch.testing.assert_close(s["exp_avg_sq"].sum(), energy, rtol=1e-5, atol=1e-6)
+    torch.testing.assert_close(opt.project_back(s["exp_avg"], s), mean, rtol=1e-5, atol=1e-6)
+    assert torch.all(s["exp_avg_sq"] >= s["exp_avg"].square() / mass - 1e-5)
+
+
+def test_puresoap_no_roundtrip_keeps_mean_in_fixed_basis():
+    import torch
+    from fizgig.training.soap import SOAP
+    p = torch.nn.Parameter(torch.zeros(5, 3))
+    opt = SOAP([p], max_precond_dim=5, precondition_frequency=100)
+    opt.enable_puresoap(transport="permutation", skip_roundtrip=True)
+    p.grad = torch.randn_like(p)
+    opt.step()
+    s = opt.state[p]
+    s["step"] = 1
+    s["exp_avg"].normal_()
+    before = s["exp_avg"].clone()
+    opt.update_preconditioner(torch.randn_like(p), s, max_precond_dim=5,
+                             transport="permutation", skip_roundtrip=True, beta=.95)
+    assert torch.equal(s["exp_avg"], before)
