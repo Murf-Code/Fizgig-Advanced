@@ -669,7 +669,7 @@ def form(desc):
     if desc.key == "krea2":
         params += [
             _row("RESOLUTION_STAGING", "Training stages", "check",
-                 "Add optional stages after your normal Setup. Training method and precision are shared."),
+                 "Add stages after initial training."),
             _row("DETAIL_CROPPING", "Detail Cropping", "check",
                  "Replace a share of whole-image steps with closer views. Works at a single resolution too. "
                  "Originals stay untouched. Use batch 1 and ordinary buckets."),
