@@ -689,8 +689,9 @@ def form(desc):
                      "Inherit keeps optimizer state. Switching starts fresh at Muon-ME 0.00045 or Polaris-ME 0.02. "
                      "Start with either optimizer and turn off Adaptive LR to switch.",
                      choices=["Inherit", "Muon-ME", "Polaris-ME"])]
-        params.append(_row("STAGE_REINFORCE", "Reinforcement (%)",
-                           hint="Share of lower-resolution steps using whole Stage 1 images instead."))
+        params.append(_row("STAGE_REINFORCE", "High-res rehearsal (%)",
+                           hint="0% = off. 10% = about 1 in 10 lower-resolution steps uses a whole Stage 1 image. More rehearsal may preserve detail but costs speed.",
+                           tip="Applies only below the initial resolution. Replaces existing steps, not extra steps; the current optimizer stays active. Detail crops are selected from the remaining steps. 100% uses only whole Stage 1 images in lower-resolution stages. Shared across stages; set before training."))
     # the on/off tiles together at the bottom of the card, under every plain box
     TILES = ("KREA2_LOSS_WATCH", "RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "VERIFY_CROPS", "CONCEPT_LOSS", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")

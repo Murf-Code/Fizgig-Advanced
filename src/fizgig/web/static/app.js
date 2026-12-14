@@ -1768,6 +1768,41 @@ function renderStagePresets(rows,readOnly){
       onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:()=>{if(stageApplyPreset(preset.id))stageEditorChanged();}}));
   }
 }
+// Expected proportions, not fixed quotas: the trainer draws a seeded
+// rehearsal decision first, then a crop decision for non-rehearsal steps.
+function stageRehearsalMix(value, cropEnabled, cropValue=50){
+  const rehearsal=Number(value??0), crop= cropEnabled?Number(cropValue??50):0;
+  if(!Number.isFinite(rehearsal)||rehearsal<0||rehearsal>100||
+     !Number.isFinite(crop)||crop<0||crop>100)return null;
+  return {rehearsal,whole:(100-rehearsal)*(1-crop/100),crop:(100-rehearsal)*crop/100};
+}
+function stageExpectedMP(mp,initial,rehearsal){
+  return mp<initial?mp+(initial-mp)*rehearsal/100:mp;
+}
+function renderStageRehearsal(rows,mix){
+  const host=$("stageRehearsalMix"), slider=$("stageRehearsalSlider");
+  if(!host)return;
+  if(slider&&mix)slider.value=String(mix.rehearsal);
+  const sig=JSON.stringify([rows[0]?.mp,mix]);
+  if(host.dataset.signature===sig)return;
+  host.dataset.signature=sig;host.replaceChildren();
+  if(!mix){
+    host.append(el("span",{class:"field-hint",text:"Enter a percentage from 0 to 100."}));return;
+  }
+  const {rehearsal,whole,crop}=mix;
+  const fmt=n=>Number(n.toFixed(1))+"%";
+  const bar=el("div",{class:"stage-rehearsal-bar","aria-hidden":"true"});
+  const legend=el("div",{class:"stage-rehearsal-legend"});
+  for(const [kind,label,value] of [["lower","Stage MP · whole",whole],["crop","Stage MP · crop",crop],
+    ["high",Number(rows[0]?.mp)+" MP · rehearsal",rehearsal]]){
+    if(kind==="crop"&&!crop)continue;
+    const part=el("span",{class:"stage-rehearsal-segment "+kind});
+    part.style.width=value+"%";bar.append(part);
+    legend.append(el("span",{class:"stage-rehearsal-key "+kind},el("i",{}),el("span",{text:label+" "+fmt(value)})));
+  }
+  const status=rehearsal===0?"Off · no high-res rehearsal":rehearsal===100?"All steps at initial MP · no resolution savings":"Mix in earlier detail · more pixels per step";
+  host.append(el("strong",{class:"stage-rehearsal-status",text:status}),bar,legend);
+}
 function renderStagePreview() {
   const host=$("resolutionStagePreview");
   if(!host)return;
@@ -1790,8 +1825,9 @@ function renderStagePreview() {
   const saved=live?rows:S.values[STAGE_PLAN_KEY];
   const reinforceSlot=$("f_STAGE_REINFORCE")?.closest(".training-core-slot");
   if(reinforceSlot)reinforceSlot.hidden=!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
-  const reinforcement=Math.min(100,Math.max(0,Number(S.values.STAGE_REINFORCE)||0))/100;
-  const sig=JSON.stringify([rows,edit,readOnly,reinforcement,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,
+  const mix=stageRehearsalMix(S.values.STAGE_REINFORCE,!!S.values.DETAIL_CROPPING,S.values.DETAIL_PERCENT);
+  renderStageRehearsal(rows,mix);
+  const sig=JSON.stringify([rows,edit,readOnly,mix,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,
     live&&[live.active,live.edit,live.pending,live.message,live.edit==null?liveStageProgress(rows,live.active):null]]);
   if(host.dataset.signature===sig)return;
   host.dataset.signature=sig;host.replaceChildren();
@@ -1812,12 +1848,15 @@ function renderStagePreview() {
     const select=()=>{if(stageBegin(i))stageEditorChanged();};
     const heading=!editable?el("strong",{text:name}):el("button",{type:"button",class:"resolution-stage-select",text:name,title:"Edit "+name,"aria-pressed":String(active),onclick:select});
     const status=live?(i<live.active-1?"✓ Complete":i===live.active-1?"Training":active?"Editing":"Upcoming"):(active?"Editing":"");
-    const ratio=first>0&&Number(s.mp)>0?Math.min(1,Number(s.mp)/first):0;
-    const delta=first>0?Math.round(100*(1-Number(s.mp)/first)):0;
+    const effective=mix?stageExpectedMP(Number(s.mp),first,mix.rehearsal):Number(s.mp);
+    const ratio=first>0&&effective>0?Math.min(1,effective/first):0;
+    const delta=first>0&&mix?Math.round(100*(1-effective/first)):0;
+    const mixed=!!(mix&&mix.rehearsal>0&&Number(s.mp)<first);
     const main=el("div",{class:"resolution-stage-row"+(active||live&&i===live.active-1?" active":"")+(editable?" selectable":"")},
       el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-editing",text:status})),
       el("div",{class:"resolution-stage-line resolution-stage-metric-line"},stageMetricRow(s,rows[i-1]),
-        el("span",{class:"resolution-stage-saving",text:delta>0?"↓ "+delta+"% pixels":""})));
+        el("span",{class:"resolution-stage-saving",text:mixed?"~"+Number(effective.toFixed(3))+" MP avg"+(delta>0?" · ↓ "+delta+"% pixels":""):delta>0?"↓ "+delta+"% pixels":"",
+          title:"Expected nominal pixels per image, including high-res rehearsal; not a wall-clock estimate"})));
     if(editable)main.addEventListener("click",e=>{if(!e.target.closest("button"))select();});
     if(live&&i===live.active-1){
       const bar=el("div",{class:"resolution-stage-track",title:"Current stage progress"});
@@ -1825,7 +1864,7 @@ function renderStagePreview() {
       fill.style.width=(liveStageProgress(rows,live.active)*100)+"%";bar.append(fill);main.append(bar);
     }
     if(active&&(!live||live.edit!=null)){
-      const bar=el("div",{class:"resolution-stage-track",title:"Image pixel count relative to initial training, not wall-clock time"});
+      const bar=el("div",{class:"resolution-stage-track",title:"Expected pixel count relative to initial training, including rehearsal; not wall-clock time"});
       const fill=el("div",{class:"resolution-stage-fill"});fill.style.width=(ratio*100)+"%";bar.append(fill);
       main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr+(s.adaptive?" · Adaptive":""),title:s.args||"Default optimizer arguments"})));
     }
@@ -1859,8 +1898,8 @@ function renderStagePreview() {
     actions.append(message);host.append(actions);
     if(live.edit!=null)host.append(el("span",{class:"resolution-stage-shared",text:"Live edits keep the total epoch count fixed."}));
   }
-  if(total>0&&total<=10000&&first>0&&rows.every(valid)){
-    const workload=rows.reduce((a,s,i)=>a+Number(s.epochs)*(i&&Number(s.mp)<first?Number(s.mp)*(1-reinforcement)+first*reinforcement:Number(s.mp)),0);
+  if(mix&&total>0&&total<=10000&&first>0&&rows.every(valid)){
+    const workload=rows.reduce((a,s)=>a+Number(s.epochs)*stageExpectedMP(Number(s.mp),first,mix.rehearsal),0);
     const savedPixels=Math.round(100*(1-workload/(total*first)));
     host.append(el("div",{class:"resolution-stage-line resolution-stage-total"},
       el("strong",{text:total+" epochs · "+rows.length+" stages"}),el("span",{class:"resolution-stage-saving",
@@ -2673,7 +2712,9 @@ function renderRow(r, compactSection = false) {
       other.style.display = "none";
       input._other = other;
     } else {
-      input = el("input", {type: "text", id: "f_" + r.key, oninput: (e) => set(e.target.value)});
+      input = el("input", {type: r.key==="STAGE_REINFORCE"?"number":"text", id: "f_" + r.key,
+        ...(r.key==="STAGE_REINFORCE"?{min:0,max:100,step:"any","aria-label":"High-res rehearsal percentage"}:{}),
+        oninput: (e) => set(e.target.value)});
       input.value = v ?? "";
     }
     const lab = el("span", {class: "field-label", text: compactHelp ? "" : r.label + ":"});
@@ -2687,6 +2728,14 @@ function renderRow(r, compactSection = false) {
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
     const row = el("div", {class: "field-row"}, lab, input);
+    if(r.key==="STAGE_REINFORCE"){
+      const slider=el("input",{id:"stageRehearsalSlider",type:"range",min:0,max:100,step:1,
+        value:String(Number(v)||0),"aria-label":"High-res rehearsal percentage",oninput:e=>{
+          if(input.disabled||input.inert||wrap.closest("[inert]"))return;
+          input.value=e.target.value;set(input.value);
+        }});
+      row.append(el("div",{class:"stage-rehearsal-controls"},slider,input));
+    }
     if (input._other) row.append(input._other);
     let upStatus = null;
     if (r.kind === "path" || r.kind === "folder") {
@@ -2749,6 +2798,7 @@ function renderRow(r, compactSection = false) {
   if (link && !compactHelp) wrap.append(el("div", {class: "field-hint"}, link));
   if (r.warn) wrap.append(el("div", {class: "field-hint tc-warn"}, r.warn, r.warn_link ? el("a", {class: "inline-link",
     target: "_blank", rel: "noopener", href: r.warn_link, text: " Best values: the Reddit discussion →"}) : ""));
+  if(r.key==="STAGE_REINFORCE")wrap.append(el("div",{id:"stageRehearsalMix",class:"stage-rehearsal-mix"}));
   if (compactHelp) wrap.append(compactHelp.box);
   if (explain) wrap.append(explain.box);
   return wrap;

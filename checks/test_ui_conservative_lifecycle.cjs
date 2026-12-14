@@ -392,3 +392,18 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(api.stageBegin(2),false);
   console.log("Live stage add/remove: split, transfer, immutable started stages, fixed clock and pending lock passed.");
 })();
+
+
+(()=>{
+  const api=new Function(cut("function stageRehearsalMix(","function renderStageRehearsal(")+"return {stageRehearsalMix,stageExpectedMP};")();
+  assert.deepEqual(api.stageRehearsalMix(0,false),{rehearsal:0,whole:100,crop:0});
+  assert.deepEqual(api.stageRehearsalMix(10,true,50),{rehearsal:10,whole:45,crop:45});
+  assert.deepEqual(api.stageRehearsalMix(100,true,50),{rehearsal:100,whole:0,crop:0});
+  assert.equal(api.stageRehearsalMix(101,false),null);
+  assert.equal(api.stageRehearsalMix("bad",false),null);
+  assert.equal(api.stageExpectedMP(.5,1,10),.55);
+  assert.equal(api.stageExpectedMP(.25,1,20),.4);
+  assert.equal(api.stageExpectedMP(1,1,100),1);
+  assert.equal(api.stageExpectedMP(.25,1,100),1);
+  console.log("High-res rehearsal: endpoints, crop share and nominal pixel estimates passed.");
+})();
