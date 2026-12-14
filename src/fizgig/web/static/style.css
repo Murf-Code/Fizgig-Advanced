@@ -8632,3 +8632,12 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 .resolution-stage-shared{font-size:11px;opacity:.72}
 
 .resolution-run-stages{padding:5px 0}
+
+/* Staged training's live editor: compact, uses the existing modal surface. */
+.resolution-stage-dialog { max-width: min(540px, 94vw); max-height: 85vh; overflow: auto; padding: 16px; border: 1px solid var(--border, #555); border-radius: 12px; background: var(--panel, #17161b); color: var(--text, #eee); }
+.resolution-stage-dialog::backdrop { background: rgba(0,0,0,.55); }
+.resolution-stage-dialog .resolution-stage-list { margin: 12px 0; }
+.resolution-stage-dialog .resolution-stage-row label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.resolution-stage-dialog .resolution-stage-row input, .resolution-stage-dialog .resolution-stage-row select { width: 100%; min-width: 0; box-sizing: border-box; }
+.resolution-stage-edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.resolution-stage-dialog > .resolution-stage-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
