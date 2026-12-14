@@ -1977,9 +1977,25 @@ def _continue_point(rec, *, directory_entries=None):
         of = int(str(total_epochs(values) or "0").strip())
     except ValueError:
         of = 0
-    return {"kind": "state", "path": path, "done": state_epochs_done(path, int(m.group(1))), "of": of,
-            "key": "MAX_TRAIN_EPOCHS",
-            "unit": "epoch"}
+    done = state_epochs_done(path, int(m.group(1)))
+    point = {"kind": "state", "path": path, "done": done, "of": of,
+             "key": "MAX_TRAIN_EPOCHS", "unit": "epoch"}
+    try:
+        with open(os.path.join(path, "training_state.json"), encoding="utf-8") as f:
+            header = json.load(f)
+        stages = (header.get("resolution_recipe") or {}).get("stages") or []
+        if len(stages) > 1:
+            from fizgig.krea2.resolution_staging import at_epoch
+            point["done"] = int(header["epoch"])
+            point["of"] = sum(s["epochs"] for s in stages)
+            if point["done"] < point["of"]:
+                index, spec = at_epoch(stages, point["done"])
+                point.update(stage=index + 1, stages=len(stages),
+                             stage_done=point["done"] - sum(s["epochs"] for s in stages[:index]),
+                             stage_epochs=spec["epochs"])
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return point
 
 
 def state_epochs_done(path, named):
@@ -2170,11 +2186,13 @@ def _startup_offer():
     pt = _continue_point(rec)
     queued = len(webqueue.status()["items"])
     can = bool(pt and (not pt["of"] or pt["done"] < pt["of"]))
-    if not can and not queued:
+    staged = bool((rec.get("values") or {}).get("RESOLUTION_STAGING"))
+    if not can and not queued and not (staged and pt is None):
         save_state({"interrupted": ""})
         return None
     return {"id": rid, "lora": str(rec.get("lora") or ""), "can_continue": can, "done": pt["done"] if pt else 0,
-            "of": pt["of"] if pt else 0, "unit": pt["unit"] if pt else "epoch", "queued": queued}
+            "of": pt["of"] if pt else 0, "unit": pt["unit"] if pt else "epoch", "queued": queued,
+            **({k: pt[k] for k in ("stage", "stages", "stage_done", "stage_epochs") if k in pt} if pt else {})}
 
 
 def _startup_done():
