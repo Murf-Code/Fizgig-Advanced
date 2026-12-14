@@ -8621,6 +8621,8 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #tab-training #trainingForm > #sec-core-staging > .card-content{grid-template-columns:minmax(0,1fr)}
 #tab-training #sec-core-learning .training-core-slot[data-training-key="RESOLUTION_STAGING"]{grid-column:1/-1}
 #sec-core-staging[hidden]{display:none!important}
+#tab-training #sec-core-staging > .resolution-stage-header{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.resolution-stage-header-hint{font-size:11px;font-weight:400;opacity:.72}
 #resolutionStagePreview > .btn{justify-self:start}
 /* Compact normal-Setup resolution stage snapshots. */
 #resolutionStagePreview[hidden]{display:none!important}

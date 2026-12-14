@@ -1646,7 +1646,8 @@ function renderStagePreview() {
   const pretty=s=>({muon_me:"Muon-ME",polaris_me:"Polaris-ME"}[s.optimizer]||s.optimizer);
   const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
   const body=el("div",{class:"resolution-stage-list"});
-  host.append(el("div",{class:"resolution-stage-shared",text:readOnly?"Saved training stages":"Select a stage to edit its Setup above"}));
+  const hint=$("resolutionStageHeaderHint");
+  if(hint)hint.textContent=readOnly?"Saved training stages":"Select a stage to edit";
   for(const [i,s] of rows.entries()){
     const active=!readOnly&&stageSelected()===i;
     const name=i===0?"Initial training":"Stage "+(i+1);
@@ -1685,8 +1686,6 @@ function renderStagePreview() {
       el("strong",{text:total+" epochs · "+rows.length+" stages"}),el("span",{class:"resolution-stage-saving",
       text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; not a time estimate"})));
   }
-  host.append(el("span",{class:"resolution-stage-shared",text:"Shared across stages: training method · precision · other settings",
-    title:"EMA and rank are captured per stage. A rank change freezes earlier factors and starts a fresh residual; exported rank accumulates. Batch can change in Standard BF16/INT8 whole-image runs; precision remains shared. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."}));
 }
 
 function trainingUiSections(sections) {
@@ -1839,7 +1838,9 @@ function buildTrainingBento(host,strip,links) {
   }
   if(S.family==="krea2"){
     const body=el("div",{class:"card-content"}), card=el("div",{class:"section-card training-core-card",id:"sec-core-staging",hidden:!stageEnabled(),"data-training-core":"staging"},
-      el("div",{class:"card-title",text:"Training stages"}),body);
+      el("div",{class:"card-title resolution-stage-header",
+        title:"Training method, precision and other non-stage settings are shared. EMA, rank and batch can vary by stage where supported. A rank change freezes earlier factors and starts a fresh residual; exported rank accumulates. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."},
+        el("span",{text:"Training stages"}),el("span",{id:"resolutionStageHeaderHint",class:"resolution-stage-header-hint",text:"Select a stage to edit"})),body);
     if($("f_RESOLUTION_STAGING")){
       trainingCoreSlot(host,"STAGE_REINFORCE",body);
       body.append(el("div",{id:"resolutionStagePreview",hidden:true}));
