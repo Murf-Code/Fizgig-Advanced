@@ -1102,6 +1102,8 @@ def form(desc):
     where = {k: (g, label) for g, label, keys in ROW_GROUPS for k in keys}
     for sec in sections:                     # each grouped row says its box
         for r in sec["rows"]:
+            if desc.key == "krea2" and r and r["key"] in _GRADIENT_ONLY:
+                r["gradient_only"] = True
             if r and r["key"] in where:
                 r["group"], r["group_label"] = where[r["key"]]
     return {"sections": sections, "presets": [{"name": n, "values": dict(v)} for n, v in (desc.presets or ())]}
@@ -1501,6 +1503,16 @@ def _uncaptioned(folder, ext):
                and os.path.splitext(n)[0] not in caps)
 
 
+_GRADIENT_ONLY = frozenset({"OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE",
+                     "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX",
+                     "POLORA_MAGNITUDE", "POLORA_CURVATURE", "POLORA_COMPILE",
+                     "PURESOAP_BOUND", "FAMILY_EMA", "FAMILY_EMA_CPU", "LR_SCHEDULER", "LR_WARMUP_STEPS",
+                     "ADAPTIVE_LR_ON_VAL", "GRADIENT_ACCUMULATION", "MAX_GRAD_NORM",
+                     "INT8_ROTATED_BACKWARD", "KREA2_PER_IMAGE_LR",
+                     "KREA2_SELECTIVE_BLOCK_CHECK", "KREA2_SELECTIVE_COMPENSATION",
+                     "KREA2_DIRECTION_EDIT", "KREA2_DIRECTION_TARGET_TAGS"})
+
+
 def latent_forge_selected(desc, values):
     return desc.key == "krea2" and str((values or {}).get("KREA2_TRAINING_METHOD", "")).strip().lower() in ("latent forge", "latent_forge")
 
@@ -1516,13 +1528,7 @@ def latent_forge_state(desc, values, **context):
     hidden = set(ordinary["hidden"])
     method_keys = {o.key for o in desc.options if o.key.startswith("LF_")}
     hidden.difference_update(method_keys)
-    gradient_only = {"OPTIMIZER_TYPE", "OPTIMIZER_ARGS", "LEARNING_RATE",
-                     "ADAPTIVE_LR", "ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX",
-                     "POLORA_MAGNITUDE", "POLORA_CURVATURE", "POLORA_COMPILE",
-                     "PURESOAP_BOUND", "FAMILY_EMA", "LR_SCHEDULER", "LR_WARMUP_STEPS",
-                     "ADAPTIVE_LR_ON_VAL", "GRADIENT_ACCUMULATION", "MAX_GRAD_NORM",
-                     "INT8_ROTATED_BACKWARD", "KREA2_PER_IMAGE_LR",
-                     "KREA2_SELECTIVE_BLOCK_CHECK", "KREA2_SELECTIVE_COMPENSATION"}
+    gradient_only = _GRADIENT_ONLY
     hidden.update(gradient_only)
     shared = {"KREA2_TRAINING_METHOD", "LORA_OUTPUT_DIR", "LORA_NAME",
               "DATASET_MEGAPIXELS", "NETWORK_DIM", "NETWORK_ALPHA",

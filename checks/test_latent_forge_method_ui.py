@@ -19,6 +19,10 @@ def test_method_visibility_and_no_conventional_value_coercion():
     assert keys.isdisjoint(hidden)
     assert {"OPTIMIZER_TYPE","LEARNING_RATE","FAMILY_EMA","GRADIENT_ACCUMULATION","MAX_GRAD_NORM"}<=hidden
     assert {"KREA2_TRAINING_METHOD","LORA_OUTPUT_DIR","LORA_NAME","DATASET_MEGAPIXELS","NETWORK_DIM","NETWORK_ALPHA","FAMILY_PRECISION","BLOCKS_SWAP","SEED","MAX_TRAIN_EPOCHS","BATCH_SIZE"}.isdisjoint(hidden)
+    marked = {r["key"] for section in form.form(KREA2)["sections"] for r in section["rows"]
+              if r and r.get("gradient_only")}
+    assert {"FAMILY_EMA", "FAMILY_EMA_CPU", "OPTIMIZER_TYPE", "ADAPTIVE_LR",
+            "KREA2_DIRECTION_EDIT", "KREA2_DIRECTION_TARGET_TAGS"} <= marked <= hidden
     assert state["force"]=={} and state["latent_forge"] and values==before
     assert state["vram_plan"]["unavailable"]
     for mode in ("Standard","Global replay"):

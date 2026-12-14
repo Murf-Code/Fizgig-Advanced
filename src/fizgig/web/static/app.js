@@ -1777,6 +1777,7 @@ function renderSections(tab, host) {
     for (const r of sec.rows) {
       if (r && r.place) continue;                     // a placed row is drawn elsewhere
       const row = renderRow(r, tab === "training" && COMPACT_TRAINING_SECTIONS.has(sec.id));
+      if (r?.gradient_only) row.dataset.gradientOnly = "true";
       if (r && r.timestep_map) {
         body.append(el("div", {class: "timestep-map-row"}, row, buildTimestepMap(r.timestep_map)));
         continue;
@@ -1830,6 +1831,7 @@ function renderSections(tab, host) {
   }
   if (tab === "training") {
     buildTrainingBento(host,identity,links);
+    syncLatentForgeMethodUI();
     // Preserve the original field and its handlers; only its UI home changes.
     S.outputDirectoryRow=host.querySelector('.form-row[data-key="LORA_OUTPUT_DIR"]');
     if(S.outputDirectoryRow){
@@ -2925,6 +2927,7 @@ function onValue(r, val) {
   const prev = S.values[r.key];
   if (r.key === "OPTIMIZER_TYPE" && (prev !== val || wasVesper)) rememberOptimizerArgs(S.values);
   S.values[r.key] = val;
+  if (r.key === "KREA2_TRAINING_METHOD") syncLatentForgeMethodUI();
   if (BUCKET_MODE_KEYS.includes(r.key)) {
     normalizeBucketModes(r.key);
     syncInputs(BUCKET_MODE_KEYS);
@@ -4271,6 +4274,15 @@ async function queueLatentForgeResearch(){
 function syncLatentForgeMethodUI(){
   const on=latentForgeMethodSelected(), actions=$("latentForgeMethodActions");
   if(actions)actions.hidden=!on;
+  // Apply the schema immediately, including on a restored draft before the server replies.
+  // Ordinary form reconciliation restores only rows valid for the selected optimizer.
+  if(on){
+    for(const row of document.querySelectorAll('.form-row[data-gradient-only="true"]')){
+      row.style.display="none";
+    }
+    trainingCoreSync();
+    trainingSettingsLinks();
+  }
   const card=$("sec-core-learning"),title=card?.querySelector(":scope > .card-title");
   if(title)title.textContent=on?"Training method — Latent Forge":"Optimizer & learning rate";
   // Preserve the normal Setup cards and settings dialogs. Start/Queue remain
