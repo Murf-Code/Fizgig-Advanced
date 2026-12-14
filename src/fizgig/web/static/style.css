@@ -8616,6 +8616,12 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
   #progressiveDialog .modal-footer { flex-wrap:wrap; }
 }
 
+/* Training stages is a normal Setup option; the plan only occupies space when enabled. */
+#tab-training #trainingForm > #sec-core-staging{grid-column:1/-1}
+#tab-training #trainingForm > #sec-core-staging > .card-content{grid-template-columns:minmax(0,1fr)}
+#tab-training #sec-core-parameters .training-core-slot[data-training-key="RESOLUTION_STAGING"]{grid-column:1/-1}
+#sec-core-staging[hidden]{display:none!important}
+#resolutionStagePreview > .btn{justify-self:start}
 /* Compact normal-Setup resolution stage snapshots. */
 #resolutionStagePreview[hidden]{display:none!important}
 #resolutionStagePreview{display:grid;gap:6px}
