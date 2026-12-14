@@ -93,3 +93,55 @@ def test_schedule_free_handoff_matches_native_eval_and_parameter_order():
     assert not torch.equal(native["a"], a)
     with pytest.raises(ValueError, match="identity"):
         schedule_free_eval_parameters(raw, state, {"groups": [[["layer.0.weight", [10, 4]], ["layer.1.weight", [4, 12]]]]})
+
+
+def test_repeated_rank_handoffs_and_composite_preview_strength(tmp_path):
+    import torch
+    from types import SimpleNamespace
+    from safetensors import safe_open
+    from fizgig.families.lora import FamilyLoRA, TRAINABLE
+    from fizgig.families.registry import FAMILIES
+    from fizgig.krea2.stage_runtime import FROZEN_ADAPTER
+
+    torch.manual_seed(37)
+    driver = SimpleNamespace(description=FAMILIES["zimage"],
+                             lora_target_names=lambda model: ["layer"])
+    base = torch.nn.Linear(12, 10, bias=False)
+    original = base.weight.detach().clone()
+    def fresh(rank, alpha):
+        model = torch.nn.Module()
+        model.layer = torch.nn.Linear(12, 10, bias=False)
+        with torch.no_grad():
+            model.layer.weight.copy_(original)
+        net = FamilyLoRA(model, driver)
+        net.add_trainable(rank, alpha)
+        return model, net
+
+    x = torch.randn(5, 12)
+    first, a = fresh(8, 4)
+    with torch.no_grad():
+        a.wrapped["layer"].adapters[TRAINABLE][1].weight.normal_(std=.1)
+    before = first.layer(x).detach()
+    second, b = fresh(2, 6)
+    b.attach_stage_frozen([a.state_dict(torch.float32)])
+    torch.testing.assert_close(second.layer(x), before, rtol=.02, atol=.005)
+    with torch.no_grad():
+        b.wrapped["layer"].adapters[TRAINABLE][1].weight.normal_(std=.1)
+    before = second.layer(x).detach()
+    third, c = fresh(4, 2)
+    c.attach_stage_frozen([b.stage_frozen_state, b.state_dict(torch.float32)])
+    torch.testing.assert_close(third.layer(x), before, rtol=.02, atol=.005)
+    assert c.wrapped["layer"].adapters[FROZEN_ADAPTER][0].weight.shape[0] == 10
+    c.set_preview_multiplier(0.)
+    torch.testing.assert_close(third.layer(x), base(x))
+    c.set_preview_multiplier(.5)
+    torch.testing.assert_close(third.layer(x), base(x) + .5*(before-base(x)), rtol=.02, atol=.005)
+    c.set_preview_multiplier(1.)
+    torch.testing.assert_close(third.layer(x), before, rtol=.02, atol=.005)
+    assert all(not p.requires_grad for p in c.wrapped["layer"].adapters[FROZEN_ADAPTER].parameters())
+    path = str(tmp_path / "combined.safetensors")
+    c.save(path, {"ss_network_dim": "4", "ss_network_alpha": "2"})
+    with safe_open(path, framework="pt") as f:
+        assert f.metadata()["ss_network_dim"] == "14"
+        assert f.metadata()["ss_network_alpha"] == "14"
+        assert f.get_tensor(c._keys("layer")[0]).shape == (14, 12)
