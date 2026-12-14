@@ -220,3 +220,34 @@ def test_legacy_switch_recipe_resume_is_semantic():
         dict(migrated["stages"][1], lr=.001)]))
     assert staging.compatible(legacy, dict(stages=[legacy["stages"][0],
         dict(migrated["stages"][1], epochs=9)]))
+
+
+def test_detail_crop_rejects_same_stem_before_writing(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    for ext in (".png", ".jpg"):
+        Image.new("RGB", (32, 32), "white").save(source / ("wolf" + ext))
+    (source / "wolf.txt").write_text("wolf")
+    target = tmp_path / "crops"
+    cfg = dict(sources=[dict(folder=str(source), target=str(target), mp=.5, ext=".txt")],
+               stages=[dict(mp=1)], rare=False, verify=False)
+    plan = tmp_path / "views.json"
+    plan.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="Ambiguous detail crop destination"):
+        crops.prepare(plan)
+    assert not target.exists()
+
+
+def test_resolution_cache_key_collision_and_repeat():
+    from types import SimpleNamespace as NS
+
+    def manager(path):
+        item = NS(item_key="wolf", latent_cache_path=path)
+        return NS(bucket_batch_indices=[(0, 0), (0, 0)], buckets={0: [item]})
+
+    first, second = manager("a"), manager("b")
+    group = NS(datasets=[NS(batch_manager=first)])
+    assert staging.index_view(group) == {"wolf": (first, 0)}
+    group.datasets.append(NS(batch_manager=second))
+    with pytest.raises(ValueError, match="Ambiguous resolution cache key"):
+        staging.index_view(group)
