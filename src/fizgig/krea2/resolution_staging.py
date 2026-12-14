@@ -11,7 +11,7 @@ def explicit_rows(values):
     rows = values.get(PLAN_KEY)
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_STAGES:
         raise ValueError("Lock in at least one valid stage (maximum 64).")
-    from fizgig.krea2.stage_runtime import ema_recipe, rank_recipe
+    from fizgig.krea2.stage_runtime import ema_recipe, rank_recipe, batch_recipe
     out = []
     for i, row in enumerate(rows, 1):
         if not isinstance(row, dict):
@@ -37,7 +37,8 @@ def explicit_rows(values):
                          row.get("ema_cpu", values.get("FAMILY_EMA_CPU", False)))
         rank = rank_recipe(row.get("rank", values.get("NETWORK_DIM") or 32),
                            row.get("alpha", values.get("NETWORK_ALPHA") or 32))
-        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip(), ema=ema, rank=rank))
+        batch = batch_recipe(row.get("batch", values.get("BATCH_SIZE") or 1))
+        out.append(dict(mp=mp, epochs=int(length), optimizer=opt, lr=lr, args=args.strip(), ema=ema, rank=rank, batch=batch))
     if sum(s['epochs'] for s in out) > 10000:
         raise ValueError("Choose at most 10000 total epochs.")
     return out
@@ -52,7 +53,7 @@ def first_stage_values(values):
                   OPTIMIZER_TYPE=first['optimizer'], LEARNING_RATE=str(first['lr']), OPTIMIZER_ARGS=first['args'])
     from fizgig.krea2.stage_runtime import EMA_LABELS
     result.update(FAMILY_EMA=EMA_LABELS[first["ema"][0]], FAMILY_EMA_CPU=first["ema"][1],
-                  NETWORK_DIM=str(first["rank"][0]), NETWORK_ALPHA=f"{first['rank'][1]:g}")
+                  NETWORK_DIM=str(first["rank"][0]), NETWORK_ALPHA=f"{first['rank'][1]:g}", BATCH_SIZE=str(first["batch"]))
     if 'megapixels' in result:
         result['megapixels'] = first['mp']
     return result
@@ -80,6 +81,8 @@ def explicit_schedule(values):
             stage["ema"] = row["ema"]
         if row["rank"] != previous["rank"]:
             stage["rank"] = row["rank"]
+        if row["batch"] != previous["batch"]:
+            stage["batch"] = row["batch"]
         result.append(stage)
         previous = row
     return result
@@ -167,15 +170,33 @@ def validate_rank_changes(inputs, stages):
         raise ValueError("Rank changes require Standard LoRA, constant LR, Adaptive LR off, and a non-Vesper optimizer.")
 
 
+def validate_batch_changes(desc, inputs, stages):
+    from fizgig.families import launch as run
+    from fizgig.krea2.stage_runtime import batch_recipe
+    initial = batch_recipe(inputs.get("BATCH_SIZE") or 1)
+    if initial == 1 and not any(s.get("batch", 1) > 1 for s in stages):
+        return
+    method = str(inputs.get("KREA2_TRAINING_METHOD") or
+                 (inputs.get("FAMILY_OPTIONS") or {}).get("training_method") or "Standard").lower()
+    if (inputs.get("DETAIL_CROPPING") or float(inputs.get("STAGE_REINFORCE") or 0) or
+            "replay" in method or run.precision_key(desc, inputs.get("FAMILY_PRECISION")) not in ("bf16", "int8") or
+            inputs.get("ADAPTIVE_LR") or inputs.get("LR_SCHEDULER", "constant") != "constant" or
+            run.holdout_on(inputs) or inputs.get("VALIDATION_LOSS") or inputs.get("VALIDATION_EARLY_STOP") or
+            "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower() or
+            str(inputs.get("LR_WARMUP_STEPS") or "0") not in ("0", "0.0") or
+            run.batch_size(desc, {**inputs, "BATCH_SIZE": "2"}) != 2):
+        raise ValueError("Staged batch >1 requires Standard BF16/INT8 LoRA, fixed constant LR, no warmup or adaptive LR, validation off, and no mixed-resolution crops/reinforcement or single-image-only features.")
+
+
 def plan_views(desc, inputs, plan, train):
     import json
     import os
     import re
     from fizgig.families import launch as run
 
-    if (str(inputs.get("BATCH_SIZE") or "1") != "1" or run.stage_mp(desc, inputs)
+    if (run.stage_mp(desc, inputs)
             or not (run.caches(desc, inputs) or inputs.get("RESUME_TRAINING") or inputs.get("resuming"))):
-        raise ValueError("Use batch 1 with caching and turn off Start at a smaller size.")
+        raise ValueError("Use caching and turn off Start at a smaller size.")
     if any(inputs.get(k) for k in ("FAMILY_EDIT", "FAMILY_SLIDER", "FAMILY_FT", "SMART_BUCKETING",
                                    "BALANCE_BUCKETS", "KREA2_AUTO_RECAPTION", "smart_bucketing", "balance_buckets")):
         raise ValueError("Use standard LoRA with ordinary buckets and fixed source captions.")
@@ -219,11 +240,27 @@ def plan_views(desc, inputs, plan, train):
     if any("ema" in stage or "rank" in stage for stage in stages) and not on_demand:
         raise ValueError("Per-stage EMA and rank changes require the staged web runner.")
     validate_rank_changes(inputs, stages)
+    validate_batch_changes(desc, inputs, stages)
+    if not on_demand and (str(inputs.get("BATCH_SIZE") or "1") != "1" or any("batch" in s for s in stages)):
+        raise ValueError("Per-stage batching requires the staged web runner.")
     if on_demand:
-        from fizgig.krea2.stage_runtime import ema_recipe, ema_at, rank_recipe, rank_at
+        from fizgig.krea2.stage_runtime import ema_recipe, ema_at, rank_recipe, rank_at, batch_recipe, batch_at
         cfg["initial_ema"] = ema_recipe(inputs.get("FAMILY_EMA", "0.98"), inputs.get("FAMILY_EMA_CPU"))
         cfg["initial_rank"] = rank_recipe(inputs.get("NETWORK_DIM") or 32, inputs.get("NETWORK_ALPHA") or 32)
         active = at_epoch(stages, completed)[0]
+        cfg["initial_batch"] = batch_recipe(inputs.get("BATCH_SIZE") or 1)
+        batch = batch_at(stages, active, cfg["initial_batch"])
+        cfg["active_batch"] = batch
+        if batch > 1:
+            mp = stages[active]["mp"]
+            cfg["primary_mp"] = mp
+            suffix = "" if mp == stages[0]["mp"] else f"-whole-{mp:g}"
+            file = root + f"_batch{batch}_{mp:g}.toml"
+            active_inputs = {**inputs, "megapixels": mp, "BATCH_SIZE": str(batch)}
+            plan.files.append((file, run.dataset_toml(desc, active_inputs, suffix)))
+            train[train.index("--dataset_config")+1] = file
+            for kind in ("latents", "text"):
+                plan.stages.append(run.Stage(f"Cache active {mp:g} MP · {kind}", run.cache_command(desc, active_inputs, kind, file)))
         rank, alpha = rank_at(stages, active, cfg["initial_rank"])
         for flag, value in (("--network_dim", str(rank)), ("--network_alpha", str(alpha))):
             if flag in train:
@@ -239,7 +276,7 @@ def plan_views(desc, inputs, plan, train):
                 del train[idx:idx+2]
         if decay != "Off" and str(inputs.get("OPTIMIZER_TYPE")).lower() != "prodigyplus":
             train.extend(["--ema_decay", decay, "--ema_device", "cpu" if cpu else "gpu"])
-    grids = [at_epoch(stages, completed)[1]["mp"]] if on_demand else list(dict.fromkeys(s["mp"] for s in stages))
+    grids = ([] if cfg.get("primary_mp") is not None else [at_epoch(stages, completed)[1]["mp"]]) if on_demand else list(dict.fromkeys(s["mp"] for s in stages))
     train[train.index("--max_train_epochs")+1] = str(total)
     path = root + "_views.json"
     train.extend(["--resolution_plan", path])
@@ -296,6 +333,8 @@ def index_view(group):
 
 
 def select_view(cfg, stage, epoch, step, seed):
+    if cfg.get("primary_mp") is not None:
+        return None  # the native bucket sampler is already at the active resolution and batch
     import random
     rng = random.Random(f"{seed}:{epoch}:{step}")
     if stage["mp"] < cfg["stages"][0]["mp"] and rng.random()*100 < cfg["reinforce"]:
