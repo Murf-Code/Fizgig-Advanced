@@ -334,3 +334,16 @@ def test_native_batch_stage_plan(tmp_path):
     import toml
     assert toml.load(args[args.index("--dataset_config")+1])["general"]["batch_size"] == 2
     assert len(plan.stages) == 2
+
+
+def test_training_method_and_stages_are_independent():
+    rows = {r["key"]: r for sec in form.form(KREA2)["sections"] for r in sec["rows"]}
+    assert rows["RESOLUTION_STAGING"]["label"] == "Training stages"
+    assert rows["KREA2_TRAINING_METHOD"]["choices"] == ["Standard", "Global replay"] or tuple(rows["KREA2_TRAINING_METHOD"]["choices"]) == ("Standard", "Global replay")
+    for method in ("Standard", "Global replay"):
+        assert not launch.obsolete_krea2_method(KREA2, {"KREA2_TRAINING_METHOD": method})
+        assert "RESOLUTION_STAGING" not in form.state(KREA2, {**form.DEFAULTS, **BASE, "KREA2_TRAINING_METHOD": method})["hidden"]
+    for values in ({"KREA2_TRAINING_METHOD": "Latent Forge"}, {"FAMILY_OPTIONS": {"training_method": "latent_forge"}}):
+        assert launch.obsolete_krea2_method(KREA2, values)
+    state = form.state(KREA2, {**form.DEFAULTS, "KREA2_TRAINING_METHOD": "Latent Forge"})
+    assert state["notes"]["KREA2_TRAINING_METHOD"] == launch.OBSOLETE_KREA2_METHOD_NOTE
