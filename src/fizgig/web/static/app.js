@@ -1526,6 +1526,27 @@ const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_S
 // stage fields are captured; the rest of the training form remains shared.
 const STAGE_PLAN_KEY="RESOLUTION_STAGE_PLAN", STAGE_EDIT_KEY="RESOLUTION_STAGE_EDIT";
 const STAGE_KEYS={mp:"DATASET_MEGAPIXELS",epochs:"MAX_TRAIN_EPOCHS",optimizer:"OPTIMIZER_TYPE",lr:"LEARNING_RATE",args:"OPTIMIZER_ARGS",ema:"FAMILY_EMA",ema_cpu:"FAMILY_EMA_CPU",rank:"NETWORK_DIM",alpha:"NETWORK_ALPHA",batch:"BATCH_SIZE"};
+const STAGE_LOCK_KEYS=new Set([...Object.values(STAGE_KEYS),"POLORA_MAGNITUDE","POLORA_COMPILE","PURESOAP_BOUND"]);
+function stageEnabled(values=S.values) {
+  return S.family==="krea2" && !!values.RESOLUTION_STAGING && (!S.state?.kind||S.state.kind==="standard");
+}
+function stageSettingsLocked(values=S.values) {
+  return stageEnabled(values)&&Array.isArray(values[STAGE_PLAN_KEY])&&values[STAGE_PLAN_KEY].length>0&&Number(values[STAGE_EDIT_KEY])<0;
+}
+function stagePatchAllowed(patch) {
+  return !stageSettingsLocked()||!Object.keys(patch||{}).some(k=>STAGE_LOCK_KEYS.has(k));
+}
+function stageToggle(enabled) {
+  if(enabled){
+    if(!Array.isArray(S.values[STAGE_PLAN_KEY])||!S.values[STAGE_PLAN_KEY].length){
+      S.values[STAGE_PLAN_KEY]=[];S.values[STAGE_EDIT_KEY]=0;
+    }else{
+      S.values[STAGE_EDIT_KEY]=-1;stageRestore(S.values[STAGE_PLAN_KEY][0]);
+    }
+  }else if(Array.isArray(S.values[STAGE_PLAN_KEY])&&S.values[STAGE_PLAN_KEY].length){
+    stageRestore(S.values[STAGE_PLAN_KEY][0]);S.values[STAGE_EDIT_KEY]=-1;
+  }
+}
 const LEGACY_STAGE_KEYS=new Set(["RESOLUTION_STAGES","STAGE2_MP","STAGE2_EPOCHS","STAGE2_OPTIMIZER","STAGE3_MP","STAGE3_EPOCHS","STAGE3_OPTIMIZER"]);
 function stageSnapshot(values=S.values) {
   return {mp:String(values.DATASET_MEGAPIXELS??""),epochs:String(values.MAX_TRAIN_EPOCHS??""),
@@ -1565,12 +1586,14 @@ function stageLegacy(values) {
   return rows;
 }
 function stageEditorChanged() {
-  renderStagePreview();saveStateSoon();refreshStateSoon();
+  // Refresh the enabled/locked controls immediately, not after the planner round trip.
+  if(S.state?.hidden&&S.fam?.form)applyFormDisplay();else renderStagePreview();
+  saveStateSoon();refreshStateSoon();
 }
 function renderStagePreview() {
   const host=$("resolutionStagePreview");
   if(!host)return;
-  const enabled=S.family==="krea2"&&!!S.values.RESOLUTION_STAGING;
+  const enabled=stageEnabled();
   host.hidden=!enabled;
   if(!enabled)return;
   if(!Array.isArray(S.values[STAGE_PLAN_KEY])){
@@ -1591,6 +1614,7 @@ function renderStagePreview() {
   const pretty=s=>({muon_me:"Muon-ME",polaris_me:"Polaris-ME"}[s.optimizer]||s.optimizer);
   const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
   const body=el("div",{class:"resolution-stage-list"});
+  host.append(el("div",{class:"resolution-stage-shared",text:readOnly?"Saved training stages":edit>=0?"Editing Stage "+(edit+1)+" in Setup above":"All stages locked · unlock one to edit its settings"}));
   for(const [i,s] of rows.entries()){
     const active=!readOnly&&edit===i, locked=!active;
     const tick=el("input",{type:"checkbox","aria-label":(locked?"Unlock":"Lock in")+" stage "+(i+1)});
@@ -1629,7 +1653,7 @@ function renderStagePreview() {
   }
   host.append(body);
   if(!readOnly&&edit<0&&saved.length<64)host.append(button("+ Add Stage","Use current Setup settings for another stage",()=>{
-    S.values[STAGE_EDIT_KEY]=saved.length;stageEditorChanged();
+    S.values[STAGE_EDIT_KEY]=saved.length;if(saved.length)stageRestore(saved.at(-1));stageEditorChanged();
   }));
   if(total>0&&total<=10000&&first>0&&rows.every(valid)){
     const workload=rows.reduce((a,s,i)=>a+Number(s.epochs)*(i&&Number(s.mp)<first?Number(s.mp)*(1-reinforcement)+first*reinforcement:Number(s.mp)),0);
@@ -1638,7 +1662,7 @@ function renderStagePreview() {
       el("strong",{text:total+" epochs · "+rows.length+" stages"}),el("span",{class:"resolution-stage-saving",
       text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; not a time estimate"})));
   }
-  host.append(el("span",{class:"resolution-stage-shared",text:"Shared: precision · other global settings",
+  host.append(el("span",{class:"resolution-stage-shared",text:"Shared across stages: training method · precision · other settings",
     title:"EMA and rank are captured per stage. A rank change freezes earlier factors and starts a fresh residual; exported rank accumulates. Batch can change in Standard BF16/INT8 whole-image runs; precision remains shared. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."}));
 }
 
@@ -1700,7 +1724,13 @@ function trainingCoreSync(host=$("trainingForm")) {
   for(const card of host.querySelectorAll(".training-core-card")){
     const slots=[...card.querySelectorAll(":scope > .card-content > .training-core-slot")];
     const planner=card.querySelector(".optimizer-vram");
-    card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
+    card.hidden=card.id==="sec-core-staging"?!stageEnabled():!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
+    if(card.id==="sec-core-parameters"||card.id==="sec-core-learning"){
+      const title=card.querySelector(":scope > .card-title");
+      const base=card.id==="sec-core-parameters"?"Training parameters":"Optimizer & learning rate";
+      const edit=Number(S.values[STAGE_EDIT_KEY]);
+      if(title)title.textContent=base+(stageEnabled()?(edit>=0?" · Stage "+(edit+1):" · Locked"):"");
+    }
   }
   renderStagePreview();
 }
@@ -1754,6 +1784,7 @@ function buildTrainingBento(host,strip,links) {
       el("div",{class:"card-title",text:def.title}),body);
     for(const key of def.keys)trainingCoreSlot(host,key,body);
     if(def.id==="parameters"){
+      if(S.family==="krea2")trainingCoreSlot(host,"RESOLUTION_STAGING",body);
       body.append(el("button",{type:"button",id:"trainingDataOpen",
         class:"btn training-model-open training-data-open",hidden:true,
         "aria-haspopup":"dialog","aria-controls":"trainingDataDialog","aria-expanded":"false",
@@ -1786,8 +1817,8 @@ function buildTrainingBento(host,strip,links) {
   }
   if(S.family==="krea2"){
     const body=el("div",{class:"card-content"}), card=el("div",{class:"section-card training-core-card",id:"sec-core-staging","data-training-core":"staging"},
-      el("div",{class:"card-title",text:"Stages"}),body);
-    if(trainingCoreSlot(host,"RESOLUTION_STAGING",body)){
+      el("div",{class:"card-title",text:"Training stages"}),body);
+    if($("f_RESOLUTION_STAGING")){
       trainingCoreSlot(host,"STAGE_REINFORCE",body);
       body.append(el("div",{id:"resolutionStagePreview",hidden:true}));
       if(after)after.after(card);else host.prepend(card);
@@ -2408,7 +2439,10 @@ function renderRow(r, compactSection = false) {
       if (r.key === "OPTIMIZER_TYPE" && opts.includes("lora_tsd") && !opts.includes("vesper_me"))
         opts.splice(opts.indexOf("lora_tsd")+1, 0, "vesper_me");
       for (const c of opts) {
-        const o = el("option", {value: c, text: c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
+        // A saved research-only training method must not reappear as an available choice.
+        const obsolete=r.key==="KREA2_TRAINING_METHOD"&&!r.choices.includes(c);
+        const o = el("option", {value: c, text: obsolete?"Choose training method…":c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
+        if(obsolete){o.disabled=true;o.title="The saved method is not available in this build. Select Standard or Global replay.";}
         const tip = c === "vesper_me" ? "Compact Round 13, ordinary LoRA. Independent of training method; Krea 2 supports optional Selective. Suggested editable LR .005 (not calibrated on all families), EMA .98. Choose before resuming." : choiceTip(r, c);
         if (tip) o.title = tip;
         input.append(o);
@@ -3057,15 +3091,13 @@ function normalizeBucketModes(changed=null) {
   }
 }
 function onValue(r, val) {
+  if(stageSettingsLocked()&&STAGE_LOCK_KEYS.has(r.key)){syncInputs([r.key]);return;}
   if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
   const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
   if (r.key === "OPTIMIZER_TYPE" && (prev !== val || wasVesper)) rememberOptimizerArgs(S.values);
   S.values[r.key] = val;
-  if(r.key==="RESOLUTION_STAGING"){
-    if(val&&!Array.isArray(S.values[STAGE_PLAN_KEY])){S.values[STAGE_PLAN_KEY]=[];S.values[STAGE_EDIT_KEY]=0;}
-    else if(!val&&Array.isArray(S.values[STAGE_PLAN_KEY])&&S.values[STAGE_PLAN_KEY].length){stageRestore(S.values[STAGE_PLAN_KEY][0]);S.values[STAGE_EDIT_KEY]=-1;}
-  }
+  if(r.key==="RESOLUTION_STAGING")stageToggle(val);
   if (BUCKET_MODE_KEYS.includes(r.key)) {
     normalizeBucketModes(r.key);
     syncInputs(BUCKET_MODE_KEYS);
@@ -3800,7 +3832,7 @@ function renderTotalVram(host, plan) {
     if (plan && plan.action && !pending) {
       const action = plan.action;
       notice.append(el("div",{},el("button",{type:"button",class:"btn btn-sm",text:action.label,onclick:()=>{
-        Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
+        if(!stagePatchAllowed(action.values))return; Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
       }})));
     }
     notice.hidden = false;
@@ -3845,7 +3877,7 @@ function renderTotalVram(host, plan) {
   if (plan.conditional_preview) {
     notice.append(el("div",{text:"Preview with Global replay — current training method is incompatible."}));
     if (plan.action) notice.append(el("button",{type:"button",class:"btn btn-sm",text:plan.action.label,onclick:()=>{
-      Object.assign(S.values,plan.action.values); syncInputs(Object.keys(plan.action.values)); refreshStateSoon(); saveStateSoon();
+      if(!stagePatchAllowed(plan.action.values))return; Object.assign(S.values,plan.action.values); syncInputs(Object.keys(plan.action.values)); refreshStateSoon(); saveStateSoon();
     }}));
   }
   if (plan.eligibility_reason) notice.append(el("div",{class:"total-vram-over",text:plan.eligibility_reason}));
@@ -3960,7 +3992,7 @@ function renderTotalVram(host, plan) {
       el("div",{class:"optimizer-vram-sub",text:"Try one change to recalculate the estimate; savings are not guaranteed."}));
     for (const action of actions) {
       help.append(el("button",{type:"button",class:"btn btn-sm",text:action.label,title:action.hint,onclick:()=>{
-        Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
+        if(!stagePatchAllowed(action.values))return; Object.assign(S.values,action.values); syncInputs(Object.keys(action.values)); refreshStateSoon(); saveStateSoon();
         help.querySelectorAll("button").forEach(b=>b.disabled=true);
       }}));
     }
@@ -4400,6 +4432,7 @@ async function reconcileForm(deferPreview) {
 // settings or schedule a second planner poll from this path.
 function applyFormDisplay() {
   const hidden = new Set(S.state.hidden), disabled = new Set(S.state.disabled);
+  const stagesLocked=stageSettingsLocked();
   for (const [k, ph] of Object.entries(S.state.placeholders || {})) {   // what Fizgig found, greyed in the box
     const box = $("f_" + k);
     if (box) box.placeholder = ph;
@@ -4430,9 +4463,9 @@ function applyFormDisplay() {
     }
     // a control of several values greys and hides each of its parts by its own key
     row.querySelectorAll("input,select,textarea,button").forEach((i) => {
-      if (!i.classList.contains("compact-setting-help")) i.disabled = disabled.has(i.dataset.field || k);
+      if (!i.classList.contains("compact-setting-help")) i.disabled = disabled.has(i.dataset.field || k)||(stagesLocked&&STAGE_LOCK_KEYS.has(i.dataset.field || k));
     });
-    row.title = (S.state.tips || {})[k] || "";      // a greyed row's why, on hover (Batch Size above 1)
+    row.title = stagesLocked&&STAGE_LOCK_KEYS.has(k)?"Unlock a stage or add one to edit this setting.":(S.state.tips || {})[k] || "";      // a greyed row's why, on hover (Batch Size above 1)
     row.querySelectorAll("[data-part]").forEach((p) => { p.style.display = hidden.has(p.dataset.part) ? "none" : ""; });
     // single choices greyed in a row of pills (Fizgig LoRA Isolation with one subject)
     const off = ((S.state.disabled_choices || {})[k]) || {};       // {choice: why}, the why on hover
@@ -4475,7 +4508,7 @@ function applyFormDisplay() {
           el("button",{type:"button",class:"btn btn-sm",text:"Set up Refined INT4",onclick:openRefinedInt4Preferences}));
       }
       const act = (S.state.actions || {})[k];      // a hint's one-click change (the desktop's: Use 1e-4)
-      if (act) n.append(" ", el("button", {class: "btn btn-sm", text: act.label, onclick: () => {
+      if (act&&stagePatchAllowed(act.values)) n.append(" ", el("button", {class: "btn btn-sm", text: act.label, onclick: () => {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
     }
   });
