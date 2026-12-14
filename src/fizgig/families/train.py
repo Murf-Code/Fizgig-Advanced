@@ -2403,7 +2403,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             raise ValueError("Batched stages require the native Standard BF16/INT8 whole-image sampler and constant or Adaptive LR.")
         resolution_recipe = {k: v for k, v in resolution.items()
                              if k not in ("views", "sources", "on_demand", "initial_ema", "initial_rank",
-                                          "initial_batch", "active_batch", "primary_mp", "initial_optimizer")}
+                                          "initial_batch", "active_batch", "primary_mp", "initial_optimizer", "concept_loss", "setup_rows")}
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
             saved_recipe = _reg_meta.get("resolution_recipe")
             if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or
@@ -3554,7 +3554,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   folder_weights=folder_weights)
     concept_watch = None
     if (resolution and resolution.get("percent") and bsz == 1
-            and os.environ.get("FIZGIG_CONCEPT_LOSS", "0") == "1"):
+            and resolution.get("concept_loss", os.environ.get("FIZGIG_CONCEPT_LOSS", "0") == "1")):
         from fizgig.krea2.concept_loss import ConceptWatch
         audit_path = os.path.splitext(resolution_plan)[0] + ".audit.json"
         try:
@@ -5981,7 +5981,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if cadence:
             save_lora(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), done)
         state_saved = False
-        if save_state and cadence and not vesper_candidate:
+        # Staged runs retain a native recovery point every completed epoch,
+        # independently of user-facing LoRA export cadence and Save State.
+        _stage_recovery = bool(resolution and len(resolution["stages"]) > 1 and done < max_train_epochs)
+        if ((save_state and cadence) or _stage_recovery) and not vesper_candidate:
             state_saved = state(done)
             if state_saved:
                 prune_state_dirs(output_dir, output_name, keep_last_n_states)
@@ -5996,7 +5999,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     refresh_checkpoint_thumbnail(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), own)
         if maps is not None:           # epoch-end work: already left out of the bar's s/it (between)
             maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=export_weights)
-        if vesper_candidate and save_state and cadence:
+        if vesper_candidate and ((save_state and cadence) or _stage_recovery):
             state_saved = state(done)
             if state_saved:
                 prune_state_dirs(output_dir, output_name, keep_last_n_states)
