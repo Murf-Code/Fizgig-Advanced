@@ -327,6 +327,7 @@ class FamilyLoRA:
         # per frozen adapter: {"alpha_rank": {module: alpha/rank}, "load": float, "on": bool,
         #                      "block_mult": {block_id: float}, "block_on": {block_id: bool}}
         self._frozen = {}
+        self.stage_frozen_state = None  # native CPU master of preceding resolution-stage residuals
 
     def _keys(self, full):
         """(down key, up key, alpha key) of any wrapped module, in the family's file format. Built from the module
@@ -739,9 +740,44 @@ class FamilyLoRA:
                 sd[kal] = torch.tensor(float(self.alpha))
         return sd
 
+    def attach_stage_frozen(self, states):
+        """Install the previous raw adapter deltas as a non-trainable prefix.
+
+        The native FP32 factors remain the checkpoint/export master; the
+        frozen runtime copy follows the ordinary BF16 inference adapter path.
+        """
+        from fizgig.krea2.stage_runtime import concat_native_factors, FROZEN_ADAPTER
+        targets = [(full, w) for full, w in self.wrapped.items() if TRAINABLE in w.adapters]
+        triples = [self._keys(full) for full, _ in targets]
+        merged = concat_native_factors(states, triples)
+        for full, w in targets:
+            if not isinstance(w, LoRALinear) or not isinstance(w.adapters[TRAINABLE], nn.Sequential):
+                raise ValueError("Staged rank transitions require native linear LoRA factors.")
+            ka, kb, ks = self._keys(full)
+            a, b = merged[ka], merged[kb]
+            if a.shape[1] != w.base.in_features or b.shape[0] != w.base.out_features:
+                raise ValueError(f"Stage adapter target dimensions differ: {full}")
+        for full, w in targets:
+            ka, kb, ks = self._keys(full)
+            a, b = merged[ka], merged[kb]
+            w.add(FROZEN_ADAPTER, a.shape[0], float(merged[ks].item()), False, a, b)
+            # Prior learned contribution precedes the current residual.
+            live = w.adapters.pop(TRAINABLE)
+            w.adapters[TRAINABLE] = live
+        self.stage_frozen_state = merged
+
     def save(self, path, metadata=None, dtype=torch.bfloat16):
         from fizgig.training.numerical_safety import save_finite_safetensors
-        sd = self.state_dict(dtype)
+        if self.stage_frozen_state is not None:
+            from fizgig.krea2.stage_runtime import concat_native_factors
+            triples = [self._keys(full) for full, w in self.wrapped.items() if TRAINABLE in w.adapters]
+            sd = concat_native_factors([self.stage_frozen_state, self.state_dict(torch.float32)], triples)
+            total_rank = max(sd[ka].shape[0] for ka, _, _ in triples)
+            metadata = {**(metadata or {}), "fizgig_stage_trainable_rank": self.rank,
+                        "fizgig_stage_export_rank": total_rank}
+            sd = {key: val.to(dtype) if val.ndim == 2 else val for key, val in sd.items()}
+        else:
+            sd = self.state_dict(dtype)
         if self.desc.lora.save_fused:
             sd = self.driver.export_lora_state_dict(sd)
         save_finite_safetensors(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})
