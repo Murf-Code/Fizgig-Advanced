@@ -3248,7 +3248,7 @@ function onValue(r, val) {
     syncInputs(["KREA2_SELECTIVE_COMPENSATION"]);
   }
   if (timestepMapKeys.includes(r.key)) updateTimestepMap();
-  renderStagePreview();
+  if(r.key==="RESOLUTION_STAGING"&&S.state?.hidden&&S.fam?.form)applyFormDisplay();else renderStagePreview();
   refreshStateSoon();
   saveStateSoon();
 }
