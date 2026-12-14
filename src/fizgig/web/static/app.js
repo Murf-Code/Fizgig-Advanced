@@ -6747,6 +6747,58 @@ function renderStatusRows(host, rows) {
   });
 }
 
+// Edit only upcoming stages. The trainer owns the final boundary check.
+function editFutureStages(run) {
+  const stage = Number(run.progressive_step?.stage);
+  const rows = run.values[STAGE_PLAN_KEY].map(s=>({...s}));
+  const total = rows.reduce((n,s)=>n+Number(s.epochs),0);
+  const available = [...new Set([Number(rows[0].mp),...(run.progressive_step.available||[])
+    .filter(k=>k.startsWith("whole-")).map(k=>Number(k.slice(6)))])].sort((a,b)=>b-a);
+  const dialog = el("dialog", {class:"resolution-stage-dialog"});
+  const list = el("div",{class:"resolution-stage-list"});
+  const message = el("div",{class:"resolution-stage-shared",text:"Only cached resolutions · "+total+" total epochs"});
+  const apply = el("button",{type:"button",class:"btn primary",text:"Apply at next epoch"});
+  const fields = [];
+  rows.forEach((row,i)=>{
+    if(i<stage)return;
+    const mp = el("select",{},...available.map(m=>el("option",{value:String(m),text:m+" MP"})));
+    mp.value=String(Number(row.mp));
+    const epochs=el("input",{type:"number",min:1,max:10000,step:1});epochs.value=row.epochs;
+    const choices=[...new Set([row.optimizer,"muon_me","polaris_me"])];
+    const opt=el("select",{},...choices.map(o=>el("option",{value:o,text:o.replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")})));
+    opt.value=row.optimizer;
+    const lr=el("input",{type:"number",min:0,step:"any"});lr.value=row.lr;
+    const args=el("input",{type:"text"});args.value=row.args||"";
+    const field=(name,input)=>el("label",{},el("span",{text:name}),input);
+    opt.addEventListener("change",()=>{if(opt.value!==row.optimizer){lr.value=opt.value==="polaris_me"?"0.02":"0.00045";args.value="";}else{lr.value=row.lr;args.value=row.args||"";}});
+    fields.push({i,mp,epochs,opt,lr,args});
+    list.append(el("div",{class:"resolution-stage-row"},
+      el("strong",{text:"Stage "+(i+1)}),
+      el("div",{class:"resolution-stage-edit-grid"},field("Resolution",mp),field("Epochs",epochs),field("Optimizer",opt),field("LR",lr)),
+      field("Optimizer arguments",args)));
+  });
+  apply.onclick=async()=>{
+    if(apply.disabled)return;
+    const next=rows.map(s=>({...s}));
+    for(const f of fields){
+      if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.value||Number(f.lr.value)<=0){
+        message.textContent="Enter valid epochs and a positive learning rate.";return;
+      }
+      next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value,lr:f.lr.value,args:f.args.value};
+    }
+    if(next.reduce((n,s)=>n+Number(s.epochs),0)!==total){message.textContent="Keep the total at "+total+" epochs.";return;}
+    apply.disabled=true;
+    try{
+      await api("/api/run/resolution_stages",{history_id:run.history_id,rows:next});
+      dialog.close();pollRun();
+    }catch(e){message.textContent=e.message;apply.disabled=false;}
+  };
+  dialog.append(el("strong",{text:"Edit upcoming stages"}),list,message,
+    el("div",{class:"resolution-stage-actions"},el("button",{type:"button",class:"btn",text:"Cancel",onclick:()=>dialog.close()}),apply));
+  dialog.addEventListener("close",()=>dialog.remove(),{once:true});
+  document.body.append(dialog);dialog.showModal();
+}
+
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
 function runSummary() {
   const box = $("runSummary"), r = S.run || {};
@@ -6768,7 +6820,7 @@ function runSummary() {
   // Use the rendered time strings, not the continuously changing wall clock.
   // Fold/spec changes and every input used by the existing summary invalidate it.
   const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,current,
-    live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec]);
+    live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec,r.stage_edit,r.stage_eta]);
   if(box._summarySignature===signature && box.firstElementChild){
     box.style.display="";
     trainingMotionWatch(box,"card");
@@ -6857,10 +6909,21 @@ function runSummary() {
         const fill=el("div",{class:"resolution-stage-fill"});
         fill.style.width=(Number.isFinite(fraction)?fraction*100:0)+"%";bar.append(fill);row.append(bar);
       }
+      const estimate=r.stage_eta?.stages?.[i];
+      if(live&&!done&&estimate?.epochs>0)
+        row.append(el("span",{class:"resolution-stage-shared",text:estimate.seconds==null?"Timing not measured yet":"~"+dur(estimate.seconds)+" · measured",
+          title:"Whole remaining epochs at this run's measured median; excludes between-epoch previews, saving and cache work."}));
       list.append(row);before=end;
     });
+    const editable=live&&r.stage==="Training"&&active>0&&active<stages.length&&Array.isArray(v[STAGE_PLAN_KEY])&&
+      Array.isArray(current?.available)&&(v.LR_SCHEDULER||"constant")==="constant"&&!yes("ADAPTIVE_LR");
+    const editStatus=r.stage_edit;
+    const editButton=editable?el("button",{type:"button",class:"btn btn-sm",text:"Edit upcoming",onclick:()=>editFutureStages(r)}):null;
+    if(editButton)editButton.disabled=!!editStatus?.pending;
+    if(editStatus)list.append(el("span",{class:"resolution-stage-shared",text:editStatus.pending?"Waiting for next epoch…":editStatus.ok?"✓ Schedule updated":editStatus.error||"Edit rejected"}));
+    if(live&&r.stage_eta?.seconds!=null)list.append(el("span",{class:"resolution-stage-shared",text:"~"+dur(r.stage_eta.seconds)+" training remaining"}));
     stagesSection=el("div",{class:"rs-section"},
-      el("div",{class:"rs-head"},el("span",{text:"Stages"})),list);
+      el("div",{class:"rs-head"},el("span",{text:"Stages"}),...(editButton?[editButton]:[])),list);
   }
   const fullText = S.rsSpec ? Object.keys(v).sort()
     .filter((k) => v[k] !== "" && v[k] != null && !k.startsWith("_"))
