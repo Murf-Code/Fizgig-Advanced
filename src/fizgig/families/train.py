@@ -350,7 +350,8 @@ def _legacy_perm(driver, net):
 
 @training_activity(logger, "restore-load")
 def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, *,
-                already_resolved=False, stage_rank_transition=False, stage_optimizer_transition=False):
+                already_resolved=False, stage_rank_transition=False, stage_optimizer_transition=False,
+                stage_promote_ema=False):
     """(epoch, global step, training_state.json) of a saved state, its LoRA weights and RNG restored. The optimizer
     (and, by the caller, the EMA) is restored only from a state this family wrote: another trainer's (the original
     Krea 2's) orders its parameters differently, so its moments would land on the wrong tensors - that state goes on
@@ -480,7 +481,20 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     if loaded == 0:
         raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
                            f"target modules?")
-    if stage_optimizer_transition and meta.get("optimizer") == "ProdigyPlusScheduleFree":
+    if stage_promote_ema:
+        if not stage_optimizer_transition or not meta.get("ema_active"):
+            raise RuntimeError("EMA promotion requires a fresh stage optimizer and saved EMA")
+        from fizgig.krea2.stage_runtime import ema_eval_parameters
+        previous_ema = torch.load(os.path.join(state_dir, "ema.pt"), map_location="cpu", weights_only=True)
+        parameters = dict(net.named_parameters())
+        averaged = ema_eval_parameters({name: p.detach() for name, p in parameters.items()},
+                                       previous_ema, saved_identity)
+        with torch.no_grad():
+            for name, p in parameters.items():
+                p.copy_(averaged[name])
+        del previous_ema, averaged
+        logger.info("[resolution] Promoted sampled EMA to raw weights for the EMA-off stage")
+    elif stage_optimizer_transition and meta.get("optimizer") == "ProdigyPlusScheduleFree":
         # A fresh optimizer cannot continue the former schedule-free y/z
         # trajectory. Start it from the previous inference coordinates.
         from fizgig.krea2.stage_runtime import schedule_free_eval_parameters
@@ -2401,6 +2415,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     stage_request_seen = None
     stage_ema_recipe = None
     stage_ema_reset = False
+    stage_promote_ema = False
     stage_rank_recipe = None
     stage_rank_transition = False
     stage_frozen_paths = []
@@ -2440,11 +2455,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if saved_ema is not None and saved_ema != stage_ema_recipe:
                 if _reg_meta.get("mid_epoch"):
                     raise ValueError("EMA cannot change inside an in-progress epoch.")
-                # A storage-only change preserves the existing average. A change
-                # of decay (including off/on) begins a fresh average of raw weights.
-                stage_ema_reset = saved_ema[0] != stage_ema_recipe[0]
+                # Preserve an existing average across decay/storage changes.
+                # EMA-off instead promotes the sampled adapter, resetting
+                # moments tied to the previous raw coordinates.
+                stage_ema_reset = saved_ema[0] == "Off" or stage_ema_recipe[0] == "Off"
+                stage_promote_ema = saved_ema[0] != "Off" and stage_ema_recipe[0] == "Off"
+                if stage_promote_ema or (vesper_candidate and saved_ema[0] != stage_ema_recipe[0]):
+                    stage_optimizer_transition = True
                 logger.info("[resolution] EMA %s -> %s%s", saved_ema, stage_ema_recipe,
-                            " · reset average from raw LoRA" if stage_ema_reset else " · retain average")
+                             " · promote previous average, fresh optimizer" if stage_promote_ema
+                             else " · initialize average" if stage_ema_reset else " · retain average")
         if resolution.get("initial_rank"):
             stage_rank_recipe = stage_runtime.rank_recipe(network_dim, network_alpha)
             saved_rank = _reg_meta.get("stage_rank")
@@ -2459,7 +2479,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         str(network_type).lower() != "lora" or vesper_candidate or global_replay):
                     raise ValueError("Rank changes need ordinary LoRA and an epoch-boundary constant-LR state.")
                 stage_ema_reset = True
-                logger.info("[resolution] Freeze raw rank %s · fresh residual rank %s", saved_rank, stage_rank_recipe)
+                logger.info("[resolution] Freeze prior sampled rank %s · fresh residual rank %s", saved_rank, stage_rank_recipe)
         if _reg_meta.get("stage_frozen_active"):
             stage_frozen_paths.append(os.path.join(resume_state_dir, stage_runtime.FROZEN_PAYLOAD))
         if stage_rank_transition:
@@ -3464,7 +3484,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver,
                                                      already_resolved=True, stage_rank_transition=stage_rank_transition,
-                                                     stage_optimizer_transition=stage_optimizer_transition)
+                                                     stage_optimizer_transition=stage_optimizer_transition,
+                                                      stage_promote_ema=stage_promote_ema and not stage_rank_transition)
         if sf_weights is not None:
             sf_weights.assert_raw()
         saved_best_clock = meta.get("best_checkpoint_clock", global_step)
