@@ -2314,6 +2314,9 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         from fizgig.web.patch_queue import launch_plan
         desc, inputs, plan = launch_plan(pilot, BASE_DIR)
     else:
+        if family_key == "krea2" and values.get("RESOLUTION_STAGING") and "RESOLUTION_STAGE_PLAN" in values:
+            from fizgig.krea2.resolution_staging import first_stage_values
+            values = first_stage_values(values)
         desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
@@ -2885,6 +2888,8 @@ def _stage_eta(r):
         rows = staging.explicit_rows(vals)
         for row in rows:
             row["swap"] = int(active["swap"])
+            if not active.get("on_demand"):
+                row["ema"] = None
             row["reinforce"] = float(vals.get("STAGE_REINFORCE") or 0) if row["mp"] < rows[0]["mp"] else 0
         completed = max([int(active.get("epoch", 1))-1] + [int(s["epoch"]) for s in samples])
         return stage_runtime.estimate_remaining(rows, samples, completed=completed)
@@ -5963,7 +5968,9 @@ class Handler(BaseHTTPRequestHandler):
                         stage_runtime.validate_future(old, new, completed=sum(s["epochs"] for s in old[:n]),
                                                       available=None if active.get("on_demand") else active.get("available", []),
                                                       crops=bool(vals.get("DETAIL_CROPPING")))
-                        request = {"id": str(time.time_ns()), "values": {staging.PLAN_KEY: b["rows"]}}
+                        request = {"id": str(time.time_ns()), "values": {
+                            staging.PLAN_KEY: b["rows"], "FAMILY_EMA": vals.get("FAMILY_EMA", "0.98"),
+                            "FAMILY_EMA_CPU": vals.get("FAMILY_EMA_CPU", False)}}
                         _write_json(os.path.join(_run["output_dir"], stage_runtime.REQUEST), request)
                         _run["stage_edit"] = {"id": request["id"], "pending": True}
                     except (KeyError, TypeError, ValueError, OSError) as exc:
