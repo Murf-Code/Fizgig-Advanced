@@ -3552,6 +3552,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   recaption_with=json.loads(recaption_with) if recaption_with else None,
                   recaption_task=recaption_task, recaption_task_detailed=recaption_task_detailed,
                   folder_weights=folder_weights)
+    concept_watch = None
+    if (resolution and resolution.get("percent") and bsz == 1
+            and os.environ.get("FIZGIG_CONCEPT_LOSS", "0") == "1"):
+        from fizgig.krea2.concept_loss import ConceptWatch
+        audit_path = os.path.splitext(resolution_plan)[0] + ".audit.json"
+        try:
+            concept_watch = ConceptWatch(output_dir, audit_path, resume=bool(resume_state_dir),
+                                         start_epoch=start_epoch)
+            logger.info("[concept-loss] prototype enabled; crop weighting %s",
+                        "on" if per_image_lr else "report only")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("[concept-loss] disabled: %s", exc)
     # Gradient accumulation (Krea 2's rule): N micro-batches average into one update - each loss is divided by N, the
     # optimizer steps every N and at every epoch end (a partial group is flushed), so updates per epoch are
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
@@ -5191,6 +5203,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     manager, index = view_indices[view][key]
                     manager.epoch = epoch + 1
                     batch = manager[index]
+                if concept_watch is not None and not key.startswith("reg:"):
+                    name = view or f"whole-{resolution['stages'][0]['mp']:g}"
+                    kind, mp = name.split("-", 1)
+                    batch = dict(batch, _concept_view=(str(key), kind, float(mp)))
             yield i, batch, None
         sn = share_now[0]
         if share_worker is not None or sn is None or epoch + 1 != sn["last"]:
@@ -5427,6 +5443,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if face_on and _face_cyc[1] > 0 and not any(_face_end):   # Boost the face on N epochs, then M normal
             face_phase["on"] = epoch % (_face_cyc[0] + _face_cyc[1]) < _face_cyc[0]   # ones, repeating from epoch 1
             logger.info(f"[face boost] epoch {epoch + 1}: " + ("boosted" if face_phase["on"] else "normal (no boost)"))
+        if concept_watch is not None:
+            concept_watch.begin(number, epoch + 1)
         shared_epoch.value = epoch + 1
         driver.begin_epoch(epoch + 1 + (ftr.epochs_done if ftr is not None else 0))   # a continued fine-tune counts on
         if not share_worker:
@@ -5700,7 +5718,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         if reg_keys and all(str(k) in reg_keys for k in batch.get("item_keys") or [None]):
                             mult = reg_lr_multiplier * _fw  # a regularisation image: a fixed nudge, never the watch's
                         else:
-                            mult = watch.multiplier(batch) * _fw  # per-image LR: the raw loss is still what's recorded
+                            _base_mult = watch.multiplier(batch)
+                            if (concept_watch is not None and per_image_lr and batch.get("_concept_view")
+                                    and not (uncond is not None and random.Random(global_step * 7919 + 17).random() < caption_dropout)):
+                                _base_mult = concept_watch.multiplier(*batch["_concept_view"], _base_mult)
+                            mult = _base_mult * _fw  # raw loss stays unweighted
                         _scaled = loss * mult if mult != 1.0 else loss
                     _dc = dop_cond_for(batch, cond) if dop_cond and global_step % dop_every == 0 else None
                     _dk = str((batch.get("item_te_paths") or [None])[0])
@@ -5775,7 +5797,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
             def _rec(lv, per=None, _e=epoch, _i=i, _g=global_step, _keys=batch.get("item_keys"), _ts=_info.get("ts"),
                      _t=_info.get("t", 0.5), _c=_cur, _kept=(_kept if not slider and _many and _wb is not None else None),
-                     _rate=_step_rate()):
+                     _rate=_step_rate(), _cv=batch.get("_concept_view"),
+                     _drop=(uncond is not None and random.Random((global_step - 1) * 7919 + 17).random() < caption_dropout)):
+                if concept_watch is not None and _cv is not None and not _drop:
+                    concept_watch.observe(_e + 1, *_cv, float(_t), float(lv))
                 recorder.add(epoch=_e, step=_i, loss=lv)
                 if best_tracker is not None and best_checkpoint_mode == "train" and not _share_unsettled():
                     best_tracker.training(lv, step_off + _g, ready=False)
@@ -5920,6 +5945,14 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             last_val[0] = None
         # problem-image verdicts + queued caption fixes / auto-recaptions, re-encoded before the next epoch
         watch.boundary(epoch + 1, dit, device, parkable=not swapped)
+        if concept_watch is not None:
+            try:
+                report = concept_watch.boundary(epoch + 1, complete=not (resume_mid and epoch == start_epoch))
+                logger.info("[concept-loss] %d matched sources, %d rare-tag groups, %d candidate crop weights",
+                            len(report["images"]), len(report["groups"]), len(report["next_crop_weights"]))
+            except (OSError, ValueError) as exc:
+                logger.warning("[concept-loss] report unavailable; disabling prototype: %s", exc)
+                concept_watch = None
 
         done = epoch + 1
         # the save schedule (the Training tab's How often to save; a fine-tune saves at whole rotations)
