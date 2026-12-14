@@ -3186,7 +3186,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor)
         if stage_frozen_paths:
             from safetensors.torch import load_file
-            net.attach_stage_frozen([load_file(path) for path in stage_frozen_paths])
+            frozen_states = [load_file(path) for path in stage_frozen_paths]
+            if stage_rank_transition and _reg_meta.get("ema_active"):
+                # The previous stage's deployable LoRA and previews were EMA.
+                # Freeze that exact adapter, not a potentially very different raw
+                # trajectory, before initializing the new zero-B residual.
+                from fizgig.families.lora import TRAINABLE
+                targets = {full: net._keys(full) for full, wrapped in net.wrapped.items()
+                           if TRAINABLE in wrapped.adapters}
+                previous_ema = torch.load(os.path.join(resume_state_dir, "ema.pt"),
+                                          map_location="cpu", weights_only=True)
+                frozen_states[-1] = stage_runtime.freeze_ema_factors(
+                    frozen_states[-1], previous_ema, _reg_meta.get("parameter_identity"), targets)
+                del previous_ema
+                logger.info("[resolution] Freezing preceding stage's EMA factors (the sampled adapter)")
+            net.attach_stage_frozen(frozen_states)
+            del frozen_states
             logger.info("[resolution] Frozen earlier residuals attached; only rank %d is trainable", network_dim)
         if selective_global_replay:
             driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
@@ -4376,6 +4391,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     if sample_at_first and start_epoch == 0:
         previews(ftr.epochs_done if ftr is not None else 0)
+    elif (resolution and resume_state_dir and start_epoch > 0 and not resume_mid
+          and encoded is not None and (stage_rank_transition or stage_optimizer_transition
+               or any(start_epoch == sum(s["epochs"] for s in resolution["stages"][:i])
+                      for i in range(1, len(resolution["stages"]))))):
+        # Render before the next optimizer update. Keep this diagnostic separate
+        # from the original epoch's samples and the normal sample gallery.
+        _ordinary_sample_dir = sample_dir
+        sample_dir = os.path.join(output_dir, "stage-handoff", f"epoch-{start_epoch:06d}", "sample")
+        logger.info("[resolution] Pre-update handoff sample at epoch %d -> %d; %s LR %.6g, rank %d, alpha %.6g",
+                    start_epoch, start_epoch + 1, optimizer_type, optimizer_lr(optimizer), network_dim, network_alpha)
+        try:
+            previews(start_epoch)
+        finally:
+            sample_dir = _ordinary_sample_dir
+            # A diagnostic preview failure must not disable ordinary previews.
+            previews_off[0] = False
 
     # ---- train ----------------------------------------------------------------------------------
     gen = torch.Generator().manual_seed(seed + start_epoch)
