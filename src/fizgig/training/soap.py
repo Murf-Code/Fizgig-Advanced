@@ -91,6 +91,9 @@ class SOAP(optim.Optimizer):
         if torch.get_default_dtype() != torch.float32:
             raise ValueError("PureSOAP requires FP32 default dtype")
         fixed = {k: v for k, v in self.defaults.items() if k != "lr"}
+        if (fixed["betas"][0] != fixed["betas"][1] or not fixed["correct_bias"]
+                or fixed["normalize_grads"]):
+            raise ValueError("PureSOAP requires equal moment decays, bias correction and no gradient normalization")
         from fizgig.training.optimizers import PURESOAP_MAX_PRECOND
         if type(fixed["max_precond_dim"]) is not int or not 1 <= fixed["max_precond_dim"] <= PURESOAP_MAX_PRECOND:
             raise ValueError(f"PureSOAP requires a bounded integer dimension at most {PURESOAP_MAX_PRECOND}")
@@ -280,6 +283,18 @@ class SOAP(optim.Optimizer):
                 exp_avg_sq.mul_(beta2).add_(grad_projected.square(), alpha=(1.0 - beta2))
 
                 denom = exp_avg_sq.sqrt().add_(group["eps"])
+                if getattr(self, "_puresoap_recipe", None) is not None:
+                    # PureSOAP fixes beta1 == beta2 and bias correction on.
+                    # In one fixed basis, weighted Cauchy-Schwarz gives
+                    # m^2 <= (1-beta^t)*v. The native QR refresh rotates m
+                    # but merely permutes v, so it can violate that bound
+                    # drastically on previously low-variance coordinates.
+                    # Restore the denominator's lower bound without
+                    # allocating another persistent moment or clipping raw
+                    # gradients. Each bias-corrected projected coordinate's
+                    # adaptive update is then bounded by the requested LR.
+                    correction = (1.0 - beta1 ** state["step"]) ** .5
+                    torch.maximum(denom, exp_avg.abs().div_(correction), out=denom)
                 
                 # Projecting the exponential moving average of gradients to the eigenbases of Shampoo's preconditioner 
                 # i.e. projecting to the eigenbases of matrices in state['GG']
