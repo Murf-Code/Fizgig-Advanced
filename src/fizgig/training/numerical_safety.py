@@ -33,6 +33,66 @@ def require_finite_tensors(tensors, where):
             raise NumericalError(f"[numerical safety] nonfinite {where}: {bad[:8]}; training stopped")
 
 
+# Emergency numerical limits, not tuning targets or VRAM admission estimates.
+# Healthy diffusion LoRA factors are normally orders of magnitude smaller.
+# These intentionally loose bounds target finite catastrophic corruption.
+ADAPTER_FACTOR_LIMIT = 1024.0
+ADAPTER_DELTA_RMS_LIMIT = 100.0
+
+
+@torch.no_grad()
+def require_healthy_adapter(tensors, where, *, pairs=()):
+    """Reject catastrophic finite adapter values before they reach another forward.
+
+    One min/max reduction per factor, one synchronization per device. Use a
+    cheap upper bound to screen scaled BA products; only suspicious pairs
+    need a CPU FP64 rank-space Gram calculation. No dense weight matrix,
+    persistent GPU copy, optimizer substitution or silent weight editing.
+    """
+    groups = {}
+    for name, t in tensors:
+        if not torch.is_tensor(t) or not t.is_floating_point():
+            continue
+        if t.numel() == 0:
+            continue
+        groups.setdefault(t.device, []).append((name, t.detach()))
+    pair_groups = {}
+    for name, a_name, b_name, a, b, scale in pairs:
+        if a.device != b.device or not math.isfinite(float(scale)):
+            raise NumericalError(f"[numerical safety] invalid adapter pair {name} ({where})")
+        pair_groups.setdefault(a.device, []).append((name, a_name, b_name, a, b, abs(float(scale))))
+    for device, group in groups.items():
+        maxima = {}
+        for name, t in group:
+            lo, hi = torch.aminmax(t)
+            maxima[name] = torch.maximum(lo.abs(), hi.abs()).float()
+        names = list(maxima)
+        checks = [maxima[name] for name in names]
+        pair_checks = pair_groups.get(device, [])
+        for name, ka, kb, a, b, scale in pair_checks:
+            # Every entry of BA is at most rank * max(|A|) * max(|B|).
+            checks.append(maxima[ka] * maxima[kb] * (a.shape[0] * scale))
+        values = torch.stack(checks).cpu().tolist()
+        for name, value in zip(names, values):
+            if not math.isfinite(value) or value > ADAPTER_FACTOR_LIMIT:
+                raise NumericalError(f"[numerical safety] catastrophic adapter factor {name}: "
+                                     f"max_abs={value:.6g} ({where}); training stopped; "
+                                     "restore the last healthy checkpoint")
+        for (name, _, _, a, b, scale), upper in zip(pair_checks, values[len(names):]):
+            if upper <= ADAPTER_DELTA_RMS_LIMIT:
+                continue
+            # ||BA||_F^2 = tr((B^T B)(A A^T)). Compute only rank-space
+            # products, preserving cancellation and avoiding a dense BA.
+            aa, bb = a.detach().to("cpu", torch.float64), b.detach().to("cpu", torch.float64)
+            gram_a, gram_b = aa @ aa.T, bb.T @ bb
+            sq = max(0., float((gram_a * gram_b).sum()))
+            rms = scale * math.sqrt(sq / (a.shape[1] * b.shape[0]))
+            if not math.isfinite(rms) or rms > ADAPTER_DELTA_RMS_LIMIT:
+                raise NumericalError(f"[numerical safety] catastrophic effective LoRA delta {name}: "
+                                     f"rms={rms:.6g} ({where}); training stopped; "
+                                     "restore the last healthy checkpoint")
+
+
 @torch.no_grad()
 def checked_clip_grad_norm(parameters, max_norm, where):
     """Use PyTorch's normal clipping unless its reduction overflows."""
