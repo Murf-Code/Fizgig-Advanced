@@ -1525,14 +1525,15 @@ const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_S
 // Resolution staging uses one normal Setup editor. Only backend-supported
 // stage fields are captured; the rest of the training form remains shared.
 const STAGE_PLAN_KEY="RESOLUTION_STAGE_PLAN", STAGE_EDIT_KEY="RESOLUTION_STAGE_EDIT";
-const STAGE_KEYS={mp:"DATASET_MEGAPIXELS",epochs:"MAX_TRAIN_EPOCHS",optimizer:"OPTIMIZER_TYPE",lr:"LEARNING_RATE",args:"OPTIMIZER_ARGS"};
+const STAGE_KEYS={mp:"DATASET_MEGAPIXELS",epochs:"MAX_TRAIN_EPOCHS",optimizer:"OPTIMIZER_TYPE",lr:"LEARNING_RATE",args:"OPTIMIZER_ARGS",ema:"FAMILY_EMA",ema_cpu:"FAMILY_EMA_CPU"};
 const LEGACY_STAGE_KEYS=new Set(["RESOLUTION_STAGES","STAGE2_MP","STAGE2_EPOCHS","STAGE2_OPTIMIZER","STAGE3_MP","STAGE3_EPOCHS","STAGE3_OPTIMIZER"]);
 function stageSnapshot(values=S.values) {
   return {mp:String(values.DATASET_MEGAPIXELS??""),epochs:String(values.MAX_TRAIN_EPOCHS??""),
-    optimizer:String(values.OPTIMIZER_TYPE??""),lr:String(values.LEARNING_RATE??""),args:String(values.OPTIMIZER_ARGS??"")};
+    optimizer:String(values.OPTIMIZER_TYPE??""),lr:String(values.LEARNING_RATE??""),args:String(values.OPTIMIZER_ARGS??""),
+    ema:String(values.FAMILY_EMA||"0.98 (recommended)"),ema_cpu:[true,"1","true"].includes(values.FAMILY_EMA_CPU)};
 }
 function stageFields(row) {
-  return Object.fromEntries(Object.entries(STAGE_KEYS).map(([k,v])=>[v,row[k]??""]));
+  return Object.fromEntries(Object.entries(STAGE_KEYS).filter(([k])=>k in row).map(([k,v])=>[v,row[k]??""]));
 }
 function stageRestore(row) {
   const fields=stageFields(row);
@@ -1609,7 +1610,7 @@ function renderStagePreview() {
     const delta=first>0?Math.round(100*(1-Number(s.mp)/first)):0;
     const main=el("div",{class:"resolution-stage-row"+(active?" active":"")},
       el("div",{class:"resolution-stage-line"},el("strong",{text:"Stage "+(i+1)}),label),
-      el("div",{class:"resolution-stage-line"},el("span",{text:s.mp+" MP · "+pretty(s)+" · "+s.epochs+" ep"}),
+      el("div",{class:"resolution-stage-line"},el("span",{text:s.mp+" MP · "+pretty(s)+" · "+s.epochs+" ep · EMA "+String(s.ema||S.values.FAMILY_EMA||"Off").split(" ")[0]}),
         el("span",{class:"resolution-stage-saving",text:delta>0?"↓ "+delta+"% pixels":""})));
     if(active){
       const bar=el("div",{class:"resolution-stage-track",title:"Image pixel count relative to Stage 1, not wall-clock time"});
@@ -1637,8 +1638,8 @@ function renderStagePreview() {
       el("strong",{text:total+" epochs · "+rows.length+" stages"}),el("span",{class:"resolution-stage-saving",
       text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; not a time estimate"})));
   }
-  host.append(el("span",{class:"resolution-stage-shared",text:"Shared: rank "+String(S.values.NETWORK_DIM??"—")+" · EMA "+String(S.values.FAMILY_EMA??"—")+" · batch "+String(S.values.BATCH_SIZE??"—"),
-    title:"The trainer continues one LoRA; rank, EMA, batch, precision and other settings apply to every stage. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."}));
+  host.append(el("span",{class:"resolution-stage-shared",text:"Shared: rank "+String(S.values.NETWORK_DIM??"—")+" · batch "+String(S.values.BATCH_SIZE??"—"),
+    title:"The trainer continues one LoRA; rank, batch, precision and other shared settings apply to every stage. EMA is captured per stage. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."}));
 }
 
 function trainingUiSections(sections) {
@@ -6771,12 +6772,19 @@ function editFutureStages(run) {
     opt.value=row.optimizer;
     const lr=el("input",{type:"number",min:0,step:"any"});lr.value=row.lr;
     const args=el("input",{type:"text"});args.value=row.args||"";
+    const emaOptions=["Off","0.98 (recommended)","0.99 (stronger)","0.995 (long runs only)"];
+    const ema=el("select",{},...emaOptions.map(label=>el("option",{value:label,text:label})));
+    const oldEma=String(row.ema||run.values.FAMILY_EMA||"0.98").split(" ")[0];
+    ema.value=emaOptions.find(label=>label.split(" ")[0]===oldEma)||"Off";
+    const emaCpu=el("input",{type:"checkbox"});emaCpu.checked=[true,"1","true"].includes(row.ema_cpu??run.values.FAMILY_EMA_CPU);
+    const syncEma=()=>{emaCpu.disabled=ema.value==="Off"||!deferred;if(ema.value==="Off")emaCpu.checked=false;};
+    ema.disabled=!deferred;ema.addEventListener("change",syncEma);syncEma();
     const field=(name,input)=>el("label",{},el("span",{text:name}),input);
     opt.addEventListener("change",()=>{if(opt.value!==row.optimizer){lr.value=opt.value==="polaris_me"?"0.02":"0.00045";args.value="";}else{lr.value=row.lr;args.value=row.args||"";}});
-    fields.push({i,mp,epochs,opt,lr,args});
+    fields.push({i,mp,epochs,opt,lr,args,ema,emaCpu});
     list.append(el("div",{class:"resolution-stage-row"},
       el("strong",{text:"Stage "+(i+1)}),
-      el("div",{class:"resolution-stage-edit-grid"},field("Resolution",mp),field("Epochs",epochs),field("Optimizer",opt),field("LR",lr)),
+      el("div",{class:"resolution-stage-edit-grid"},field("Resolution",mp),field("Epochs",epochs),field("Optimizer",opt),field("LR",lr),field("EMA",ema),field("CPU EMA",emaCpu)),
       field("Optimizer arguments",args)));
   });
   apply.onclick=async()=>{
@@ -6786,7 +6794,8 @@ function editFutureStages(run) {
       if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.checkValidity()||!f.mp.value||Number(f.lr.value)<=0){
         message.textContent="Enter a valid resolution, whole epochs and a positive learning rate.";return;
       }
-      next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value,lr:f.lr.value,args:f.args.value};
+      next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value,lr:f.lr.value,args:f.args.value,
+        ema:f.ema.value,ema_cpu:f.emaCpu.checked};
     }
     if(next.reduce((n,s)=>n+Number(s.epochs),0)!==total){message.textContent="Keep the total at "+total+" epochs.";return;}
     apply.disabled=true;
@@ -6862,7 +6871,7 @@ function runSummary() {
   const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
   const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
     !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
-    yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
+    yes("MASKED_TRAINING") ? "masked" : "", (current?.ema?.[0]||v.FAMILY_EMA) && !/^off/i.test(current?.ema?.[0]||v.FAMILY_EMA) ? `EMA ${first(current?.ema?.[0]||v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",
     title: "Every setting this run started with", onclick: () => { S.rsSpec = !S.rsSpec; runSummary(); }});
@@ -6896,7 +6905,7 @@ function runSummary() {
       const row=el("div",{class:"resolution-stage-row"+(now?" active":"")},
         el("div",{class:"resolution-stage-line"},el("strong",{text:"Stage "+n+" · "+stage.mp+" MP"}),
           el("span",{class:done?"resolution-stage-saving":"",text:status})),
-        el("div",{class:"resolution-stage-line"},el("span",{text:String(stage.optimizer).replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")}),
+        el("div",{class:"resolution-stage-line"},el("span",{text:String(stage.optimizer).replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")+" · EMA "+String(stage.ema||v.FAMILY_EMA||"Off").split(" ")[0]}),
           el("span",{text:before+1===end?"Epoch "+end:"Epochs "+(before+1)+"–"+end})));
       if(now){
         const ep=Number(p.epoch), step=Number(p.step), steps=Number(p.total_steps), epochs=Number(p.total_epochs);
