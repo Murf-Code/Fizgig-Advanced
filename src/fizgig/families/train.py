@@ -2330,7 +2330,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             resolution = json.load(handle)
         if bsz != 1 or share_worker or finetune or slider or desc.key != "krea2":
             raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training with batch 1.")
-        resolution_recipe = {k: v for k, v in resolution.items() if k not in ("views", "sources")}
+        resolution_recipe = {k: v for k, v in resolution.items() if k not in ("views", "sources", "on_demand")}
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
             saved_recipe = _reg_meta.get("resolution_recipe")
             if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or adaptive_lr or
@@ -2340,7 +2340,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             stage_runtime.validate_future(saved_recipe["stages"], resolution_recipe["stages"],
                                           completed=int(_reg_meta["epoch"]),
                                           mid_epoch=bool(_reg_meta.get("mid_epoch")),
-                                          available=resolution["views"], crops=bool(resolution["percent"]))
+                                          available=None if resolution.get("on_demand") else resolution["views"],
+                                          crops=bool(resolution["percent"]))
         if _reg_meta.get("stage_optimizer"):
             optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
             optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
@@ -5204,6 +5205,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if resolution:
             # An edit is a request, not a mutation of an active stage. The trainer
             # owns the epoch boundary and independently revalidates every request.
+            edit_accepted = False
             request_path = os.path.join(output_dir, stage_runtime.REQUEST)
             try:
                 with open(request_path, encoding="utf-8") as handle:
@@ -5219,8 +5221,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     request_values = stage_request["values"]
                     proposed = staging.explicit_schedule(request_values)
                     revised = stage_runtime.validate_future(resolution["stages"], proposed, completed=epoch,
-                        mid_epoch=bool(epoch == start_epoch and resume_mid), available=view_indices,
+                        mid_epoch=bool(epoch == start_epoch and resume_mid),
+                        available=None if resolution.get("on_demand") else view_indices,
                         crops=bool(resolution["percent"]))
+                    edit_accepted = True
                     resolution["stages"] = revised
                     resolution_recipe = dict(resolution_recipe, stages=revised)
                     ack.update(ok=True, rows=request_values[staging.PLAN_KEY])
@@ -5228,6 +5232,20 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     ack.update(ok=False, error=str(exc))
                 print("[resolution-edit] " + json.dumps(ack), flush=True)
             number, current_stage = staging.at_epoch(resolution["stages"], epoch)
+            missing = stage_runtime.required_views(resolution["stages"], current_stage,
+                                                  crops=bool(resolution["percent"])) - view_indices.keys()
+            if missing:
+                # Release the GPU completely before the web runner launches its
+                # cache subprocesses. No weights, moments or RNG are carried by
+                # an in-memory side channel: the native checkpoint is authoritative.
+                if (not resolution.get("on_demand") or epoch <= 0 or
+                        (epoch == start_epoch and (resume_mid or not edit_accepted))):
+                    raise RuntimeError("Resolution cache plan incomplete: " + ", ".join(sorted(missing)))
+                if not state(epoch, required=True):
+                    raise RuntimeError("Cannot save the resolution handoff checkpoint.")
+                progress.close()
+                print("[resolution-handoff] " + json.dumps(dict(epoch=epoch, missing=sorted(missing))), flush=True)
+                sys.exit(0)
             want = current_stage["optimizer"].lower().replace("-", "_")
             target_lr = current_stage.get("lr", .02 if want == "polaris_me" else .00045)
             target_args = current_stage.get("args", "")
@@ -5250,7 +5268,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
             print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0),
-                  epoch=epoch+1, available=list(view_indices))), flush=True)
+                  epoch=epoch+1, available=list(view_indices), on_demand=bool(resolution.get("on_demand")))), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
                         f"{resolution['percent']:g}% detail crops")
