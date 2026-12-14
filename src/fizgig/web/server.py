@@ -1988,6 +1988,7 @@ def _continue_point(rec, *, directory_entries=None):
             from fizgig.krea2.resolution_staging import at_epoch
             point["done"] = int(header["epoch"])
             point["of"] = sum(s["epochs"] for s in stages)
+            point["stages"] = len(stages)
             if point["done"] < point["of"]:
                 index, spec = at_epoch(stages, point["done"])
                 point.update(stage=index + 1, stages=len(stages),
@@ -2115,25 +2116,15 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
     pt = _continue_point(rec)
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
+    explicit_override = values is not None
     values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
-    # The checkpoint has the exact accepted stage snapshots. Recover them if
-    # the history form was lost or incomplete (never replace valid future edits).
     if pt.get("stages") and rec.get("family") == "krea2":
-        from fizgig.krea2.resolution_staging import PLAN_KEY, explicit_rows
+        from fizgig.krea2.resolution_staging import recover_stage_values
         try:
-            if not values.get("RESOLUTION_STAGING"):
-                raise ValueError("Missing staged settings")
-            explicit_rows(values)
-        except (ValueError, TypeError, KeyError):
-            try:
-                with open(os.path.join(pt["path"], "training_state.json"), encoding="utf-8") as f:
-                    saved_rows = json.load(f).get("stage_setup_rows")
-                recovered = dict(values, RESOLUTION_STAGING=True, RESOLUTION_STAGE_EDIT=-1)
-                recovered[PLAN_KEY] = saved_rows
-                explicit_rows(recovered)
-                values = recovered
-            except (OSError, ValueError, TypeError, KeyError):
-                return {"error": "The saved checkpoint is staged, but its original stage settings are missing. Restore the original training setup before continuing."}
+            with open(os.path.join(pt["path"], "training_state.json"), encoding="utf-8") as f:
+                values = recover_stage_values(values, json.load(f), explicit_override=explicit_override)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            return {"error": str(exc)}
     from fizgig.krea2.refined_int4_archive import PIN_KEY
     saved_pin = (rec.get("values") or {}).get(PIN_KEY)
     if saved_pin is not None:
