@@ -2886,7 +2886,12 @@ def _stage_eta(r):
         return None
     try:
         rows = staging.explicit_rows(vals)
+        frozen, previous = 0, rows[0]["rank"]
         for row in rows:
+            if row["rank"] != previous:
+                frozen += previous[0]
+                previous = row["rank"]
+            row["frozen_rank"] = frozen
             row["swap"] = int(active["swap"])
             if not active.get("on_demand"):
                 row["ema"] = None
@@ -5967,13 +5972,16 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("Started stages cannot be edited.")
                         old, new = staging.schedule(vals), staging.schedule(new_vals)
                         staging.validate_rank_changes(new_vals, new)
+                        from fizgig.families.krea2 import KREA2
+                        staging.validate_batch_changes(KREA2, new_vals, new)
                         stage_runtime.validate_future(old, new, completed=sum(s["epochs"] for s in old[:n]),
                                                       available=None if active.get("on_demand") else active.get("available", []),
                                                       crops=bool(vals.get("DETAIL_CROPPING")))
                         request = {"id": str(time.time_ns()), "values": {
                             staging.PLAN_KEY: b["rows"], "FAMILY_EMA": vals.get("FAMILY_EMA", "0.98"),
                             "FAMILY_EMA_CPU": vals.get("FAMILY_EMA_CPU", False),
-                            "NETWORK_DIM": vals.get("NETWORK_DIM", 32), "NETWORK_ALPHA": vals.get("NETWORK_ALPHA", 32)}}
+                            "NETWORK_DIM": vals.get("NETWORK_DIM", 32), "NETWORK_ALPHA": vals.get("NETWORK_ALPHA", 32),
+                            "BATCH_SIZE": vals.get("BATCH_SIZE", 1)}}
                         _write_json(os.path.join(_run["output_dir"], stage_runtime.REQUEST), request)
                         _run["stage_edit"] = {"id": request["id"], "pending": True}
                     except (KeyError, TypeError, ValueError, OSError) as exc:
