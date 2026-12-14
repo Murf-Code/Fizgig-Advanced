@@ -39,3 +39,29 @@ def test_measured_timing_never_fabricates_unknown_grid():
     result = estimate_remaining([a,b], samples + [dict(b, seconds=5)], completed=2)
     assert result["seconds"] == 34
     assert estimate_remaining([a], [dict(a, seconds=10, swap=25)])["seconds"] is None
+
+
+def test_rank_handoff_freezes_sampled_ema_not_raw():
+    import torch
+    from fizgig.krea2.stage_runtime import freeze_ema_factors, concat_native_factors
+    torch.manual_seed(9)
+    targets = {"layer": ("down", "up", "alpha")}
+    raw = {"down": torch.randn(32, 64), "up": torch.randn(48, 32),
+           "alpha": torch.tensor(16.)}
+    # Deliberately different raw and EMA, and use the saved parameter order.
+    avg_a = torch.randn_like(raw["down"]) * .1
+    avg_b = torch.randn_like(raw["up"]) * .1
+    identity = {"adapter": [["layer.1.weight", [48, 32]], ["layer.0.weight", [32, 64]]]}
+    state = {"shadow": [avg_b, avg_a]}
+    frozen = freeze_ema_factors(raw, state, identity, targets)
+    residual = {"down": torch.randn(8, 64), "up": torch.zeros(48, 8),
+                "alpha": torch.tensor(32.)}
+    combined = concat_native_factors([frozen, residual], targets.values())
+    assert combined["down"].shape == (40, 64)
+    torch.testing.assert_close(combined["up"] @ combined["down"], .5 * avg_b @ avg_a)
+    assert not torch.allclose(frozen["down"], raw["down"])
+    assert frozen["alpha"] == raw["alpha"]
+    with pytest.raises(ValueError, match="identity"):
+        freeze_ema_factors(raw, state, {"adapter": []}, targets)
+    with pytest.raises(ValueError, match="layout"):
+        freeze_ema_factors(raw, {"shadow": [avg_a, avg_b]}, identity, targets)
