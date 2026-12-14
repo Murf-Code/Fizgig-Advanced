@@ -1468,7 +1468,13 @@ function wireTrainingLeafResize() {
 
 function wireTrainingWorkspace() {
   wireTrainingLeafResize();
-  $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
+  $("trainingLeafEdge").addEventListener("click",()=>{
+    const setup=$("trainingLeaves").dataset.leaf!=="settings";
+    if(setup&&liveStageAvailable(S.run)&&(ctxKind()==="run"||ctxKind()==="draft"&&ctxSetupIsRun())&&!S.liveStageEditor){
+      void editFutureStages(S.run,{highlight:false});return;
+    }
+    trainingLeaf(setup?"settings":"training",{focus:true});
+  });
   const secondary=$("trainingMonitorSecondary");
   const tabs=[...secondary.querySelectorAll(".training-monitor-tab")];
   $("trainingLogLatest").addEventListener("click",trainingLogJump);
@@ -1551,6 +1557,13 @@ function stageToggle(enabled) {
   S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
 }
 function stageRows(values=S.values) {
+  const live=values===S.values?S.liveStageEditor:null;
+  if(live){
+    const rows=live.rows.map(row=>({...row}));
+    if(live.edit!=null&&live.edit>=live.active&&rows[live.edit])
+      rows[live.edit]={...rows[live.edit],...stageSnapshot(values)};
+    return rows;
+  }
   const rows=Array.isArray(values[STAGE_PLAN_KEY])?values[STAGE_PLAN_KEY].map(s=>({
     adaptive:[true,"1","true"].includes(values.ADAPTIVE_LR),clip:String(values.MAX_GRAD_NORM??"1"),...s})):[];
   const i=Number(values[STAGE_EDIT_KEY]);
@@ -1559,10 +1572,20 @@ function stageRows(values=S.values) {
   return rows;
 }
 function stageSelected(values=S.values) {
+  if(values===S.values&&S.liveStageEditor)return S.liveStageEditor.edit??(S.liveStageEditor.active-1);
   const i=Number(values[STAGE_EDIT_KEY]);
   return Number.isInteger(i)&&i>0?i:0;
 }
 function stageBegin(i) {
+  if(S.liveStageEditor){
+    const live=S.liveStageEditor;
+    if(live.pending||i<live.active||i>=live.rows.length||i===live.edit)return false;
+    live.rows=stageRows();
+    live.edit=i;
+    S.values[STAGE_EDIT_KEY]=i;
+    stageRestore(live.rows[i]);
+    return true;
+  }
   const rows=stageRows();
   if(!Number.isInteger(i)||i<0||i>rows.length||i>=64||i===stageSelected())return false;
   if(i===rows.length)rows.push({...rows.at(-1)});
@@ -1572,6 +1595,7 @@ function stageBegin(i) {
   return true;
 }
 function stageMove(i,to) {
+  if(S.liveStageEditor)return false;
   const rows=stageRows(), selected=stageSelected();
   if(i<1||to<1||i>=rows.length||to>=rows.length||i===to)return false;
   [rows[i],rows[to]]=[rows[to],rows[i]];
@@ -1581,6 +1605,7 @@ function stageMove(i,to) {
   return true;
 }
 function stageRemove(i) {
+  if(S.liveStageEditor)return false;
   const rows=stageRows(), selected=stageSelected();
   if(i<1||i>=rows.length)return false;
   rows.splice(i,1);
@@ -1613,7 +1638,9 @@ function stageLegacy(values) {
 function stageEditorChanged() {
   // Refresh the selected stage immediately, not after the planner round trip.
   if(S.state?.hidden&&S.fam?.form)applyFormDisplay();else renderStagePreview();
-  saveStateSoon();refreshStateSoon();
+  if(S.liveStageEditor)lockLiveStageControls();
+  else saveStateSoon();
+  refreshStateSoon();
 }
 // Stage metrics use stable field order and compare against the preceding stage.
 function stageMetricData(row, previous, values={}){
@@ -1694,8 +1721,8 @@ function stageApplyPreset(id){
 function renderStagePresets(rows,readOnly){
   const toolbar=$("resolutionStagePresets");
   if(!toolbar)return;
-  toolbar.hidden=readOnly;
-  if(readOnly)return;
+  toolbar.hidden=readOnly||!!S.liveStageEditor;
+  if(toolbar.hidden)return;
   toolbar.replaceChildren();
   const choices=STAGE_PRESETS.map(p=>[p,stagePresetRows(rows[0],p.id)]);
   const selected=choices.findIndex(([,candidate])=>stagePresetMatches(rows,candidate));
@@ -1715,24 +1742,25 @@ function renderStagePreview() {
   const enabled=stageEnabled();
   host.hidden=!enabled;
   if(!enabled)return;
-  const readOnly=ctxKind()==="run";
+  const live=S.liveStageEditor, readOnly=ctxKind()==="run"&&!live;
   if(!Array.isArray(S.values[STAGE_PLAN_KEY])){
     // Saved pre-snapshot presets retain their original schedule.
     S.values[STAGE_PLAN_KEY]=stageLegacy(S.values);
     S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
   }
-  if(!readOnly&&Number(S.values[STAGE_EDIT_KEY])===-1){
+  if(!readOnly&&!live&&Number(S.values[STAGE_EDIT_KEY])===-1){
     if(S.values[STAGE_PLAN_KEY][0])stageRestore(S.values[STAGE_PLAN_KEY][0]);
     S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
   }
-  if(!readOnly&&Number(S.values[STAGE_EDIT_KEY])===0)S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+  if(!readOnly&&!live&&Number(S.values[STAGE_EDIT_KEY])===0)S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
   const rows=stageRows(), edit=Number(S.values[STAGE_EDIT_KEY]);
-  if(!readOnly)S.values[STAGE_PLAN_KEY]=rows;
-  const saved=S.values[STAGE_PLAN_KEY];
+  if(!readOnly&&!live)S.values[STAGE_PLAN_KEY]=rows;
+  const saved=live?rows:S.values[STAGE_PLAN_KEY];
   const reinforceSlot=$("f_STAGE_REINFORCE")?.closest(".training-core-slot");
   if(reinforceSlot)reinforceSlot.hidden=!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
   const reinforcement=Math.min(100,Math.max(0,Number(S.values.STAGE_REINFORCE)||0))/100;
-  const sig=JSON.stringify([rows,edit,readOnly,reinforcement,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE]);
+  const sig=JSON.stringify([rows,edit,readOnly,reinforcement,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,
+    live&&[live.active,live.edit,live.pending,live.message,live.edit==null?liveStageProgress(rows,live.active):null]]);
   if(host.dataset.signature===sig)return;
   host.dataset.signature=sig;host.replaceChildren();
   const first=Number(rows[0]?.mp), total=rows.reduce((a,s)=>a+(Number(s.epochs)||0),0);
@@ -1742,26 +1770,34 @@ function renderStagePreview() {
   const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
   const body=el("div",{class:"resolution-stage-list"});
   const hint=$("resolutionStageHeaderHint");
-  if(hint)hint.textContent=readOnly?"Saved training stages":"Select a stage to edit";
+  if(hint)hint.textContent=live?(live.edit==null?"Live · select an upcoming stage":"Editing upcoming stage · training continues"):
+    readOnly?"Saved training stages":"Select a stage to edit";
   renderStagePresets(rows,readOnly);
   for(const [i,s] of rows.entries()){
     const active=!readOnly&&stageSelected()===i;
+    const editable=!readOnly&&(!live||(i>=live.active&&!live.pending));
     const name=i===0?"Initial training":"Stage "+(i+1);
     const select=()=>{if(stageBegin(i))stageEditorChanged();};
-    const heading=readOnly?el("strong",{text:name}):el("button",{type:"button",class:"resolution-stage-select",text:name,title:"Edit "+name,"aria-pressed":String(active),onclick:select});
+    const heading=!editable?el("strong",{text:name}):el("button",{type:"button",class:"resolution-stage-select",text:name,title:"Edit "+name,"aria-pressed":String(active),onclick:select});
+    const status=live?(i<live.active-1?"✓ Complete":i===live.active-1?"Training":active?"Editing":"Upcoming"):(active?"Editing":"");
     const ratio=first>0&&Number(s.mp)>0?Math.min(1,Number(s.mp)/first):0;
     const delta=first>0?Math.round(100*(1-Number(s.mp)/first)):0;
-    const main=el("div",{class:"resolution-stage-row"+(active?" active":"")+(readOnly?"":" selectable")},
-      el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-editing",text:active?"Editing":""})),
+    const main=el("div",{class:"resolution-stage-row"+(active||live&&i===live.active-1?" active":"")+(editable?" selectable":"")},
+      el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-editing",text:status})),
       el("div",{class:"resolution-stage-line resolution-stage-metric-line"},stageMetricRow(s,rows[i-1]),
         el("span",{class:"resolution-stage-saving",text:delta>0?"↓ "+delta+"% pixels":""})));
-    if(!readOnly)main.addEventListener("click",e=>{if(!e.target.closest("button"))select();});
-    if(active){
+    if(editable)main.addEventListener("click",e=>{if(!e.target.closest("button"))select();});
+    if(live&&i===live.active-1){
+      const bar=el("div",{class:"resolution-stage-track",title:"Current stage progress"});
+      const fill=el("div",{class:"resolution-stage-fill"});
+      fill.style.width=(liveStageProgress(rows,live.active)*100)+"%";bar.append(fill);main.append(bar);
+    }
+    if(active&&(!live||live.edit!=null)){
       const bar=el("div",{class:"resolution-stage-track",title:"Image pixel count relative to initial training, not wall-clock time"});
       const fill=el("div",{class:"resolution-stage-fill"});fill.style.width=(ratio*100)+"%";bar.append(fill);
       main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr+(s.adaptive?" · Adaptive":""),title:s.args||"Default optimizer arguments"})));
     }
-    if(!readOnly&&i>0){
+    if(!readOnly&&!live&&i>0){
       const actions=el("div",{class:"resolution-stage-actions"});
       const move=to=>{if(stageMove(i,to))stageEditorChanged();};
       if(i>1)actions.append(button("↑","Move stage earlier",()=>move(i-1)));
@@ -1772,9 +1808,18 @@ function renderStagePreview() {
     body.append(main);
   }
   host.append(body);
-  if(!readOnly&&saved.length<64)host.append(button("+ Add stage","Configure another stage in Setup",()=>{
+  if(!readOnly&&!live&&saved.length<64)host.append(button("+ Add stage","Configure another stage in Setup",()=>{
     if(stageBegin(saved.length))stageEditorChanged();
   }));
+  if(live){
+    const message=el("span",{class:"resolution-stage-shared",role:"status",text:live.message||""});
+    const actions=el("div",{class:"resolution-stage-line"});
+    if(live.edit!=null){
+      const apply=el("button",{type:"button",class:"btn primary",text:"Apply at next epoch",disabled:!!live.pending,onclick:applyLiveStageEdits});
+      actions.append(button("Cancel","Discard unapplied edits and follow the active stage",cancelLiveStageEdits),apply);
+    }
+    actions.append(message);host.append(actions);
+  }
   if(total>0&&total<=10000&&first>0&&rows.every(valid)){
     const workload=rows.reduce((a,s,i)=>a+Number(s.epochs)*(i&&Number(s.mp)<first?Number(s.mp)*(1-reinforcement)+first*reinforcement:Number(s.mp)),0);
     const savedPixels=Math.round(100*(1-workload/(total*first)));
@@ -1847,10 +1892,13 @@ function trainingCoreSync(host=$("trainingForm")) {
       const title=card.querySelector(":scope > .card-title");
       const base=card.id==="sec-core-parameters"?"Training parameters":"Optimizer & learning rate";
       const edit=Number(S.values[STAGE_EDIT_KEY]);
-      if(title)title.textContent=base+(stageEnabled()?(edit>0?" · Editing Stage "+(edit+1):" · Initial training"):"");
+      const live=S.liveStageEditor;
+      if(title)title.textContent=base+(stageEnabled()?(live?(live.edit==null?" · Stage "+live.active+" · Live":" · Editing Stage "+(live.edit+1)):
+        edit>0?" · Editing Stage "+(edit+1):" · Initial training"):"");
     }
   }
   renderStagePreview();
+  lockLiveStageControls();
 }
 // Frequency-based order for the remaining settings in the Training & model dialog.
 // The original schema, groups, input elements, visibility and saved values stay intact.
@@ -3211,6 +3259,14 @@ function normalizeBucketModes(changed=null) {
   }
 }
 function onValue(r, val) {
+  if(S.liveStageEditor&&ctxKind()==="run"&&r.key!=="__SAMPLE_LIVE"&&
+      !["SAMPLE_PROMPT","SAMPLE_SEED","SAMPLE_WIDTH","SAMPLE_HEIGHT","SAMPLE_STEPS","SAMPLE_CFG_SCALE",
+        "FAMILY_TURBO_STRENGTH","FAMILY_TURBO_ON","SAMPLE_EVERY_N_EPOCHS","SAMPLE_LATER","SAMPLE_UNTIL_EPOCH",
+        "SAMPLE_EVERY_AFTER","FAMILY_PREVIEW_LOOK","SAMPLE_CHECKPOINT"].includes(r.key)&&
+      (S.liveStageEditor.edit==null||S.liveStageEditor.pending||
+       ![...Object.values(STAGE_KEYS),"POLORA_MAGNITUDE","POLORA_CURL","POLORA_COMPILE","PURESOAP_BOUND"].includes(r.key))){
+    syncInputs([r.key]);return;
+  }
   if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
   const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
@@ -6920,84 +6976,129 @@ function renderStatusRows(host, rows) {
   });
 }
 
-// Edit only upcoming stages. The trainer owns the final boundary check.
-function editFutureStages(run) {
-  const stage = Number(run.progressive_step?.stage);
-  const rows = run.values[STAGE_PLAN_KEY].map(s=>({...s}));
-  const total = rows.reduce((n,s)=>n+Number(s.epochs),0);
-  const available = [...new Set([Number(rows[0].mp),...(run.progressive_step.available||[])
-    .filter(k=>k.startsWith("whole-")).map(k=>Number(k.slice(6)))])].sort((a,b)=>b-a);
-  const dialog = el("dialog", {class:"resolution-stage-dialog"});
-  const list = el("div",{class:"resolution-stage-list"});
-  const deferred = !!run.progressive_step.on_demand;
-  const message = el("div",{class:"resolution-stage-shared",text:(deferred?"Cache on demand":"Only cached resolutions")+" · "+total+" total epochs"});
-  const apply = el("button",{type:"button",class:"btn primary",text:"Apply at next epoch"});
-  const fields = [];
-  rows.forEach((row,i)=>{
-    if(i<stage)return;
-    const mp = deferred?el("input",{type:"number",min:.25,max:Number(rows[0].mp),step:"any"}):
-      el("select",{},...available.map(m=>el("option",{value:String(m),text:m+" MP"})));
-    mp.value=String(Number(row.mp));
-    const epochs=el("input",{type:"number",min:1,max:10000,step:1});epochs.value=row.epochs;
-    const optimizerRow=S.fam?.form?.sections?.flatMap(s=>s.rows||[]).find(r=>r?.key==="OPTIMIZER_TYPE");
-    const originalOptimizer=optimizerDisplayValue({OPTIMIZER_TYPE:row.optimizer,OPTIMIZER_ARGS:row.args});
-    const choices=[...new Set([originalOptimizer,...(optimizerRow?.choices||[]).filter(o=>typeof o==="string"),"muon_me","polaris_me","vesper_me"])];
-    const opt=el("select",{},...choices.map(o=>el("option",{value:o,text:o.replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")})));
-    opt.value=originalOptimizer;
-    const lr=el("input",{type:"number",min:0,step:"any"});lr.value=row.lr;
-    const args=el("input",{type:"text"});args.value=row.args||"";
-    const adaptive=el("input",{type:"checkbox"});adaptive.checked=[true,"1","true"].includes(row.adaptive??run.values.ADAPTIVE_LR);
-    const clip=el("input",{type:"number",min:0,step:"any"});clip.value=String(row.clip??run.values.MAX_GRAD_NORM??1);
-    const emaOptions=["Off","0.98 (recommended)","0.99 (stronger)","0.995 (long runs only)"];
-    const ema=el("select",{},...emaOptions.map(label=>el("option",{value:label,text:label})));
-    const oldEma=String(row.ema||run.values.FAMILY_EMA||"0.98").split(" ")[0];
-    ema.value=emaOptions.find(label=>label.split(" ")[0]===oldEma)||"Off";
-    const emaCpu=el("input",{type:"checkbox"});emaCpu.checked=[true,"1","true"].includes(row.ema_cpu??run.values.FAMILY_EMA_CPU);
-    const syncEma=()=>{emaCpu.disabled=ema.value==="Off"||!deferred;if(ema.value==="Off")emaCpu.checked=false;};
-    ema.disabled=!deferred;ema.addEventListener("change",syncEma);syncEma();
-    const rank=el("input",{type:"number",min:1,step:1});rank.value=row.rank||run.values.NETWORK_DIM||32;rank.disabled=!deferred;
-    const alpha=el("input",{type:"number",min:0.000001,step:"any"});alpha.value=row.alpha||run.values.NETWORK_ALPHA||32;alpha.disabled=!deferred;
-    const batch=el("select",{},...[1,2,3,4,6,8].map(n=>el("option",{value:String(n),text:String(n)})));batch.value=String(row.batch||run.values.BATCH_SIZE||1);batch.disabled=!deferred;
-    const field=(name,input)=>el("label",{},el("span",{text:name}),input);
-    const syncNative=()=>{const native=["prodigy","prodigyplus","automagic3","automagic4"].includes(opt.value);
-      adaptive.disabled=native;if(native)adaptive.checked=false;
-      if(opt.value==="prodigyplus"){ema.value="Off";syncEma();clip.value="0";}
-      ema.disabled=!deferred||opt.value==="prodigyplus";clip.disabled=opt.value==="prodigyplus";
-    };
-    opt.addEventListener("change",()=>{if(opt.value!==originalOptimizer){
-      lr.value=({"polaris_me":"0.02","polora":"0.02","muon_me":"0.00045","muon":"0.00045","puresoap":"0.00025","prodigy":"1.0","prodigyplus":"1.0","lora_tsd":"0.005","vesper_me":"0.005","automagic3":"0.000001","automagic4":"0.000001","lion_me":"0.000025","lion8bit":"0.000025"})[opt.value]||"0.00025";
-      args.value=opt.value==="vesper_me"?VESPER_ARGS:"";
-    }else{lr.value=row.lr;args.value=row.args||"";adaptive.checked=[true,"1","true"].includes(row.adaptive??run.values.ADAPTIVE_LR);}
-      syncNative();
-    });syncNative();
-    fields.push({i,mp,epochs,opt,lr,args,ema,emaCpu,rank,alpha,batch,adaptive,clip});
-    list.append(el("div",{class:"resolution-stage-row"},
-      el("strong",{text:"Stage "+(i+1)}),
-      el("div",{class:"resolution-stage-edit-grid"},field("Resolution",mp),field("Epochs",epochs),field("Optimizer",opt),field("LR",lr),field("Adaptive LR",adaptive),field("Gradient clipping",clip),field("EMA",ema),field("CPU EMA",emaCpu),field("Residual rank",rank),field("Alpha",alpha),field("Batch",batch)),
-      field("Optimizer arguments",args)));
-  });
-  apply.onclick=async()=>{
-    if(apply.disabled)return;
-    const next=rows.map(s=>({...s}));
-    for(const f of fields){
-      if(!f.epochs.checkValidity()||!f.lr.checkValidity()||!f.mp.checkValidity()||!f.mp.value||Number(f.lr.value)<=0||!f.rank.checkValidity()||!f.alpha.checkValidity()||!f.rank.value||!f.alpha.value||!f.clip.checkValidity()||f.clip.value===""){
-        message.textContent="Enter a valid resolution, whole epochs and a positive learning rate.";return;
-      }
-      next[f.i]={mp:f.mp.value,epochs:f.epochs.value,optimizer:f.opt.value==="vesper_me"?"lora_tsd":f.opt.value,lr:f.lr.value,args:f.args.value,
-        ema:f.ema.value,ema_cpu:f.emaCpu.checked,rank:f.rank.value,alpha:f.alpha.value,batch:f.batch.value,
-        adaptive:f.adaptive.checked,clip:f.clip.value};
+// Live stage edits reuse the normal Setup editor. Run values and the user's
+// separate draft are never modified until the backend accepts a stage request.
+function liveStageAvailable(run){
+  const p=run?.progressive_step, rows=run?.values?.[STAGE_PLAN_KEY];
+  return !!(run?.running&&run.stage==="Training"&&run.family==="krea2"&&
+    Array.isArray(rows)&&Number(p?.stage)>0&&Array.isArray(p?.available)&&
+    (run.values.LR_SCHEDULER||"constant")==="constant");
+}
+function liveStageProgress(rows,active){
+  const p=S.run?.progress||{}, before=rows.slice(0,active-1).reduce((n,row)=>n+Number(row.epochs),0);
+  const length=Number(rows[active-1]?.epochs)||1, steps=Number(p.total_steps), epochs=Number(p.total_epochs);
+  let elapsed=Math.max(0,(Number(p.epoch)||1)-before-1);
+  if(steps>0&&epochs>0&&Number.isFinite(Number(p.step)))elapsed=Math.max(0,Number(p.step)/(steps/epochs)-before);
+  return Math.min(1,elapsed/length);
+}
+function liveStageRows(run){
+  return run.values[STAGE_PLAN_KEY].map(row=>({...stageSnapshot(run.values),...row}));
+}
+function liveStageFollow(run, message=""){
+  const live=S.liveStageEditor;
+  if(!live)return;
+  live.active=Number(run.progressive_step.stage);
+  live.rows=liveStageRows(run);
+  live.edit=null;live.pending=!!run.stage_edit?.pending;
+  live.message=message||(live.pending?"Waiting for next epoch…":run.stage_edit?.ok?"✓ Schedule updated":run.stage_edit?.error||"");
+  S.values[STAGE_PLAN_KEY]=live.rows.map(row=>({...row}));
+  S.values[STAGE_EDIT_KEY]=live.active>1?live.active-1:STAGE_IDLE;
+  stageRestore(live.rows[live.active-1]);
+}
+function lockLiveStageControls(){
+  const host=$("trainingForm");
+  if(!host)return;
+  const live=S.liveStageEditor, editing=live&&live.edit!=null&&!live.pending;
+  const keys=new Set([...Object.values(STAGE_KEYS),"POLORA_MAGNITUDE","POLORA_COMPILE","POLORA_CURL","PURESOAP_BOUND"]);
+  // Keep the shared form readable, with only the stage's own controls editable.
+  // Restore only locks owned by this feature, never unrelated inert state.
+  const controls=host.querySelectorAll("button,input,select,textarea,a,[role=button],[tabindex],label");
+  for(const node of controls){
+    const row=node.closest(".form-row[data-key]");
+    const field=node.dataset.field||row?.dataset.key;
+    const nav=!!node.closest("#trainingModelOpen,#trainingModelClose,#trainingSectionLinks,.collapsible-header,.adv-toggle");
+    const stage=!!node.closest("#resolutionStagePreview");
+    const allowed=stage||editing&&(keys.has(field)||nav);
+    const lock=!!live&&!allowed;
+    if(lock&&!node.inert){node.inert=true;node.dataset.liveStageLock="1";}
+    else if(!lock&&node.dataset.liveStageLock){node.inert=false;delete node.dataset.liveStageLock;}
+  }
+}
+function cancelLiveStageEdits(){
+  if(!S.liveStageEditor||!liveStageAvailable(S.run))return;
+  liveStageFollow(S.run);
+  stageEditorChanged();
+}
+function tickLiveStageEditor(){
+  const live=S.liveStageEditor;
+  if(!live)return;
+  const run=S.run;
+  if(ctxKind()!=="run"||!liveStageAvailable(run)||runKey(run)!==live.key){
+    S.liveStageEditor=null;
+    lockLiveStageControls();
+    return;
+  }
+  const active=Number(run.progressive_step.stage);
+  if(live.edit!=null){
+    if(active!==live.active){
+      // A boundary can pass while typing. Never submit a now-started recipe.
+      liveStageFollow(run,"Stage changed while editing; unapplied edits discarded.");
+      stageEditorChanged();
     }
-    if(next.reduce((n,s)=>n+Number(s.epochs),0)!==total){message.textContent="Keep the total at "+total+" epochs.";return;}
-    apply.disabled=true;
-    try{
-      await api("/api/run/resolution_stages",{history_id:run.history_id,rows:next});
-      dialog.close();pollRun();
-    }catch(e){message.textContent=e.message;apply.disabled=false;}
-  };
-  dialog.append(el("strong",{text:"Edit upcoming stages"}),list,message,
-    el("div",{class:"resolution-stage-actions"},el("button",{type:"button",class:"btn",text:"Cancel",onclick:()=>dialog.close()}),apply));
-  dialog.addEventListener("close",()=>dialog.remove(),{once:true});
-  document.body.append(dialog);dialog.showModal();
+    return;
+  }
+  const rows=liveStageRows(run), pending=!!run.stage_edit?.pending;
+  const status=pending?"Waiting for next epoch…":run.stage_edit?.ok?"✓ Schedule updated":run.stage_edit?.error||"";
+  if(active!==live.active||JSON.stringify(rows)!==JSON.stringify(live.rows)||pending!==live.pending){
+    liveStageFollow(run,status);stageEditorChanged();
+  }else{
+    if(status)live.message=status;
+    if($("trainingLeaves")?.dataset.leaf==="settings")renderStagePreview();
+  }
+}
+async function applyLiveStageEdits(){
+  const live=S.liveStageEditor, run=S.run;
+  if(!live||live.edit==null||live.pending||!liveStageAvailable(run)||runKey(run)!==live.key)return;
+  if(Number(run.progressive_step.stage)!==live.active){tickLiveStageEditor();return;}
+  const rows=stageRows(), originals=run.values[STAGE_PLAN_KEY];
+  // Preserve the exact started rows, including legacy optional fields.
+  const next=[...originals.slice(0,live.active).map(r=>({...r})),...rows.slice(live.active)];
+  const total=a=>a.reduce((n,r)=>n+Number(r.epochs),0);
+  if(total(next)!==total(originals)){
+    live.message="Keep the total at "+total(originals)+" epochs.";renderStagePreview();return;
+  }
+  if(next.slice(live.active).some(r=>!Number.isInteger(Number(r.epochs))||Number(r.epochs)<1||
+      !Number.isFinite(Number(r.mp))||Number(r.mp)<.25||Number(r.mp)>Number(next[0].mp)||
+      !Number.isFinite(Number(r.lr))||Number(r.lr)<=0)){
+    live.message="Check resolution, epochs and learning rate.";renderStagePreview();return;
+  }
+  live.pending=true;live.message="Submitting…";renderStagePreview();lockLiveStageControls();
+  try{
+    await api("/api/run/resolution_stages",{history_id:run.history_id,rows:next});
+    if(S.liveStageEditor!==live)return;
+    liveStageFollow(run,"Waiting for next epoch…");
+    live.pending=true;stageEditorChanged();pollRun();
+  }catch(e){
+    if(S.liveStageEditor!==live)return;
+    live.pending=false;live.message=e.message;renderStagePreview();lockLiveStageControls();
+  }
+}
+async function editFutureStages(run,{highlight=true}={}){
+  if(!liveStageAvailable(run)||S.ctxBusy)return;
+  const key=runKey(run);
+  if(ctxKind()!=="run"||S.ctx?.key!==key)await ctxSwitch({kind:"run"});
+  if(ctxKind()!=="run"||runKey(S.run)!==key||!liveStageAvailable(S.run))return;
+  if(!S.liveStageEditor||S.liveStageEditor.key!==key){
+    S.liveStageEditor={key,rows:[],active:0,edit:null,pending:false,message:""};
+    liveStageFollow(S.run);
+  }
+  ctxLock();stageEditorChanged();
+  if(activeTab()!=="training")showTab("training");
+  trainingLeaf("settings",{restore:!highlight,focus:true});
+  if(highlight)requestAnimationFrame(()=>{
+    const card=$("sec-core-staging");
+    if(card&&!card.hidden)trainingReveal(card,card.querySelector(".resolution-stage-select"));
+  });
 }
 
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
@@ -7116,8 +7217,7 @@ function runSummary() {
           title:"Whole remaining epochs at this run's measured median; excludes between-epoch previews, saving and cache work."}));
       list.append(row);before=end;
     });
-    const editable=live&&r.stage==="Training"&&active>0&&active<stages.length&&Array.isArray(v[STAGE_PLAN_KEY])&&
-      Array.isArray(current?.available)&&(v.LR_SCHEDULER||"constant")==="constant";
+    const editable=liveStageAvailable(r)&&active<stages.length;
     const editStatus=r.stage_edit;
     const editButton=editable?el("button",{type:"button",class:"btn btn-sm",text:"Edit upcoming",onclick:()=>editFutureStages(r)}):null;
     if(editButton)editButton.disabled=!!editStatus?.pending;
@@ -7603,9 +7703,10 @@ function ctxLock() {
   const on = ctxKind() === "run" && training();
   const parts = [$("trainingForm"), $("datasetsCard"), $("imageFolder").closest(".section-card"),
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
-  if(on)$("trainingModelDialog")?.close();
+  if(on&&!S.liveStageEditor)$("trainingModelDialog")?.close();
   if(on)$("trainingDataDialog")?.close();
-  for (const p of parts) if (p) p.inert = on;
+  for (const p of parts) if (p) p.inert = on && !(p===$("trainingForm")&&S.liveStageEditor);
+  lockLiveStageControls();
   if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
   trainingSettingsLinks(); trainingSearch();
@@ -7624,6 +7725,8 @@ function ctxRefreshTab() {
 // switch the view: {kind: "draft"}, {kind: "run"} (the run training now) or {kind: "queue", id}
 async function ctxSwitch(to) {
   if (S.ctxBusy) return;
+  S.liveStageEditor=null;
+  lockLiveStageControls();
   S.ctxBusy = true;
   jobPillMenu(false);
   try {
@@ -7714,6 +7817,7 @@ function jobPillShow() {
   const p = $("jobPill");
   if (!p) return;
   ctxTick();
+  tickLiveStageEditor();
   ctxLock();                                   // a run that paused (or resumed) while on show: its form opens (or locks)
   const c = S.ctx, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
@@ -7750,7 +7854,8 @@ function jobPillShow() {
       " These tabs still show it until you change tab or switch with the pill."
       : paused() ? `Showing the paused run: ${c.lora}. Change here what Resume should take up: the previews, the size, ` +
         "block swap, the save schedule and the learning rate go with the resume."
-      : `Showing the run training now: ${c.lora}. Its training settings can be looked at, not changed; a change on ` +
+      : S.liveStageEditor ? `Showing the run training now: ${c.lora}. Setup follows the active stage; only upcoming stages can be edited.` :
+        `Showing the run training now: ${c.lora}. Its training settings can be looked at, not changed; a change on ` +
         "the Samples tab goes to its next previews.") :
     c.kind === "queue" ? `Showing queued run ${c.n}: ${c.lora}. Changes are kept with Save to queue.` : "";
   for (const t of CTX_TABS) {
