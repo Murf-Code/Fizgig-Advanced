@@ -10,7 +10,7 @@ def explicit_rows(values):
     """Validate the normal Setup snapshots; never silently reinterpret a draft."""
     rows = values.get(PLAN_KEY)
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_STAGES:
-        raise ValueError("Lock in at least one valid stage (maximum 64).")
+        raise ValueError("Set valid initial training settings and optional additional stages (maximum 64 total).")
     from fizgig.krea2.stage_runtime import ema_recipe, rank_recipe, batch_recipe
     out = []
     for i, row in enumerate(rows, 1):
