@@ -140,6 +140,58 @@ def freeze_ema_factors(raw, ema_state, identity, targets):
     return result
 
 
+
+def schedule_free_eval_parameters(raw, optimizer_state, identity):
+    """Reconstruct Prodigy+SF's inference weights from a sealed raw state.
+
+    The optimizer's native eval transform is y.lerp(z, 1 - 1/beta1).
+    Parameter identity, not dictionary iteration or shape alone, owns z.
+    This works for same-rank fresh optimizer switches and rank freezes.
+    """
+    import torch
+    from fizgig.training.numerical_safety import require_finite_tensors
+
+    groups = optimizer_state["param_groups"]
+    owners = (identity or {}).get("groups") or []
+    if len(groups) != len(owners):
+        raise ValueError("Schedule-free handoff optimizer group identity differs")
+    output = dict(raw)
+    seen = set()
+    for group, entries in zip(groups, owners):
+        if len(group["params"]) != len(entries):
+            raise ValueError("Schedule-free handoff parameter count differs")
+        use_sf = group.get("use_schedulefree")
+        if use_sf and not group.get("train_mode"):
+            raise ValueError("Schedule-free checkpoint is not in raw train mode")
+        beta1 = float(group["betas"][0]) if use_sf else 1.
+        if not 0 < beta1 <= 1:
+            raise ValueError("Invalid schedule-free beta1")
+        for pid, (name, shape) in zip(group["params"], entries):
+            if name in seen or name not in raw or list(raw[name].shape) != shape:
+                raise ValueError("Schedule-free handoff parameter identity differs")
+            seen.add(name)
+            if not use_sf:
+                continue
+            z = optimizer_state["state"].get(pid, {}).get("z")
+            if z is not None:
+                if not torch.is_tensor(z) or z.shape != raw[name].shape or z.dtype != raw[name].dtype:
+                    raise ValueError(f"Invalid schedule-free z layout: {name}")
+                output[name] = raw[name].detach().cpu().lerp(z.detach().cpu(), 1. - 1. / beta1)
+    if seen != set(raw):
+        raise ValueError("Schedule-free handoff did not cover every trainable parameter")
+    require_finite_tensors(output.items(), "schedule-free handoff weights")
+    return output
+
+
+def freeze_schedule_free_factors(raw, optimizer_state, identity, targets):
+    """Map sampled schedule-free parameter coordinates back to native file keys."""
+    keys = {name + suffix: key for name, (ka, kb, _) in targets.items()
+            for suffix, key in ((".0.weight", ka), (".1.weight", kb))}
+    averaged = schedule_free_eval_parameters({name: raw[key] for name, key in keys.items()},
+                                             optimizer_state, identity)
+    return {**raw, **{keys[name]: value for name, value in averaged.items()}}
+
+
 def concat_native_factors(states, triples):
     """Exact real-arithmetic concatenation of native LoRA deltas, on CPU.
 
