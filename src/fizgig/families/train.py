@@ -2323,15 +2323,24 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     " - each step reads its pictures' cache as it starts")
     loader = _prefetch.Prefetch(loader, enabled=_bg)
     resolution = None
+    stage_request_seen = None
     if resolution_plan:
-        from fizgig.krea2 import resolution_staging as staging
+        from fizgig.krea2 import resolution_staging as staging, stage_runtime
         with open(resolution_plan, encoding="utf-8-sig") as handle:
             resolution = json.load(handle)
         if bsz != 1 or share_worker or finetune or slider or desc.key != "krea2":
             raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training with batch 1.")
         resolution_recipe = {k: v for k, v in resolution.items() if k not in ("views", "sources")}
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
-            raise ValueError("Restore the saved resolution and cropping settings before resuming.")
+            saved_recipe = _reg_meta.get("resolution_recipe")
+            if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or adaptive_lr or
+                    {k: v for k, v in saved_recipe.items() if k != "stages"} !=
+                    {k: v for k, v in resolution_recipe.items() if k != "stages"}):
+                raise ValueError("Restore the saved resolution and cropping settings before resuming.")
+            stage_runtime.validate_future(saved_recipe["stages"], resolution_recipe["stages"],
+                                          completed=int(_reg_meta["epoch"]),
+                                          mid_epoch=bool(_reg_meta.get("mid_epoch")),
+                                          available=resolution["views"], crops=bool(resolution["percent"]))
         if _reg_meta.get("stage_optimizer"):
             optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
             optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
@@ -5193,6 +5202,31 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                    and (low_group is None or not _prefetch.reads_draw_global_random(low_group)) else None)
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
         if resolution:
+            # An edit is a request, not a mutation of an active stage. The trainer
+            # owns the epoch boundary and independently revalidates every request.
+            request_path = os.path.join(output_dir, stage_runtime.REQUEST)
+            try:
+                with open(request_path, encoding="utf-8") as handle:
+                    stage_request = json.load(handle)
+            except (OSError, ValueError):
+                stage_request = None
+            if isinstance(stage_request, dict) and stage_request.get("id") != stage_request_seen:
+                stage_request_seen = stage_request.get("id")
+                ack = {"id": stage_request_seen}
+                try:
+                    if lr_scheduler != "constant" or adaptive_lr:
+                        raise ValueError("Live edits require constant LR with Adaptive LR off.")
+                    request_values = stage_request["values"]
+                    proposed = staging.explicit_schedule(request_values)
+                    revised = stage_runtime.validate_future(resolution["stages"], proposed, completed=epoch,
+                        mid_epoch=bool(epoch == start_epoch and resume_mid), available=view_indices,
+                        crops=bool(resolution["percent"]))
+                    resolution["stages"] = revised
+                    resolution_recipe = dict(resolution_recipe, stages=revised)
+                    ack.update(ok=True, rows=request_values[staging.PLAN_KEY])
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    ack.update(ok=False, error=str(exc))
+                print("[resolution-edit] " + json.dumps(ack), flush=True)
             number, current_stage = staging.at_epoch(resolution["stages"], epoch)
             want = current_stage["optimizer"].lower().replace("-", "_")
             target_lr = current_stage.get("lr", .02 if want == "polaris_me" else .00045)
@@ -5215,7 +5249,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 switched_optimizer = [want, learning_rate, optimizer_args]
                 logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
             print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
-                  optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0))), flush=True)
+                  optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0),
+                  available=list(view_indices))), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
                         f"{resolution['percent']:g}% detail crops")
@@ -5667,6 +5702,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             resume_left.clear()
         _flush()                           # the epoch's last numbers, before the epoch-end work reads the records
         between[0] = time.time()          # the epoch-end work starts: left out of the bar's s/it (above)
+        if (resolution and lr_scheduler == "constant" and not adaptive_lr and
+                not (epoch == start_epoch and resume_mid)):
+            print("[resolution-timing] " + json.dumps(dict(epoch=epoch+1, mp=current_stage["mp"],
+                  optimizer=optimizer_type, lr=learning_rate, args=optimizer_args or "",
+                  reinforce=resolution["reinforce"] if current_stage["mp"] < resolution["stages"][0]["mp"] else 0,
+                  swap=int(swapped or 0), seconds=between[0]-t0)), flush=True)
         _off = ftr.epochs_done if ftr is not None else 0
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "
