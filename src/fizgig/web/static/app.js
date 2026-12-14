@@ -1647,7 +1647,15 @@ function stageRemove(i) {
   if(selected===i)stageRestore(rows[0]);
   return true;
 }
+function stageRehearsalEnabled(settings=S.set) {
+  return settings?.experimental_high_res_rehearsal==="1";
+}
+function stageRehearsalValue(values, settings=S.set, recordedRun=false) {
+  return recordedRun||stageRehearsalEnabled(settings)?values.STAGE_REINFORCE:0;
+}
 function stageLaunchValues(values=S.values) {
+  if(S.family==="krea2"&&!stageRehearsalEnabled()&&"STAGE_REINFORCE" in values)
+    values={...values,STAGE_REINFORCE:"0"};
   if(S.family!=="krea2"||!values.RESOLUTION_STAGING||!Array.isArray(values[STAGE_PLAN_KEY]))return values;
   const rows=stageRows(values);
   return {...values,...stageFields(rows[0]),RESOLUTION_STAGING:rows.length>1,[STAGE_PLAN_KEY]:rows,[STAGE_EDIT_KEY]:-1};
@@ -1824,8 +1832,8 @@ function renderStagePreview() {
   if(!readOnly&&!live)S.values[STAGE_PLAN_KEY]=rows;
   const saved=live?rows:S.values[STAGE_PLAN_KEY];
   const reinforceSlot=$("f_STAGE_REINFORCE")?.closest(".training-core-slot");
-  if(reinforceSlot)reinforceSlot.hidden=!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
-  const mix=stageRehearsalMix(S.values.STAGE_REINFORCE,!!S.values.DETAIL_CROPPING,S.values.DETAIL_PERCENT);
+  if(reinforceSlot)reinforceSlot.hidden=!stageRehearsalEnabled()||!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
+  const mix=stageRehearsalMix(stageRehearsalValue(S.values,S.set,!!(readOnly||live)),!!S.values.DETAIL_CROPPING,S.values.DETAIL_PERCENT);
   renderStageRehearsal(rows,mix);
   const sig=JSON.stringify([rows,edit,readOnly,mix,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,
     live&&[live.active,live.edit,live.pending,live.message,live.edit==null?liveStageProgress(rows,live.active):null]]);
@@ -4605,7 +4613,9 @@ function markRetainedMemoryEstimate(panel, views, retained) {
 // The form response validates/normalizes settings. After that, poll only
 // the opaque memory job. A changed form or newer request invalidates it.
 function formRequestSnapshot() {
-  const values=stageEnabled()&&Array.isArray(S.values[STAGE_PLAN_KEY])?{...S.values,[STAGE_PLAN_KEY]:stageRows()}:S.values;
+  let values=stageEnabled()&&Array.isArray(S.values[STAGE_PLAN_KEY])?{...S.values,[STAGE_PLAN_KEY]:stageRows()}:S.values;
+  if(S.family==="krea2"&&S.ctx?.kind!=="run"&&!stageRehearsalEnabled()&&"STAGE_REINFORCE" in values)
+    values={...values,STAGE_REINFORCE:"0"};
   return JSON.stringify({family:S.family,values,image_folder:S.imageFolder,
     queue_id:S.ctx?.kind==="queue" ? S.ctx.id : undefined,
     run_context:S.ctx?.kind==="run" ? true : undefined});
@@ -5016,6 +5026,7 @@ function renderPrefs() {
   host.append(foldersCard());
   host.append(inferenceCard());
   host.append(vramReclaimCard());
+  host.append(experimentalFeaturesCard());
   host.append(captionerCard());
   const gpuCard = gpuPickCard();
   if (gpuCard) host.append(gpuCard);
@@ -5082,13 +5093,39 @@ function renderPrefs() {
         S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
         S.outputPref = pr.lora_output_dir || ""; S.outputDefault = pr.output_default;
         renderPrefs();
+        renderStagePreview();
+        refreshStateSoon();
       }})),
       el("div", {class: "field-hint", text: "Puts the folders, inference and training-memory settings above back to Fizgig's defaults. " +
         "Model files, the web password and the RunPod key are kept."}))));
   paintFetch();
 }
 
-// Preferences' Captioning models card: the main model (Krea 2's text encoder), the optional bigger Qwen3-VL (#270)
+// Experimental tools are opt-in; the training form does not expose them by default.
+function experimentalFeaturesCard() {
+  const on=el("input",{type:"checkbox"});
+  on.checked=stageRehearsalEnabled();
+  const status=el("div",{class:"field-hint",role:"status"});
+  on.addEventListener("change",async()=>{
+    const next=on.checked;
+    on.disabled=true;
+    try{
+      await api("/api/prefs",{changes:{experimental_high_res_rehearsal:next}});
+      S.set.experimental_high_res_rehearsal=next?"1":"0";
+      status.textContent="";
+      renderStagePreview();
+      refreshStateSoon();
+    }catch(e){
+      on.checked=stageRehearsalEnabled();
+      status.textContent=e.message;
+    }finally{on.disabled=false;}
+  });
+  return el("div",{class:"section-card"},el("div",{class:"card-title"},el("span",{text:"Experimental Features"})),
+    el("div",{class:"card-content"},el("label",{class:"checkbox-label"},on," Enable high-res rehearsal"),
+      el("div",{class:"field-hint",text:"Show the rehearsal controls in Training stages. Off by default; benefits are unproven. New runs use 0% while disabled. Existing runs and queued jobs are unchanged until explicitly edited."}),status));
+}
+
+ // Preferences' Captioning models card: the main model (Krea 2's text encoder), the optional bigger Qwen3-VL (#270)
 // that takes its place everywhere, and the Captions tab's other models, each with a Download (or downloaded on first use)
 function captionerCard() {
   const c = S.captioner || {path: "", note: "", links: []};

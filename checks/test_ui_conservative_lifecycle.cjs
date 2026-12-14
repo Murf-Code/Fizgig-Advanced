@@ -407,3 +407,19 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(api.stageExpectedMP(.25,1,100),1);
   console.log("High-res rehearsal: endpoints, crop share and nominal pixel estimates passed.");
 })();
+
+
+(()=>{
+  const S={family:"krea2",set:{},values:{STAGE_REINFORCE:"70"}};
+  const api=new Function("S",cut("function stageRehearsalEnabled(","function stageLaunchValues(")+"return {stageRehearsalEnabled,stageRehearsalValue};")(S);
+  assert.equal(api.stageRehearsalEnabled(),false);
+  assert.equal(api.stageRehearsalValue(S.values),0);
+  assert.equal(api.stageRehearsalValue(S.values,S.set,true),"70");
+  S.set.experimental_high_res_rehearsal="1";
+  assert.equal(api.stageRehearsalEnabled(),true);
+  assert.equal(api.stageRehearsalValue(S.values),"70");
+  S.set.experimental_high_res_rehearsal="0";
+  assert.equal(api.stageRehearsalValue(S.values),0);
+  assert.equal(S.values.STAGE_REINFORCE,"70");
+  console.log("Experimental rehearsal opt-in and recorded run preservation passed.");
+})();

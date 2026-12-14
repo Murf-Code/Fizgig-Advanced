@@ -436,7 +436,7 @@ def _write_json(path, data):
 # the desktop's DEFAULT_PREFS that aren't empty: a web-only install starts where the desktop app would
 PREF_DEFAULTS = {"lora_output_dir": "output_loras", "profiles_dir": "user_data/profiles", "cache_dir": "user_data/cache",
                  "runpod_stop_when_done": "0", "inference_blocks_to_swap": "Auto (detect from GPU)",
-                 "inference_int8": "1", "inference_sageattention": "0", "lan_discovery": "1", "update_check": "1", "blur_nsfw_samples": "0", **launch.RECLAIM_PREF_DEFAULTS}
+                 "inference_int8": "1", "inference_sageattention": "0", "lan_discovery": "1", "update_check": "1", "blur_nsfw_samples": "0", "experimental_high_res_rehearsal": "0", **launch.RECLAIM_PREF_DEFAULTS}
 
 
 LAST_USED_FILE = user_data.LAST_USED_FILE           # the training folder, each folder's trigger word
@@ -498,7 +498,7 @@ def set_folder_trigger(folder, word):
 
 # the Preferences settings Reset to defaults puts back (the model files are never reset)
 SETTING_PREFS = ("lora_output_dir", "profiles_dir", "cache_dir", "input_lora_dir", "input_ref_dir",
-                 "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check", "blur_nsfw_samples") + tuple(launch.RECLAIM_PREF_DEFAULTS)
+                 "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check", "blur_nsfw_samples", "experimental_high_res_rehearsal") + tuple(launch.RECLAIM_PREF_DEFAULTS)
 
 
 def load_prefs() -> dict:
@@ -695,6 +695,13 @@ def _draft_values(values):
     out.pop(PIN_KEY, None)
     out.pop("__continue", None)
     return out
+
+
+def _gate_experimental_rehearsal(family_key, values, prefs):
+    """Disable rehearsal for new submissions, not already recorded or running recipes."""
+    if family_key == "krea2" and prefs.get("experimental_high_res_rehearsal") != "1" and "STAGE_REINFORCE" in values:
+        values = {**values, "STAGE_REINFORCE": "0"}
+    return values
 
 
 def _fresh_precision(family_key, values):
@@ -5595,6 +5602,8 @@ class Handler(BaseHTTPRequestHandler):
                     pin_error = str(exc)
                 else:
                     pin_error = ""
+                if b.get("run_context") is not True:
+                    vals = _gate_experimental_rehearsal(b.get("family"), vals, prefs)
                 lk = desc.preview_look()
                 lkf = launch.look_path(desc, {"models": {lk.pref_key: pref_path(prefs, lk.pref_key)}}) if lk else ""
                 dit = next((f.pref_key for f in desc.model_files if f.role == "dit"), "")
@@ -5771,6 +5780,7 @@ class Handler(BaseHTTPRequestHandler):
                     vals = preserve_edit_pin(fam, vals, was, history_values=(rec or {}).get("values"))
                 except ValueError as exc:
                     return self.json({"error": str(exc)}, 400)
+                vals = _gate_experimental_rehearsal(fam, vals, load_prefs())
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
@@ -5906,6 +5916,7 @@ class Handler(BaseHTTPRequestHandler):
                 # _start_one pins the newly validated selection; internal queue
                 # and resume calls retain their original server-owned pins.
                 fam, vals, folder = b.get("family", ""), _draft_values(b.get("values")), b.get("image_folder") or ""
+                vals = _gate_experimental_rehearsal(fam, vals, load_prefs())
                 migrated_precision = _fresh_precision(fam, vals)
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
@@ -6161,7 +6172,7 @@ class Handler(BaseHTTPRequestHandler):
                                                                   if k in SETTING_PREFS}}
                 if "inference_int8" in ch:
                     ch["inference_int8"] = "1" if ch["inference_int8"] in (True, "1", 1) else "0"
-                for k in ("lan_discovery", "update_check", "qt_disable_gpu", "inference_sageattention", "blur_nsfw_samples"):
+                for k in ("lan_discovery", "update_check", "qt_disable_gpu", "inference_sageattention", "blur_nsfw_samples", "experimental_high_res_rehearsal"):
                     if k in ch:
                         ch[k] = "1" if ch[k] in (True, "1", 1) else "0"
                 ch = launch.clean_reclaim_prefs(ch)     # Training memory: "1"/"0", numbers above 0, blank = default
