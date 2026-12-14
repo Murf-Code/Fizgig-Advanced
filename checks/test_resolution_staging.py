@@ -154,7 +154,8 @@ def test_resume_extension():
     (False, False, False, False, None), (True, False, False, False, None),
     (True, True, False, False, None), (True, True, True, False, None),
     (True, False, False, True, None), (True, False, False, False, "puresoap"),
-    (True, False, False, False, "adamw_me"), (True, False, False, False, "lora_tsd")])
+    (True, False, False, False, "adamw_me"), (True, False, False, False, "lora_tsd"),
+    (True, True, True, False, "puresoap")])
 def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_change, batch_change, optimizer_switch):
     import dataclasses
     import torch
@@ -195,8 +196,9 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
     if batch_change:
         stages[1]["batch"] = 2
     cfg = dict(stages=stages, views={"whole-0.25":str(toml)}, percent=0, reinforce=0)
+    ema_source = rank_change and optimizer_switch == "puresoap"
     if deferred:
-        cfg.update(on_demand=True, initial_ema=["Off", False], initial_rank=[4, 4.0], initial_batch=1, active_batch=1, views={})
+        cfg.update(on_demand=True, initial_ema=["0.98" if ema_source else "Off", False], initial_rank=[4, 4.0], initial_batch=1, active_batch=1, views={})
     if optimizer_switch:
         from fizgig.training.vesper import COMPACT_ARGS
         cfg["initial_optimizer"] = ["polaris_me", .02, "", True, 1.0]
@@ -212,7 +214,8 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
         kwargs.update(precision="bf16", blocks_to_swap=0)
     if deferred:
         with pytest.raises(SystemExit) as exited:
-            train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test", **kwargs)
+            train.train_family("krea2", "x", str(tmp_path / "128.toml"), out, "test",
+                               ema_decay=.98 if ema_source else 0., **kwargs)
         assert exited.value.code == 0
         checkpoint = Path(out) / "test-000001-state"
         header = json.loads((checkpoint / "training_state.json").read_text())
@@ -234,8 +237,14 @@ def test_cpu_training_handoff(tmp_path, monkeypatch, deferred, ema_change, rank_
             first_factors = load_file(checkpoint / "lora.safetensors")
             frozen = load_file(second / "stage_frozen.safetensors")
             assert first_factors.keys() == frozen.keys()
+            if ema_source:
+                # The exported stage-1 sample uses EMA; the frozen prefix must
+                # represent that same adapter after the simultaneous SOAP switch.
+                first_factors = load_file(str(Path(out) / "test-000001.safetensors"))
             for k in first_factors:
-                torch.testing.assert_close(first_factors[k].float(), frozen[k].float())
+                torch.testing.assert_close(first_factors[k].float(), frozen[k].float(),
+                                           rtol=.005 if ema_source else 1e-5,
+                                           atol=1e-5 if ema_source else 1e-8)
         if optimizer_switch:
             after = json.loads((second / "training_state.json").read_text())
             assert after["stage_active_optimizer"] == staging.optimizer_at(cfg["stages"], 1, cfg["initial_optimizer"])
