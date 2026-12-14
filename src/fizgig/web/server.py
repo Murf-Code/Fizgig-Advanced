@@ -2331,7 +2331,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     if not isinstance(pause_marker, dict) or pause_marker.get("output_name") != inputs["LORA_NAME"]:
         pause_marker = None
     for stale in (".pause_requested", ".sample_override.json", ".sample_now", ".save_now", ".reclaim_now",
-                  ".savestop_now", ".savestop_failed"):
+                  ".savestop_now", ".savestop_failed", ".resolution_stage_request.json"):
         try:
             os.remove(os.path.join(out_dir, stale))
         except OSError:
@@ -2356,7 +2356,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     # completed pass proved, and takes the new ones when the Training stage starts (in _run_stages)
     recaching = resuming and _rebuilding_cache(plan)
     with _lock:
-        _run.update(state="starting", stage="", progressive_step=None, patch_pilot=bool(pilot), lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
+        _run.update(state="starting", stage="", progressive_step=None, stage_edit=None, stage_timings=[], patch_pilot=bool(pilot), lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
                     training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
@@ -2637,6 +2637,27 @@ def _run_stages(stages, out_dir):
                     with _lock:
                         _run["progressive_step"] = placement
                 except ValueError:
+                    pass
+            if stage.name == "Training" and line.startswith("[resolution-edit] "):
+                try:
+                    ack = json.loads(line.split(" ", 1)[1])
+                    with _lock:
+                        pending_edit = _run.get("stage_edit") or {}
+                        if ack.get("id") == pending_edit.get("id"):
+                            _run["stage_edit"] = {k: v for k, v in ack.items() if k != "rows"}
+                            if ack.get("ok"):
+                                changes = {"RESOLUTION_STAGE_PLAN": ack["rows"], "RESOLUTION_STAGE_EDIT": -1}
+                                _run["values"] = {**_run["values"], **changes}
+                                if _run.get("history_id"):
+                                    history.set_values(_run["history_id"], changes)
+                except (KeyError, TypeError, ValueError):
+                    pass
+            if stage.name == "Training" and line.startswith("[resolution-timing] "):
+                try:
+                    sample = json.loads(line.split(" ", 1)[1])
+                    with _lock:
+                        _run["stage_timings"] = (_run.get("stage_timings", []) + [sample])[-128:]
+                except (TypeError, ValueError):
                     pass
             if pilot_run and line.startswith("[FaPS] "):
                 placement = _PROGRESSIVE_STEP.fullmatch(line.strip())
@@ -5825,6 +5846,38 @@ class Handler(BaseHTTPRequestHandler):
                                                + last["resume"]}, 400)
                 return self.json(_resumed(_start(last["family"], last["values"], last["image_folder"],
                                                  resume=last["resume"], note=f"=== Resuming from {last['resume']} ===")))
+            if path == "/api/run/resolution_stages":
+                from fizgig.krea2 import resolution_staging as staging, stage_runtime
+                with _lock:
+                    active = _run.get("progressive_step") or {}
+                    vals = _run.get("values") or {}
+                    if (_run.get("family") != "krea2" or _run.get("stage") != "Training" or
+                            _run.get("proc") is None or _run["proc"].poll() is not None or
+                            not vals.get("RESOLUTION_STAGING") or staging.PLAN_KEY not in vals or
+                            not active.get("stage")):
+                        return self.json({"error": "No editable staged Krea 2 training run."}, 400)
+                    if vals.get("LR_SCHEDULER", "constant") != "constant" or vals.get("ADAPTIVE_LR"):
+                        return self.json({"error": "Live edits require constant LR with Adaptive LR off."}, 400)
+                    if (_run.get("stage_edit") or {}).get("pending"):
+                        return self.json({"error": "The previous edit is waiting for the next epoch."}, 400)
+                    if b.get("history_id") != _run.get("history_id"):
+                        return self.json({"error": "The active run changed. Reopen stage editing."}, 400)
+                    try:
+                        new_vals = {**vals, staging.PLAN_KEY: b["rows"]}
+                        old_rows, new_rows = staging.explicit_rows(vals), staging.explicit_rows(new_vals)
+                        n = int(active["stage"])
+                        if old_rows[:n] != new_rows[:n]:
+                            raise ValueError("Started stages cannot be edited.")
+                        old, new = staging.schedule(vals), staging.schedule(new_vals)
+                        stage_runtime.validate_future(old, new, completed=sum(s["epochs"] for s in old[:n]),
+                                                      available=active.get("available", []),
+                                                      crops=bool(vals.get("DETAIL_CROPPING")))
+                        request = {"id": str(time.time_ns()), "values": {staging.PLAN_KEY: b["rows"]}}
+                        _write_json(os.path.join(_run["output_dir"], stage_runtime.REQUEST), request)
+                        _run["stage_edit"] = {"id": request["id"], "pending": True}
+                    except (KeyError, TypeError, ValueError, OSError) as exc:
+                        return self.json({"error": str(exc)}, 400)
+                return self.json({"ok": True, "pending": True})
             if path == "/api/run/slider_prompts":    # a prompt slider's new ends, taken at its next epoch boundary
                 with _lock:
                     running = _run["proc"] is not None and _run["proc"].poll() is None
