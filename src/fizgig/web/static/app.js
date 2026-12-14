@@ -7032,7 +7032,7 @@ function tickLiveStageEditor(){
   const live=S.liveStageEditor;
   if(!live)return;
   const run=S.run;
-  if(ctxKind()!=="run"||runKey(run)!==live.key||!jobAlive()){
+  if(ctxKind()!=="run"||runKey(run)!==live.key||!jobAlive()||paused()){
     if(ctxKind()==="run"&&runKey(run)===live.key&&Array.isArray(run.values?.[STAGE_PLAN_KEY])){
       S.values[STAGE_PLAN_KEY]=liveStageRows(run);
       S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
@@ -7044,7 +7044,7 @@ function tickLiveStageEditor(){
   }
   if(!liveStageAvailable(run)){
     live.pending=true;
-    live.message=paused()?"Paused · live editing unavailable":"Waiting for the next training stage…";
+    live.message="Waiting for the next training stage…";
     lockLiveStageControls();renderStagePreview();
     return;
   }
@@ -7094,7 +7094,8 @@ async function applyLiveStageEdits(){
   try{
     await api("/api/run/resolution_stages",{history_id:run.history_id,rows:next});
     if(S.liveStageEditor!==live)return;
-    liveStageFollow(S.run,"Waiting for next epoch…");
+    if(runKey(S.run)!==live.key||!jobAlive()||paused()){tickLiveStageEditor();return;}
+    liveStageFollow(run,"Waiting for next epoch…");
     live.submitting=false;live.awaiting=true;live.pending=true;stageEditorChanged();pollRun();
   }catch(e){
     if(S.liveStageEditor!==live)return;
