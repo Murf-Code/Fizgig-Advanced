@@ -163,30 +163,82 @@ def test_log_throttle_keeps_soap_diagnostics(monkeypatch):
     assert "[geometry-opt]" in buf.getvalue()
 
 
-def test_public_guard_policy_matches_native_bitwise(monkeypatch):
+def test_public_guard_policy_matches_explicit_guard_bitwise(monkeypatch):
+    """Factory parity is with the guarded algorithm, not unsafe native SOAP."""
     monkeypatch.setenv("FIZGIG_PURESOAP_TRANSPORT", "guard")
     monkeypatch.setenv("FIZGIG_PURESOAP_SKIP_ROUNDTRIP", "0")
+    monkeypatch.setenv("FIZGIG_PURESOAP_TELEMETRY", "0")
     g = torch.Generator().manual_seed(42)
     a = torch.nn.Parameter(torch.randn(32,6144,generator=g)*.01)
     b = torch.nn.Parameter(a.detach().clone())
-    native = make([a])
+    reference = make([a])
+    reference.enable_puresoap(transport="guard", skip_roundtrip=False)
     public,label = create_optimizer("puresoap",[b],.00025)
     assert type(public) is SOAP and label.startswith("PureSOAP(")
-    for _ in range(22):
-        grad = torch.randn(a.shape,generator=g)
-        a.grad = b.grad = grad
-        native.step()
-        public.step()
-        assert torch.equal(a,b)
-        native_state, public_state = native.state_dict(), public.state_dict()
-        # The research transport recipe persists two additional settings.
-        # All tensors and the original optimizer settings must still match.
-        for group in public_state["param_groups"]:
-            assert group.pop("puresoap_transport") == "guard"
-            assert group.pop("puresoap_skip_roundtrip") is False
-        equal(native_state, public_state)
-    public.load_state_dict(copy.deepcopy(native.state_dict()))
     assert public.puresoap_policy() == (("guard", False),)
+    for step in range(22):
+        grad = torch.randn(a.shape,generator=g)
+        a.grad, b.grad = grad.clone(), grad.clone()
+        reference.step()
+        public.step()
+        assert torch.equal(a,b), step
+        equal(reference.state_dict(), public.state_dict())
+        assert torch.isfinite(b).all()
+        if step == 11:
+            # Continue from a real serialized guarded checkpoint after QR.
+            stream = io.BytesIO()
+            torch.save(public.state_dict(), stream)
+            stream.seek(0)
+            public, _ = create_optimizer("puresoap", [b], .00025)
+            public.load_state_dict(torch.load(stream, weights_only=True))
+            equal(reference.state_dict(), public.state_dict())
+    legacy = copy.deepcopy(reference.state_dict())
+    for group in legacy["param_groups"]:
+        group.pop("puresoap_transport")
+        group.pop("puresoap_skip_roundtrip")
+    public.load_state_dict(legacy)
+    assert public.puresoap_policy() == (("guard", False),)
+
+
+@pytest.mark.parametrize("inconsistent", [False, True])
+def test_guard_matches_independent_fixed_basis_update(inconsistent):
+    """Safe native parity and the intentional difference on inconsistent moments.
+
+    Set an exact, fixed identity basis so the expected adaptive update can
+    be computed directly without using SOAP's projection or guard routines.
+    """
+    lr, beta, eps = .00025, .95, 1e-8
+    a = torch.nn.Parameter(torch.zeros(2, 2))
+    b = torch.nn.Parameter(torch.zeros_like(a))
+    kwargs = dict(lr=lr, max_precond_dim=512, precondition_frequency=10,
+                  weight_decay=0., eps=eps, betas=(beta, beta))
+    native, guarded = SOAP([a], **kwargs), SOAP([b], **kwargs)
+    guarded.enable_puresoap(transport="guard", skip_roundtrip=False, telemetry=True)
+    for opt, p in ((native, a), (guarded, b)):
+        p.grad = torch.ones_like(p)
+        opt.step()
+        state = opt.state[p]
+        state["step"] = 1
+        state["Q"] = [torch.eye(2), torch.eye(2)]
+        state["exp_avg"].fill_(.125 if inconsistent else .01)
+        state["exp_avg_sq"].fill_(0. if inconsistent else .25)
+        p.grad.zero_()
+    mass = 1. - beta ** 2
+    mean = beta * (.125 if inconsistent else .01)
+    variance = beta * (0. if inconsistent else .25)
+    raw_denom = variance ** .5 + eps
+    expected_native = -lr * mean / (mass ** .5 * raw_denom)
+    expected_guarded = -lr * mean / (mass ** .5 * max(raw_denom, abs(mean) / mass ** .5))
+    native.step()
+    guarded.step()
+    torch.testing.assert_close(a, torch.full_like(a, expected_native), rtol=2e-6, atol=1e-9)
+    torch.testing.assert_close(b, torch.full_like(b, expected_guarded), rtol=2e-6, atol=1e-9)
+    assert guarded.last_transport_stats["material_hits"] == (4 if inconsistent else 0)
+    if inconsistent:
+        assert torch.all(b.abs() <= lr * 1.00001)
+        assert not torch.equal(a, b)
+    else:
+        assert torch.equal(a, b)
 
 
 def test_public_default_transport_and_legacy_resume(monkeypatch):
