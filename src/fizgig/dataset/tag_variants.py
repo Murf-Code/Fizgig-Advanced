@@ -380,7 +380,9 @@ class VariantPicker:
         self._orig[path] = set()
         if md is not None and md.get("fizgig_tags") == "1" and _encoder_matches(te_path, md):
             empty = md.get("empty") == "1"
-            if self.s.varies and md.get("recipe") == self.s.recipe() and md.get("source") == te_caption(te_path):
+            if (self.s.varies and md.get("recipe") == self.s.recipe()
+                    and md.get("source") == te_caption(te_path)
+                    and parse_annotation(md.get("source", "")).tags):
                 try:
                     n = min(len(json.loads(md.get("captions") or "[]")), self.s.wanted)
                     self._orig[path] = set(json.loads(md.get("orig") or "[]"))

@@ -18,6 +18,9 @@ def _tag_line(line, delimiter):
     parts = [p.strip() for p in line.split(delimiter) if p.strip()]
     if not parts:
         return True
+    # Internal sentence boundaries are stronger evidence than short clause length.
+    if any(_BOUNDARY.search(p) for p in parts):
+        return False
     short = sum(len(p.split()) <= 3 for p in parts)
     # Long descriptive phrases do not invalidate a predominantly tag-shaped list.
     if len(parts) >= 3 and short * 5 >= len(parts) * 4:

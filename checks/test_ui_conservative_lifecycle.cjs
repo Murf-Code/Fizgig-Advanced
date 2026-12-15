@@ -470,3 +470,26 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.deepEqual(api.difficultImageParts([],"easy"),[]);
   console.log("Difficult-image chart stage gaps, missing coverage and fixed cohort readout passed.");
 })();
+
+// Prepared crop controls must not reuse a previously selected dataset's revision.
+(async()=>{
+  const S={imageFolder:"A",family:"krea2",prep:{},cap:{}};
+  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);};
+  const requests=[],views=[];
+  const api=()=>new Promise(resolve=>requests.push(resolve));
+  const a=app.indexOf("async function prepTrainingCropsStatus("),b=app.indexOf("function wirePrep(",a);
+  assert.ok(a>=0&&b>a);
+  const f=new Function("S","$","api","showTab",app.slice(a,b)+"\nreturn {prepTrainingCropsStatus,prepTrainingCropsReview};")(S,$,api,v=>views.push(v));
+  const payload={prepared:true,revision:"r",count:3,folder:"A/crops",settings:{detail:true,rare:true,verify:false,level:4,mp:.5}};
+  let p=f.prepTrainingCropsStatus();requests.shift()(payload);await p;
+  assert.equal(S.prep.trainingCrops.source,"A");assert.equal($("prepTrainLevel").value,"4");
+  p=f.prepTrainingCropsReview();S.imageFolder="B";requests.shift()(payload);await p;
+  assert.equal(views.length,0,"A stale review cannot open the prior dataset");
+  S.imageFolder="";await f.prepTrainingCropsStatus();
+  assert.equal(S.prep.trainingCrops,null);assert.equal($("prepTrainGenerate").disabled,true);
+  assert.equal($("prepTrainReview").disabled,true);
+  S.imageFolder="B";p=f.prepTrainingCropsStatus();requests.shift()({...payload,folder:"B/crops",settings:{...payload.settings,level:2}});await p;
+  assert.equal(S.prep.trainingCrops.source,"B");assert.equal($("prepTrainLevel").value,"2");
+  p=f.prepTrainingCropsReview();requests.shift()({...payload,folder:"B/crops"});await p;
+  assert.deepEqual(views,["captions"]);assert.equal(S.cap.preparedCrops.source,"B");
+})().catch(e=>{console.error(e);process.exitCode=1;});

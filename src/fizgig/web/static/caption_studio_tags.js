@@ -15,6 +15,8 @@ const CaptionStudioTags = (() => {
   function tagLine(line, delimiter) {
     const parts = line.split(delimiter).map(x => x.trim()).filter(Boolean);
     if (!parts.length) return true;
+    // Match the Python classifier: internal sentence boundaries beat short clauses.
+    if (parts.some(p => boundary.test(p))) return false;
     const short = parts.filter(p => words(p) <= 3).length;
     if (parts.length >= 3 && short * 5 >= parts.length * 4) return true;
     if (parts.some(p => boundary.test(p) || sentence(p))) return false;

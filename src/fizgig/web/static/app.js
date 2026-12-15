@@ -15028,7 +15028,7 @@ function presetSaveOpen() {
 async function prepTrainingCropsStatus() {
   const folder=S.imageFolder;
   const host=$("prepTrainStatus");
-  if(!folder){host.textContent="Choose a training folder first."; $("prepTrainReview").disabled=true;return;}
+  if(!folder){S.prep.trainingCrops=null; S.prep.trainingCropRevision=null; host.textContent="Choose a training folder first."; $("prepTrainReview").disabled=true; $("prepTrainGenerate").disabled=true;return;}
   const data=await api("/api/prep/training_crops?folder="+encodeURIComponent(folder)).catch(()=>null);
   if(folder!==S.imageFolder)return;
   S.prep.trainingCrops=data?.prepared?{...data,source:folder}:null;
@@ -15037,8 +15037,8 @@ async function prepTrainingCropsStatus() {
   host.textContent=S.family!=="krea2"?"Training crops currently support Krea 2.":
     data?.prepared?data.count+" prepared crops · Setup uses the reviewed files.":
       "No prepared training crops. Setup can still generate them automatically.";
-  if(data?.prepared && S.prep.trainingCropRevision!==data.revision){
-    const v=data.settings; S.prep.trainingCropRevision=data.revision;
+  if(data?.prepared && S.prep.trainingCropRevision!==folder+"|"+data.revision){
+    const v=data.settings; S.prep.trainingCropRevision=folder+"|"+data.revision;
     $("prepTrainDetail").checked=v.detail; $("prepTrainRare").checked=v.rare;
     $("prepTrainVerify").checked=v.verify; $("prepTrainLevel").value=String(v.level);
     $("prepTrainMp").value=String(v.mp);
@@ -15062,7 +15062,7 @@ async function prepTrainingCropsGenerate(){
 async function prepTrainingCropsReview(){
   await prepTrainingCropsStatus();
   const data=S.prep.trainingCrops;
-  if(!data||S.prep.running)return;
+  if(!data||data.source!==S.imageFolder||S.prep.running)return;
   S.cap.lossReview=null; S.cap.preparedCrops=data;
   $("capView").value="studio"; $("capSearch").value=""; $("capFilter").value="all";
   S.cap.studioQuery=""; S.cap.page=0;

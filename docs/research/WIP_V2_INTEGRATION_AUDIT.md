@@ -62,3 +62,7 @@ Forge restored-file CPU workflow 49499893612 passed. Subsequent integrated runs 
 ## Follow-up regression repair
 
 Commit `4385139` repairs the preview multiplier fallback (resolve only when strength/slider rendering actually needs it) and updates the extracted replay, optimizer switching, Polaris argument, PureSOAP, and five JavaScript regression harnesses for the integrated interfaces. The replay harness uses the real finite-tensor check, the explicit guard policy retains native bitwise parity, and a separate test exercises the fresh permutation policy and checkpoint/legacy restoration. Existing regression assertions are retained or adjusted to match the intentional staged/prepared-crop UI behavior. The prior failed jobs must be superseded by successful runs on this revision before qualification; GPU verification remains separate.
+
+## Extended crop/stage/UI audit
+
+At 0223007 the 169 stage/research, 17 adaptive swap/validation, 63 crop/annotation, 8 scoped VRAM and all JavaScript regressions passed. The prepared crop backend and stage planner/runtime match the old FaPS tip exactly. Broad Image Prep checks passed (68). This follow-up protects the hybrid caption classifier from short multi-sentence prose in both Python and JS, prevents selecting stale prepared crops after dataset changes, and updates the remaining dropdown and validation section extraction tests without dropping their assertions. Full requalification is required; actual GPU peaks and live production training remain unverified.

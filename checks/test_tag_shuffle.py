@@ -50,7 +50,9 @@ def test_tags_and_natural_language():
     assert tv.split_tags(PROSE) is None                                 # no commas
     assert tv.split_tags("a woman standing in a park, holding a red umbrella over her head, under a grey sky") is None
     assert tv.split_tags("Smiling. She stands, waves. Then leaves, quickly now.") is None   # sentences
-    assert tv.split_tags("solo") is None
+    assert tv.split_tags("solo") == ["solo"]  # the shared annotation format supports single tags
+    short_prose = "Smiling. She stands, waves. Then leaves, quickly now."
+    assert tv.variant_captions(short_prose, tv.TagSettings.from_params(shuffle=True, tag_dropout=1)) == []
 
 
 def test_variants_deterministic_per_seed():
