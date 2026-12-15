@@ -336,6 +336,7 @@
           </div>
           <nav class="prep-workspace-nav" id="prepNav" aria-label="Image Prep tools">
             <button type="button" class="btn" data-prep-jump="prepPrepareCard" aria-controls="prepPrepareCard">Prepare images</button>
+            <button type="button" class="btn" data-prep-jump="prepTrainingCrops" aria-controls="prepTrainingCrops">Training crops</button>
             <button type="button" class="btn" data-prep-jump="maskCard" aria-controls="maskCard">Masks</button>
             <button type="button" class="btn" data-prep-jump="maskEdit" aria-controls="maskEdit">Image editor</button>
             <button type="button" class="btn" data-prep-jump="lookCard" aria-controls="lookCard">Look consistency</button>
@@ -520,6 +521,23 @@
                 <div class="prep-job-progress" id="prepJobProgress" hidden><div class="prep-progress-label"><strong id="prepJobProgressLabel">Preparing…</strong><span id="prepJobProgressCount"></span></div><progress id="prepJobProgressBar" max="100" aria-label="Job progress"></progress></div><pre class="console-terminal prep-log" id="prepLog"></pre>
               </div>
             </details>
+            </div>
+            <div class="section-card" id="prepTrainingCrops">
+              <div class="card-title">Training crops</div>
+              <div class="card-desc">Optional: prepare and review additive crops before training. Originals stay unchanged.</div>
+              <div class="card-content">
+                <label class="checkbox-label"><input type="checkbox" id="prepTrainDetail" checked> Detail crops</label>
+                <div class="field-row"><label class="checkbox-label"><input type="checkbox" id="prepTrainRare"> Rare tag crops</label>
+                  <select id="prepTrainLevel" class="w-combo" aria-label="Rare crops per image">
+                    <option value="1">1 per image</option><option value="2">2 per image</option><option value="3">3 per image</option><option value="4">4 per image</option>
+                  </select></div>
+                <label class="checkbox-label"><input type="checkbox" id="prepTrainVerify" checked> Verify crop tags</label>
+                <div class="field-row"><label class="field-label" for="prepTrainMp">Crop MP</label><input type="number" id="prepTrainMp" class="w-num" min="0.1" max="16" step="0.25" value="1"><span class="field-hint">Uses Stage 1 MP as the reference size</span></div>
+                <div class="field-hint">Captioner: Captions tab selection</div>
+                <div class="field-row"><button type="button" class="btn primary" id="prepTrainGenerate">Generate crops</button>
+                  <button type="button" class="btn" id="prepTrainReview" disabled>Review in Caption Workbench</button></div>
+                <div class="field-hint" id="prepTrainStatus" role="status"></div>
+              </div>
             </div>
             <div class="section-card" id="maskCard">
               <div class="card-title">Masked training (optional)</div>
@@ -812,6 +830,7 @@
             <div class="caption-bench-dataset">
               <span class="caption-bench-dataset-label">ACTIVE DATASET</span>
               <div class="field-hint" id="capFolder"></div>
+              <button type="button" class="btn" id="capPreparedExit" hidden>Back to original dataset</button>
             </div>
           </header>
           <details class="caption-tools-drawer">

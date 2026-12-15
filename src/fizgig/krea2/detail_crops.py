@@ -13,6 +13,7 @@ from fizgig.dataset import masks, taggers, wd_tagger as wd
 from fizgig.dataset.image_dataset import glob_images
 from fizgig.dataset.annotation_format import parse_annotation
 from fizgig.dataset.crop_recaption import CropCaptioner
+from fizgig.dataset import prepared_crops
 from fizgig.krea2.combined_crops import judge
 
 
@@ -214,8 +215,15 @@ def prepare(path):
             jobs.append((pic, src))
     if held_count:
         print(f"[detail] Excluded {held_count} hold-out source visits before crop selection and tag counting", flush=True)
+    reviewed = cfg.get("prepared_crops") if additive else None
+    def reviewed_for(src):
+        return reviewed if reviewed and Path(src["folder"]).resolve() == Path(reviewed["root"]) else None
+    def automatic_flags(src):
+        d, r = prepared_crops.covered(reviewed_for(src), cfg.get("detail", False), cfg["rare"])
+        return cfg.get("detail", False) and not d, cfg["rare"] and not r
+    auto = [(pic, src) for pic, src in jobs if not additive or any(automatic_flags(src))]
     tagger, threshold = None, 0
-    if cfg["rare"] or cfg["verify"]:
+    if auto and (cfg["rare"] or cfg["verify"]):
         name, module, folder = taggers.research_tagger()
         print(f"[detail] Checking crop tags with {name}", flush=True)
         tagger, threshold = module.Tagger(folder), module.KEEP_SCORE
@@ -247,8 +255,12 @@ def prepare(path):
             image, mask = _pixels_and_mask(pic)
             ratio = min(.5, src["mp"]/cfg["stages"][0]["mp"])
             if additive:
-                picks = choose_additive(image, mask, ratio, selection_texts[pic], counts, len(texts), tagger, threshold,
-                                        cfg.get("detail", False), cfg["rare"], cfg["verify"], level)
+                detail, rare = automatic_flags(src)
+                picks = prepared_crops.picks(reviewed_for(src), pic, cfg.get("detail", False),
+                                             cfg["rare"], level, src["ext"])
+                if detail or rare:
+                    picks.extend(choose_additive(image, mask, ratio, selection_texts[pic], counts, len(texts),
+                                                 tagger, threshold, detail, rare, cfg["verify"], level))
             else:
                 picks = choose_variants(image, mask, ratio, selection_texts[pic], counts, len(texts), tagger, threshold,
                                         cfg["rare"], cfg["verify"], level)
@@ -258,8 +270,8 @@ def prepare(path):
             tagger.close()
             tagger = None
 
-    if recaption is not None and any(parse_annotation(texts[pic]).kind != "tags" and picks
-                                     for pic, src, picks in selections):
+    if recaption is not None and any(parse_annotation(texts[pic]).kind != "tags" and
+                                     any(not p.get("prepared") for p in picks) for pic, src, picks in selections):
         captioner = CropCaptioner(recaption.get("model"), path.with_suffix(".crop-caption-cache"))
     skipped = 0
     try:
@@ -268,9 +280,12 @@ def prepare(path):
             image, mask = _pixels_and_mask(pic)
             variants = []
             for number, pick in enumerate(picks):
-                pixels = image.crop(pick["box"])
-                crop_mask = mask.crop(pick["box"]) if mask is not None else None
-                if captioner is not None and parse_annotation(texts[pic]).kind != "tags":
+                if pick.get("prepared"):
+                    pixels, crop_mask = _pixels_and_mask(Path(pick["prepared_image"]))
+                else:
+                    pixels = image.crop(pick["box"])
+                    crop_mask = mask.crop(pick["box"]) if mask is not None else None
+                if captioner is not None and not pick.get("prepared") and parse_annotation(texts[pic]).kind != "tags":
                     try:
                         pick = dict(pick, caption=captioner.caption(
                             pixels, texts[pic], pick["caption"], pick.get("added_tags", ()), src.get("trigger", "")),
@@ -288,8 +303,9 @@ def prepare(path):
                         raise ValueError("Rare crop cache key collision: " + stem)
                     used.add(identity)
                     generated[target].add(stem)
-                    variants.append(dict(key=src.get("item_prefix", "") + stem, **pick,
-                                         tag_counts={tag: counts[tag] for tag in pick.get("visible", {})}))
+                    variants.append(dict({**pick, "key": src.get("item_prefix", "") + stem,
+                                          "tag_counts": (pick.get("tag_counts", {}) if pick.get("prepared")
+                                                         else {tag: counts[tag] for tag in pick.get("visible", {})})}))
                 pixels.save(target / (stem + ".png"))
                 out = target / (stem + "-masklabel.png")
                 if crop_mask is not None:

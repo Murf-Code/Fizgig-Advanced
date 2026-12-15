@@ -12242,6 +12242,7 @@ async function loadPrep() {
   $("prepFolder").textContent = (S.imageFolder ? `Folder: ${S.imageFolder}  (set on the Start tab)` :
     "Choose the training folder on the Start tab first.") + subfoldersHint();
   await prepSummary();
+  void prepTrainingCropsStatus();
   pollPrep();
   lookPoll();
   maskInfo();
@@ -14489,7 +14490,7 @@ async function pollPrep() {
     }
     if (r.log) { $("prepLog").textContent += r.log; $("prepLog").scrollTop = $("prepLog").scrollHeight; }
     if (r.kind === "mask") { S.prep.masking = true; $("maskLog").style.display = ""; }
-    else if (r.kind === "prep") { S.prep.masking = false; $("maskLog").style.display = "none"; }
+    else if (r.kind === "prep" || r.kind === "training_crops") { S.prep.masking = false; $("maskLog").style.display = "none"; }
     if (r.log && S.prep.masking) { $("maskLog").textContent += r.log; $("maskLog").scrollTop = $("maskLog").scrollHeight; }
     S.prep.logSize = r.size;
     const was = S.prep.running;
@@ -14515,6 +14516,9 @@ async function pollPrep() {
       $("maskStop").style.display = S.prep.running ? "" : "none";
       if (!S.prep.running) maskStopReset();
     }
+    $("prepTrainGenerate").disabled = S.prep.running || S.family!=="krea2";
+    if (S.prep.running) $("prepTrainReview").disabled=true;
+    if (was && !S.prep.running && r.kind==="training_crops") { void prepTrainingCropsStatus(); void refreshState(); }
     if (was && !S.prep.running) { if (S.prep.masking && S.me) S.me.wantList = true; prepSummary(); loadDatasets(); maskInfo(); S.prep.masking = false; }
   }
   if (S.prep.running) S.prep.timer = setTimeout(pollPrep, 1000);
@@ -14985,7 +14989,52 @@ function presetSaveOpen() {
   name.focus();
 }
 
+async function prepTrainingCropsStatus() {
+  const folder=S.imageFolder;
+  const host=$("prepTrainStatus");
+  if(!folder){host.textContent="Choose a training folder first."; $("prepTrainReview").disabled=true;return;}
+  const data=await api("/api/prep/training_crops?folder="+encodeURIComponent(folder)).catch(()=>null);
+  if(folder!==S.imageFolder)return;
+  S.prep.trainingCrops=data?.prepared?{...data,source:folder}:null;
+  $("prepTrainReview").disabled=!data?.prepared||S.prep.running;
+  $("prepTrainGenerate").disabled=!!S.prep.running||S.family!=="krea2";
+  host.textContent=S.family!=="krea2"?"Training crops currently support Krea 2.":
+    data?.prepared?data.count+" prepared crops · Setup uses the reviewed files.":
+      "No prepared training crops. Setup can still generate them automatically.";
+  if(data?.prepared && S.prep.trainingCropRevision!==data.revision){
+    const v=data.settings; S.prep.trainingCropRevision=data.revision;
+    $("prepTrainDetail").checked=v.detail; $("prepTrainRare").checked=v.rare;
+    $("prepTrainVerify").checked=v.verify; $("prepTrainLevel").value=String(v.level);
+    $("prepTrainMp").value=String(v.mp);
+  }
+}
+async function prepTrainingCropsGenerate(){
+  if(S.prep.running||!S.imageFolder||S.family!=="krea2")return;
+  if(S.prep.trainingCrops&&!window.confirm("Generate a new prepared revision? Your previous edits remain on disk, but Setup will use the new revision."))return;
+  const btn=$("prepTrainGenerate"), folder=S.imageFolder;
+  btn.disabled=true;
+  try{
+    await api("/api/prep/training_crops",{folder,detail:$("prepTrainDetail").checked,
+      rare:$("prepTrainRare").checked,verify:$("prepTrainVerify").checked,level:Number($("prepTrainLevel").value),
+      mp:Number($("prepTrainMp").value),base_mp:Number(S.values.DATASET_MEGAPIXELS||1),
+      ext:S.values.DATASET_CAPTION_EXT||".txt",trigger:S.values.CAPTION_TRIGGER_WORD||""});
+    S.prep.running=true; $("prepTrainReview").disabled=true;
+    $("prepTrainStatus").textContent="Generating training crops…";
+    $("prepOutputDetails").open=true; pollPrep();
+  }catch(e){$("prepTrainStatus").textContent=e.message;btn.disabled=false;}
+}
+async function prepTrainingCropsReview(){
+  await prepTrainingCropsStatus();
+  const data=S.prep.trainingCrops;
+  if(!data||S.prep.running)return;
+  S.cap.lossReview=null; S.cap.preparedCrops=data;
+  $("capView").value="studio"; $("capSearch").value=""; $("capFilter").value="all";
+  S.cap.studioQuery=""; S.cap.page=0;
+  showTab("captions");
+}
 function wirePrep() {
+  $("prepTrainGenerate").addEventListener("click",prepTrainingCropsGenerate);
+  $("prepTrainReview").addEventListener("click",prepTrainingCropsReview);
   $("prepNav").querySelectorAll("[data-prep-jump]").forEach((button) => button.addEventListener("click", () => {
     const target = $(button.dataset.prepJump);
     if (!target) return;
@@ -17619,11 +17668,12 @@ let CAP_PAGE = 12;                         // Per page (the desktop's sizes), re
 S.cap = {page: 0, items: [], opts: null, lastState: "", tagMin: {}, tagChar: {}};
 
 // the folder the Captions tab works on (its tools take the folder's largest detail crops in too, server side)
+function capPrepared() { return S.cap.preparedCrops?.source===S.imageFolder ? S.cap.preparedCrops : null; }
 function capFolder() {
-  return S.cap.lossReview?.browseFolder || S.imageFolder;
+  return S.cap.lossReview?.browseFolder || capPrepared()?.folder || S.imageFolder;
 }
 const capFamily=()=>S.cap.lossReview?.family||S.family;
-const capWorkspaceExt=()=>S.cap.lossReview?.ext||capExt();
+const capWorkspaceExt=()=>S.cap.lossReview?.ext||capPrepared()?.settings?.ext||capExt();
 const captionMapKey=(ext=capWorkspaceExt())=>String(capFolder()||"")+"|"+ext+(S.cap.lossReview?.id?"|run:"+S.cap.lossReview.id:"");
 
 async function openCaptionLossReview(runId,status="all",focus="") {
@@ -17644,6 +17694,7 @@ async function openCaptionLossReview(runId,status="all",focus="") {
     // Only a path returned for this run may select that image's folder.
     const browseFolder=match&&!CaptionStudioLearning.pathKey(match.path).startsWith(root+"/")
       ? match.path.replace(/[^/\\]+$/,"") : review.folder;
+    S.cap.preparedCrops=null;
     S.cap.lossReview={...review,browseFolder,ext:/^\.[A-Za-z0-9_]{1,12}$/.test(ext)?ext:".txt"};
     S.cap.studioReviewFocus=match?.path||"";
     S.cap.studioReviewHint=focus&&!match?"This image is no longer in the reviewed run’s dataset.":"";
@@ -18324,8 +18375,9 @@ async function loadCaptions() {
     `&ext=${encodeURIComponent(capWorkspaceExt())}&t=${encodeURIComponent(TOKEN)}`;
   $("dsZip").href = zipUrl(false); $("dsZipCaps").href = zipUrl(true);
   for (const id of ["dsZip", "dsZipCaps"]) $(id).style.display = capFolder() ? "" : "none";
-  $("capFolder").textContent = (capFolder() ? `Folder: ${capFolder()}${S.cap.lossReview?" (reviewed run)":"  (set on the Start tab)"}` :
-    "Choose the training folder on the Start tab first.") + (S.cap.lossReview?"":subfoldersHint());
+  $("capPreparedExit").hidden = !capPrepared();
+  $("capFolder").textContent = (capPrepared() ? "Prepared training crops · "+capPrepared().folder : (capFolder() ? `Folder: ${capFolder()}${S.cap.lossReview?" (reviewed run)":"  (set on the Start tab)"}` :
+    "Choose the training folder on the Start tab first.") + (S.cap.lossReview?"":subfoldersHint()));
   if (!capFolder()) {
     S.cap.items=[];
     S.cap.studioStageDispose?.();
@@ -23467,6 +23519,11 @@ function wireCaptions() {
   S.cap.studioStatusClose=closeStar;
   $("captionInitialRetry").addEventListener("click",()=>void loadCaptions().catch(console.warn));
   $("captionsReload").addEventListener("click", loadCaptions);
+  $("capPreparedExit").addEventListener("click",async()=>{
+    if(S.cap.imageEditing&&!(await captionImageClose()))return;
+    S.cap.preparedCrops=null;
+    await loadCaptions();
+  });
   $("captionLossReviewExit").addEventListener("click",async()=>{
     if(S.cap.imageEditing&&!(await captionImageClose()))return;
     S.cap.lossReviewRequest=null;

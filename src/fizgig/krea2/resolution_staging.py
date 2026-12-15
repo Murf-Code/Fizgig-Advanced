@@ -377,7 +377,15 @@ def plan_views(desc, inputs, plan, train):
     reinforce = float(inputs.get("STAGE_REINFORCE") or 0) if len(stages) > 1 else 0
     if not 0 <= reinforce <= 100:
         raise ValueError("Use 0–100% reinforcement.")
-    if crops and (rare_enabled or _enabled(inputs.get("VERIFY_CROPS", True))):
+    from fizgig.dataset import prepared_crops
+    reviewed = prepared_crops.read(inputs.get("image_folder")) if crops and not legacy else None
+    prepared_detail, prepared_rare = prepared_crops.covered(reviewed, detail, rare_enabled)
+    # A simple fully prepared dataset needs no tagger during training. Subfolder
+    # sources and newly enabled crop types can still use the automatic path.
+    fully_reviewed = bool(reviewed and (not detail or prepared_detail) and
+                          (not rare_enabled or prepared_rare) and
+                          not run.run_subfolders(desc, inputs) and not inputs.get("extra_folders"))
+    if crops and not fully_reviewed and (rare_enabled or _enabled(inputs.get("VERIFY_CROPS", True))):
         from fizgig.dataset.taggers import research_tagger
         try:
             research_tagger()
@@ -397,6 +405,11 @@ def plan_views(desc, inputs, plan, train):
         cfg.update(detail=detail, rare_crop_policy="additive-v2")
     if crops:
         cfg["crop_audit"] = os.path.join(str(inputs["image_folder"]), "fizgig_crop_audit.json")
+    if reviewed:
+        # Freeze the selected revision in the plan. Do not follow a later
+        # Image Prep regeneration while the current plan is being cached.
+        cfg["prepared_crops"] = reviewed
+        plan.console.append("[detail] Using Image Prep crops for prepared crop types.")
     if crops and not legacy:
         # Do not add crop settings to the UI; use the Captions tab selection.
         from fizgig.dataset.crop_recaption import select_model

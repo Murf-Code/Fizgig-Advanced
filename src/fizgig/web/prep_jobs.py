@@ -458,6 +458,43 @@ def start(folder, mode, mp, face_label, padding, replace, find="", captions=None
     return {"ok": True}
 
 
+def start_training_crops(folder, options, model):
+    """Use the training crop worker, but publish a separate editable revision."""
+    from pathlib import Path
+    import subprocess
+    import sys
+    from fizgig.dataset import prepared_crops
+    with _reserve_prep():
+        if _job["state"] == "running" or _look["state"] == "running":
+            raise ValueError("An Image Prep job is already running.")
+        plan, revision, settings = prepared_crops.new_plan(folder, options, model)
+        _job.update(state="running", log="", folder=folder, started=time.time(), kind="training_crops",
+                    progress={"done": 0, "total": None, "label": "Training crops", "offset": 0, "extra": 0})
+
+    def work():
+        end = "failed"
+        try:
+            script = Path(__file__).resolve().parents[1] / "krea2" / "detail_crops.py"
+            with subprocess.Popen([sys.executable, "-u", str(script), str(plan)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, encoding="utf-8", errors="replace") as proc:
+                for line in proc.stdout:
+                    _log(line)
+                if proc.wait():
+                    raise ValueError("Crop generation failed; previous reviewed crops are unchanged.")
+            result = prepared_crops.publish(folder, plan, revision, settings)
+            _log(f"\nPrepared {result['count']} editable crops. Review them in Caption Workbench.\n")
+            end = "done"
+        except Exception as exc:
+            _log(f"\nERROR: {exc}\n")
+        finally:
+            with _lock:
+                _job["state"] = end
+
+    threading.Thread(target=work, daemon=True).start()
+    return {"ok": True}
+
+
 def _things(words, sam_path, mode, folder, mp, face_label, padding, replace, caps=None, fit_all=False, separate=False):
     """A prep run with Other…: the YOLO face model finds the phrases it has a class for, SAM 3.1 the other words; SAM is
     freed from memory when the run ends."""

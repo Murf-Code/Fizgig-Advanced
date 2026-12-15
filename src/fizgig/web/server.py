@@ -4689,6 +4689,9 @@ class Handler(BaseHTTPRequestHandler):
             r["audio_only"] = not r["count"] and bool(exts & {".wav", ".mp3", ".flac", ".m4a"})
             r["clips"] = sum(1 for n in names if n.lower().endswith(".mp4"))
             return self.json(r)
+        if path == "/api/prep/training_crops":
+            from fizgig.dataset import prepared_crops
+            return self.json(prepared_crops.status((qs.get("folder") or [""])[0]))
         if path == "/api/prep/status":
             return self.json(prep_jobs.status(int((qs.get("since") or ["0"])[0] or 0)))
         if path == "/api/look/status":
@@ -5602,8 +5605,13 @@ class Handler(BaseHTTPRequestHandler):
                     pin_error = str(exc)
                 else:
                     pin_error = ""
+                prepared_defaults = {}
                 if b.get("run_context") is not True:
                     vals = _gate_experimental_rehearsal(b.get("family"), vals, prefs)
+                    if desc.key == "krea2" and not b.get("queue_id"):
+                        from fizgig.dataset import prepared_crops
+                        prepared_defaults = prepared_crops.setup_defaults(b.get("image_folder"), vals)
+                        vals.update(prepared_defaults)
                 lk = desc.preview_look()
                 lkf = launch.look_path(desc, {"models": {lk.pref_key: pref_path(prefs, lk.pref_key)}}) if lk else ""
                 dit = next((f.pref_key for f in desc.model_files if f.role == "dit"), "")
@@ -5616,6 +5624,15 @@ class Handler(BaseHTTPRequestHandler):
                                 base_file=model_inputs.get(dit, "") if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
                                 look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                st["force"] = {**prepared_defaults, **st["force"]}
+                if desc.key == "krea2" and vals.get("__prepared_crop_revision"):
+                    from fizgig.dataset import prepared_crops
+                    reviewed = prepared_crops.status(b.get("image_folder"))
+                    if reviewed.get("prepared"):
+                        if reviewed["settings"]["detail"] and vals.get("DETAIL_CROPPING"):
+                            st["notes"]["DETAIL_CROPPING"] = "Prepared in Image Prep · uses reviewed crops."
+                        if reviewed["settings"]["rare"] and vals.get("RARE_TARGETING"):
+                            st["notes"]["RARE_TARGETING"] = "Prepared in Image Prep · uses reviewed crops."
                 if migrated_precision:
                     st["force"]["FAMILY_PRECISION"] = vals["FAMILY_PRECISION"]
                     st["force"]["__legacy_nf4_migrated"] = True
@@ -6587,7 +6604,7 @@ class Handler(BaseHTTPRequestHandler):
                                                     str(b.get("png") or "")))
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)
-            if path in ("/api/prep/run", "/api/look/scan", "/api/look/move", "/api/masks/make"):
+            if path in ("/api/prep/run", "/api/prep/training_crops", "/api/look/scan", "/api/look/move", "/api/masks/make"):
                 folder = str(b.get("folder") or "")
                 norm = lambda p: os.path.normcase(os.path.abspath(p or "."))
                 with _lock:
@@ -6597,6 +6614,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "A run is training on this folder now. Wait for it to finish, or "
                                                "stop it first."}, 400)
                 try:
+                    if path == "/api/prep/training_crops":
+                        from fizgig.dataset.crop_recaption import select_model
+                        with _lock:
+                            running = _run["proc"] is not None and _run["proc"].poll() is None
+                        if running:
+                            raise ValueError("Finish or stop training before generating reviewed crops.")
+                        captions.unload()
+                        cap = captioner_for(load_prefs())
+                        model = select_model(recaption_with(cap if cap and os.path.isfile(cap) else ""), cap)
+                        return self.json(prep_jobs.start_training_crops(folder, b, model))
                     if path == "/api/prep/run":
                         return self.json(prep_jobs.start(folder, str(b.get("mode") or ""), b.get("mp") or 1.0,
                                                          str(b.get("face") or "Largest Face"),
