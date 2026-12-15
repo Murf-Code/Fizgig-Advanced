@@ -8572,3 +8572,170 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 #tab-captions .studio-tag-list.is-windowed>.studio-tag-list-item>.studio-inline-tag-edit{
   box-sizing:border-box;width:100%;height:100%;min-height:0;
 }
+
+/* Krea 2 progressive schedule */
+#progressiveDialog {
+  padding:0; width:min(640px, 94vw); color:var(--text-primary); background:var(--bg-deep);
+  border:1px solid var(--border); border-radius:16px; box-shadow:0 20px 60px color-mix(in srgb,var(--shadow) 55%,transparent);
+}
+#progressiveDialog::backdrop { background:color-mix(in srgb,var(--overlay) 72%,transparent); }
+#progressiveDialog form { display:flex; flex-direction:column; max-height:90dvh; }
+#progressiveDialog .modal-body { display:grid; gap:12px; }
+#progressiveDialog .field-hint { margin:0; line-height:1.5; white-space:normal; }
+#progressiveDialog .pr-summary { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; }
+#prSavings { color:var(--accent-text); }
+#prTimeline { display:flex; gap:3px; height:30px; border-radius:8px; overflow:hidden; }
+#prTimeline span { position:relative; min-width:3px; overflow:hidden; white-space:nowrap; text-align:center; line-height:30px; font-weight:600;
+  background:color-mix(in srgb, var(--accent) var(--level), var(--bg-raised)); }
+#prTimeline i { position:absolute; bottom:0; inset-inline:0; height:4px;
+  background:linear-gradient(to left,var(--accent-text) var(--share),transparent var(--share)) left bottom / var(--period) 100% repeat-x; }
+#prTimeline b:not([hidden]) { display:block; overflow:hidden; font-size:12px; color:var(--text-primary); }
+#progressiveDialog .pr-grid { display:grid; grid-template-columns:1fr 1fr 1fr 1.2fr 32px; align-items:center; gap:8px; }
+#progressiveDialog .pr-labels, #progressiveDialog label { color:var(--text-secondary); font-size:12px; }
+#prStages { display:grid; gap:8px; }
+#progressiveDialog input[type=number], #progressiveDialog select {
+  display:block; min-width:0; width:100%; box-sizing:border-box; padding:5px 8px; height:34px; border-radius:7px;
+  background:var(--bg-inset); border:1px solid var(--border); color:var(--text-primary);
+}
+#progressiveDialog input:focus, #progressiveDialog select:focus { outline:2px solid var(--accent); }
+#prAdd { justify-self:start; }
+#progressiveDialog input::placeholder { color:var(--text-secondary); opacity:1; }
+#progressiveDialog .pr-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; border-top:1px solid var(--border); padding-top:12px; }
+#progressiveDialog label > * { margin-top:5px; }
+#progressiveDialog .pr-info { display:grid; gap:5px; background:var(--bg-surface); padding:12px; border-radius:9px; }
+#progressiveDialog .pr-first { display:flex; align-items:center; gap:10px; cursor:pointer; color:var(--text-primary); font-size:14px; }
+#progressiveDialog .pr-first input { margin:0; flex:none; }
+#progressiveDialog .pr-first small { display:block; color:var(--text-secondary); margin-top:3px; }
+#prError { color:var(--warning); }
+#prError:empty { display:none; }
+#prReset { margin-right:auto; }
+@media(max-width:520px){
+  #progressiveDialog .modal-body { padding:12px; }
+  #progressiveDialog .pr-grid { gap:4px; grid-template-columns:.85fr 1fr 1fr 1.1fr 28px; }
+  #progressiveDialog .pr-options { grid-template-columns:1fr; }
+  #progressiveDialog .modal-footer { flex-wrap:wrap; }
+}
+
+/* Training stages is a normal Setup option; the plan only occupies space when enabled. */
+#tab-training #trainingForm > #sec-core-staging{grid-column:1/-1}
+#tab-training #trainingForm > #sec-core-staging > .card-content{grid-template-columns:minmax(0,1fr)}
+#tab-training #sec-core-learning .training-core-slot[data-training-key="RESOLUTION_STAGING"]{grid-column:1/-1}
+#sec-core-staging[hidden]{display:none!important}
+#tab-training #sec-core-staging > .resolution-stage-header{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.resolution-stage-header-hint{font-size:11px;font-weight:400;opacity:.72}
+#tab-training #sec-core-staging > .resolution-stage-header{align-items:center}
+#tab-training .resolution-stage-presets{flex:0 1 280px;width:min(280px,100%);margin:0 0 0 auto;min-width:0;font-weight:400;border-color:color-mix(in srgb,var(--accent,#a18bc8) 48%,var(--border));background:color-mix(in srgb,var(--accent,#a18bc8) 9%,transparent)}
+#tab-training .resolution-stage-presets[hidden],#tab-training .resolution-stage-presets .fg-segment-indicator[hidden]{display:none!important}
+#tab-training .resolution-stage-presets>button{padding:7px 9px;font-size:12px;font-weight:700;line-height:1.3;white-space:nowrap;color:var(--text-primary)}
+#tab-training .resolution-stage-presets>button+button{border-left:1px solid color-mix(in srgb,var(--accent,#a18bc8) 24%,var(--border))!important}
+#tab-training .resolution-stage-presets .fg-segment-indicator{background:color-mix(in srgb,var(--accent,#a18bc8) 36%,var(--bg-hover));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent,#a18bc8) 72%,transparent)}
+#tab-training .resolution-stage-presets>button[aria-pressed="false"]:not(:disabled):hover{background-color:color-mix(in srgb,var(--accent,#a18bc8) 15%,transparent)!important}
+#tab-training .resolution-stage-add:not(:disabled){border-color:color-mix(in srgb,var(--accent,#a18bc8) 55%,var(--border));color:var(--text-primary);background:color-mix(in srgb,var(--accent,#a18bc8) 12%,transparent)}
+.resolution-stage-presets>button:disabled{opacity:.5}
+@media(prefers-reduced-motion:reduce){.resolution-stage-presets .fg-segment-indicator{transition:none}}
+@media(forced-colors:active){.resolution-stage-presets>button[aria-pressed="true"]{outline:1px solid Highlight;outline-offset:-2px}}
+
+#resolutionStagePreview > .btn{justify-self:start}
+#tab-training .stage-rehearsal-controls{display:flex;align-items:center;gap:10px;max-width:440px;width:100%}
+#tab-training .stage-rehearsal-controls input[type=range]{flex:1;min-width:0;accent-color:var(--accent)}
+#tab-training .stage-rehearsal-controls input[type=number]{flex:0 0 76px;width:76px;text-align:right}
+.stage-rehearsal-mix{display:grid;gap:5px;margin-top:5px;max-width:540px}
+.stage-rehearsal-status{font-size:12px;font-weight:600}
+.stage-rehearsal-bar{display:flex;height:8px;overflow:hidden;border-radius:5px;background:var(--border)}
+.stage-rehearsal-segment{height:100%;flex:none}
+.stage-rehearsal-segment.lower,.stage-rehearsal-key.lower i{background:#589bbf}
+.stage-rehearsal-segment.crop,.stage-rehearsal-key.crop i{background:#8768c8}
+.stage-rehearsal-segment.high,.stage-rehearsal-key.high i{background:#d6a55a}
+.stage-rehearsal-legend{display:flex;flex-wrap:wrap;gap:5px 12px;font-size:11px;color:var(--text-secondary)}
+.stage-rehearsal-key{display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}
+.stage-rehearsal-key i{width:8px;height:8px;border-radius:2px;flex:none}
+/* Compact normal-Setup resolution stage snapshots. */
+#resolutionStagePreview[hidden]{display:none!important}
+#resolutionStagePreview{display:grid;gap:6px}
+.resolution-stage-list{display:grid;gap:5px}
+.resolution-stage-row{border:1px solid var(--border,#555);border-radius:6px;padding:6px 8px;display:grid;gap:3px;min-width:0}
+.resolution-stage-row.active{border-color:var(--accent,#a18bc8)}
+.resolution-stage-row.selectable{cursor:pointer}
+.resolution-stage-row.selectable:hover{border-color:var(--accent,#a18bc8)}
+.resolution-stage-select{appearance:none;background:none;border:0;color:inherit;font:inherit;font-weight:700;padding:0;text-align:left;cursor:pointer}
+.resolution-stage-select:focus-visible{outline:2px solid var(--accent,#a18bc8);outline-offset:3px;border-radius:2px}
+.resolution-stage-line{display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:12px}
+.resolution-stage-lock,.resolution-stage-actions{display:inline-flex;gap:4px;align-items:center;font-size:11px}
+.resolution-stage-actions .btn{padding:1px 5px;min-height:0}
+.resolution-stage-track{height:5px;background:var(--border,#555);border-radius:4px;overflow:hidden}
+.resolution-stage-fill{height:100%;background:#569c7a;border-radius:4px}
+.resolution-stage-saving{color:#75bb94;font-variant-numeric:tabular-nums}
+.resolution-stage-saving:empty{display:none}
+.resolution-stage-metrics{display:flex;flex-wrap:wrap;align-items:center;gap:5px 16px;min-width:0;font-variant-numeric:tabular-nums}
+.resolution-stage-metric{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;color:var(--text-secondary,#a5a1b1);font-weight:400}
+.resolution-stage-metric svg{flex:none;opacity:.8}
+.resolution-stage-metric.metric-mp{color:#7cb6ed;font-weight:500}
+.resolution-stage-metric.metric-optimizer{color:#bc9af5;font-weight:500}
+.resolution-stage-metric.metric-epochs{color:var(--text-primary,#dedce6)}
+.resolution-stage-metric.changed{color:var(--text-primary,#f0edf7);font-weight:650}
+.resolution-stage-metric.metric-mp.changed{color:#a6d2ff}
+.resolution-stage-metric.metric-optimizer.changed{color:#d7bcff}
+.resolution-stage-metric.changed svg{opacity:1}
+.resolution-stage-metric-line{column-gap:12px}
+@media(forced-colors:active){.resolution-stage-metric{color:CanvasText!important}.resolution-stage-metric.changed{text-decoration:underline}}
+
+.resolution-stage-total{padding-top:4px}
+.resolution-stage-shared{font-size:11px;opacity:.72}
+/* A restrained metallic highlight on the selected stage's editing indicator. */
+.resolution-stage-editing{font-size:11px;font-weight:600;color:#eac16b;white-space:nowrap}
+.resolution-stage-editing:empty{display:none}
+@supports ((background-clip:text) or (-webkit-background-clip:text)){
+  .resolution-stage-editing:not(:empty){
+    background-image:linear-gradient(110deg,#dca84e 0%,#f3d28a 35%,#fff5cc 49%,#f3d28a 57%,#dca84e 70%,#eac16b 100%);
+    background-size:260% 100%;background-position:100% 50%;
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    animation:stage-editing-shimmer 3.2s ease-in-out infinite;
+  }
+}
+@keyframes stage-editing-shimmer{
+  0%,18%{background-position:100% 50%}
+  65%,100%{background-position:0% 50%}
+}
+@media(prefers-reduced-motion:reduce){
+  .resolution-stage-editing:not(:empty){animation:none;background-position:50% 50%}
+}
+@media(forced-colors:active){
+  .resolution-stage-editing:not(:empty){animation:none;background:none;color:CanvasText}
+}
+
+.resolution-run-stages{padding:5px 0}
+
+/* Staged training's live editor: compact, uses the existing modal surface. */
+.resolution-stage-dialog { max-width: min(540px, 94vw); max-height: 85vh; overflow: auto; padding: 16px; border: 1px solid var(--border, #555); border-radius: 12px; background: var(--panel, #17161b); color: var(--text, #eee); }
+.resolution-stage-dialog::backdrop { background: rgba(0,0,0,.55); }
+.resolution-stage-dialog .resolution-stage-list { margin: 12px 0; }
+.resolution-stage-dialog .resolution-stage-row label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.resolution-stage-dialog .resolution-stage-row input, .resolution-stage-dialog .resolution-stage-row select { width: 100%; min-width: 0; box-sizing: border-box; }
+.resolution-stage-edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
+.resolution-stage-dialog > .resolution-stage-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* Experimental image-loss analytics: standard category-grid card. */
+.lg-difficult, .lg-difficulty-average, .lg-easy { fill: none; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.lg-difficult { stroke: #e58b79; }
+.lg-difficulty-average { stroke: #d6a55a; }
+.lg-easy { stroke: #65bca3; }
+.lg-difficult-dot { fill: #e58b79; }
+.lg-difficulty-average-dot { fill: #d6a55a; }
+.lg-easy-dot { fill: #65bca3; }
+.lg-sw-difficult { background: #e58b79; }
+.lg-sw-difficulty-average { background: #d6a55a; }
+.lg-sw-easy { background: #65bca3; }
+
+/* Keep crop settings inside their own switch tiles, with no second card or
+   warning-colored informational note. Backend row visibility is preserved. */
+#tab-training #sec-params .crop-tile-fields {
+  margin-top:10px; padding-top:10px; border-top:1px solid var(--border);
+  min-width:0;
+}
+#tab-training #sec-params .crop-tile-fields[hidden],
+#tab-training #sec-params .kind-check:not(:has(> .checkbox-label > input:checked, > .explain-line > .checkbox-label > input:checked)) > .crop-tile-fields {
+  display:none!important;
+}
+#tab-training #sec-params .crop-tile-fields > .form-row { min-width:0; margin:0; padding:0; }
+#tab-training #sec-params .kind-check .crop-tile-fields .field-hint { padding-left:0; }
+#tab-training #sec-params .crop-tile-fields .field-row > :is(input,select) { min-width:0; max-width:100%; }

@@ -110,12 +110,13 @@ class CropCaptions:
 
     def _judge(self, caption, crop_img):
         """(caption, dropped, the tagger's scores on the crop or None)."""
-        from fizgig.dataset.tag_variants import split_tags
-        if self.tagger is None or crop_img is None or split_tags(caption) is None:
+        from fizgig.dataset.annotation_format import parse_annotation
+        annotation = parse_annotation(caption)
+        if self.tagger is None or crop_img is None or not annotation.tags:
             return caption, [], None
         t = self.tagger
         scores = t.scores(crop_img)
-        keep = self.keep + self._target_tags(split_tags(caption))      # the crop's own target always stays
+        keep = self.keep + self._target_tags(annotation.tags)      # the crop's own target always stays
         text, dropped = wd_tagger.trim(caption, scores, t.categories, keep, self.keep_score,
                                        who=getattr(t, "who", wd_tagger.WHO), stand_ins=getattr(t, "stand_ins", None),
                                        renames=getattr(t, "renames", None), prefixes=getattr(t, "prefixes", ()))
@@ -124,9 +125,10 @@ class CropCaptions:
     def caption_for(self, caption, crop_img, cropped=True):
         """(caption, dropped, added): the crop's caption - trimmed (text_for), the tags the tagger is sure of added
         (add_score), and for a crop (cropped) "close-up" added to a tag caption without it."""
-        from fizgig.dataset.tag_variants import split_tags
+        from fizgig.dataset.annotation_format import parse_annotation
         text, dropped, scores = self._judge(caption, crop_img)
-        tags = split_tags(text)
+        annotation = parse_annotation(text)
+        tags = list(annotation.tags) if annotation.tags else None
         added = []
         if tags is not None and scores is not None and self.add_score is not None:
             t = self.tagger
@@ -152,13 +154,13 @@ class CropCaptions:
             if gone:
                 tags = [x for x in tags if x not in gone]
                 dropped = list(dropped) + gone
-                text = ", ".join(tags)
+                text = annotation.with_tags(tags)
             added = [x for x in added if x not in dropped_by(added, words, keep)]
         if tags is not None and cropped and self.closeup and \
                 not any(wd_tagger.norm(x) in _CLOSE_UP_NAMES for x in tags + added):
             added.append(CLOSE_UP)
         if added:
-            text = ", ".join(tags + added)
+            text = annotation.with_tags(tags + added)
         return text, dropped, added
 
     @staticmethod

@@ -157,24 +157,11 @@ def _split_caption(text: str, trigger="", delimiter=",", existing_format="") -> 
     Imported prose-only captions have no tag line. Prefer explicit format
     information when available, otherwise recognize sentence-like first lines.
     """
-    import re
-    text = text.strip()
-    first, sep, rest = text.partition("\n")
-    first = first.rstrip("\r")
-    parts = [part.strip() for part in first.split(delimiter) if part.strip()]
-    if existing_format == "prose":
-        return "", text
-    if existing_format == "tags":
-        return first, rest
-    short = sum(len(part.split()) <= 3 for part in parts)
-    if len(parts) >= 3 and short >= (len(parts) * 4 + 4) // 5:
-        return first, rest
-    # One or two ordinary tags followed by prose are also a hybrid caption.
-    sentence = bool(re.search(r"[.!?][\"'”’)]*$", first))
-    long_clause = any(len(part.split()) >= 4 for part in parts)
-    if long_clause or (sentence and len(parts) <= 2 and any(len(part.split()) >= 3 for part in parts)):
-        return "", text
-    return first, rest
+    from fizgig.dataset.annotation_format import parse_annotation
+    annotation = parse_annotation(text.strip(), existing_format or "auto", delimiter)
+    if annotation.kind == "prose":
+        return "", annotation.original
+    return annotation.original.split("\n", 1)[0].rstrip("\r"), annotation.prose
 
 
 def merge_caption(old: str, new: str, output_format: str, trigger: str = "",

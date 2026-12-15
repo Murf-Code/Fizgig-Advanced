@@ -125,3 +125,13 @@ def test_every_keep_safe_folder_prep_can_make_is_skipped(tmp_path):
         _pic(os.path.join(o, "x.png"))              # a picture and its caption backup
     assert sorted(os.listdir(d)) == ["originals", "originals_2", "originals_3"]
     assert launch.subfolders(str(d)) == []
+
+def test_training_crop_outputs_are_not_ordinary_subfolders(tmp_path):
+    d = tmp_path / "data"
+    _pic(str(d / "original.png"))
+    _pic(str(d / "fizgig_training_crops" / "run" / "crop-0.5" / "generated.png"))
+    _pic(str(d / "outfits" / "real.png"))
+    _pic(str(d / "outfits" / "FIZGIG_TRAINING_CROPS" / "run" / "crop-1" / "generated.png"))
+    assert [rel for rel, _ in launch.subfolders(str(d))] == ["outfits"]
+    toml = launch.dataset_toml(get_family("krea2"), _st(d))
+    assert "fizgig_training_crops" not in toml.lower()

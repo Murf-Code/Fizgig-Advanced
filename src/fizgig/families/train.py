@@ -235,6 +235,10 @@ def _batch_key(batch, i):
     keys = batch.get("item_keys") if isinstance(batch, dict) else None
     key = tuple(str(k) for k in keys) if keys else ("#", str(i))
     # Low and full-size copies can have identical image keys, but are not the same training input.
+    if isinstance(batch, dict) and batch.get("_resolution_crop_keys"):
+        return ("#batched-crop", *batch["_resolution_crop_keys"], "#sources", *key)
+    if isinstance(batch, dict) and batch.get("_resolution_crop_key"):
+        return ("#rare-crop", batch["_resolution_crop_key"], *key)
     return ("#low-resolution", *key) if isinstance(batch, dict) and batch.get("_fizgig_resume_stage") == "low" else key
 
 
@@ -248,7 +252,10 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     from fizgig.training.eval_weights import schedule_free, ScheduleFreeWeights
     if schedule_free(optimizer):
         ScheduleFreeWeights(optimizer).assert_raw()
-    require_finite_tensors(enumerate(net.parameters()), "resume adapter")
+    if isinstance(net, FamilyLoRA):
+        net.require_training_health("resume adapter")
+    else:
+        require_finite_tensors(enumerate(net.parameters()), "resume adapter")
     opt_state = optimizer.state_dict()
     require_finite_tensors(tensor_leaves(opt_state), "resume optimizer")
     ema_state = ema.state_dict() if ema is not None else None
@@ -266,6 +273,11 @@ def _save_state(output_dir, output_name, net, optimizer, *, epoch, global_step, 
     with staged_state(state_dir) as stage:
         if isinstance(net, FamilyLoRA):
             net.save_training_state(os.path.join(stage, "lora.safetensors"))
+            if getattr(net, "stage_frozen_state", None) is not None:
+                from fizgig.krea2.stage_runtime import FROZEN_PAYLOAD
+                from fizgig.training.numerical_safety import save_finite_safetensors
+                save_finite_safetensors(net.stage_frozen_state, os.path.join(stage, FROZEN_PAYLOAD))
+                extra["stage_frozen_active"] = True
         else:
             net.save(os.path.join(stage, "lora.safetensors"), dtype=torch.float32)
         if calibration_path:
@@ -344,7 +356,9 @@ def _legacy_perm(driver, net):
 
 
 @training_activity(logger, "restore-load")
-def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, *, already_resolved=False):
+def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, driver=None, *,
+                already_resolved=False, stage_rank_transition=False, stage_optimizer_transition=False,
+                stage_promote_ema=False):
     """(epoch, global step, training_state.json) of a saved state, its LoRA weights and RNG restored. The optimizer
     (and, by the caller, the EMA) is restored only from a state this family wrote: another trainer's (the original
     Krea 2's) orders its parameters differently, so its moments would land on the wrong tensors - that state goes on
@@ -386,14 +400,35 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     with open(os.path.join(state_dir, "training_state.json"), encoding="utf-8") as f:
         meta = json.load(f)
     meta["own_state"] = meta.get("architecture") == arch or (untagged_own and "architecture" not in meta)
+    if stage_rank_transition:
+        # Prior raw factors have already been installed as the immutable
+        # prefix. The new zero-B residual and optimizer are intentionally fresh.
+        if (not meta["own_state"] or meta.get("mid_epoch") or not meta.get("resolution_recipe")
+                or meta.get("vesper_wip") or vesper_candidate or not isinstance(net, FamilyLoRA)
+                or net.stage_frozen_state is None):
+            raise RuntimeError("Rank transition requires a sealed ordinary staged epoch-boundary checkpoint.")
+        rng = torch.load(os.path.join(state_dir, "rng.pt"), map_location="cpu")
+        if "training_generator" in rng:
+            meta["_training_generator_state"] = rng["training_generator"]
+        restore_global_rng(rng)
+        meta["_global_rng_state"] = rng
+        meta["fresh_optimizer"] = True
+        require_finite_tensors(enumerate(net.parameters()), "fresh stage residual")
+        return int(meta["epoch"]), int(meta["global_step"]), meta
     current_me = getattr(optimizer, "_fizgig_me_recipe", None)
-    if meta.get("bounded_me_recipe") != current_me:
+    if stage_optimizer_transition:
+        if (not meta["own_state"] or meta.get("mid_epoch") or not meta.get("resolution_recipe")
+                or meta.get("integrity_version") != 1):
+            raise RuntimeError("Optimizer changes require a sealed staged epoch-boundary checkpoint.")
+        meta["fresh_optimizer"] = True
+        logger.info("[resolution] optimizer recipe changed: restore raw LoRA and RNG, initialize fresh optimizer and LR state")
+    if not stage_optimizer_transition and meta.get("bounded_me_recipe") != current_me:
         raise RuntimeError("Bounded ME checkpoint implementation differs; use exported LoRA weights to start fresh")
     if current_me is not None and (not meta["own_state"] or not meta.get("parameter_identity")):
         raise RuntimeError("Bounded ME requires its own identified checkpoint")
-    if meta.get("vesper_checkpoint") or bool(meta.get("vesper_wip")) != vesper_candidate:
+    if not stage_optimizer_transition and (meta.get("vesper_checkpoint") or bool(meta.get("vesper_wip")) != vesper_candidate):
         raise RuntimeError("Vesper checkpoint implementation differs; use exported LoRA weights to start fresh")
-    if vesper_candidate:
+    if vesper_candidate and not stage_optimizer_transition:
         if not meta["own_state"] or meta.get("mid_epoch"):
             raise RuntimeError("Vesper requires its own sealed epoch-boundary checkpoint")
         meta["_vesper_wip"] = torch.load(os.path.join(state_dir, "vesper-wip.pt"), map_location="cpu", weights_only=True)
@@ -412,7 +447,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
         raise RuntimeError("[resume] historical fused Fibo 2 factors cannot safely reuse optimizer moments; "
                            "start a new run from the exported LoRA weights instead")
     restore_optimizer = False
-    if meta["own_state"]:
+    if meta["own_state"] and not stage_optimizer_transition:
         sd = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu")
         require_finite_tensors(tensor_leaves(sd), "loaded resume optimizer")
         validate_optimizer_scalars(sd)
@@ -443,7 +478,7 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
             if saved_identity is not None or perm is not None:
                 validate_optimizer_layout(optimizer, sd)
             restore_optimizer = True
-    else:
+    elif not stage_optimizer_transition:
         logger.info("[resume] this state was saved by another trainer: continuing from its LoRA weights, with a "
                     "fresh optimizer and weight average (they settle within a few steps)")
     if saved_identity is not None and meta["own_state"] and isinstance(net, FamilyLoRA):
@@ -453,7 +488,36 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
     if loaded == 0:
         raise RuntimeError(f"[resume] {state_dir} matched none of this LoRA's modules - different rank or "
                            f"target modules?")
-    require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
+    if stage_promote_ema:
+        if not stage_optimizer_transition or not meta.get("ema_active"):
+            raise RuntimeError("EMA promotion requires a fresh stage optimizer and saved EMA")
+        from fizgig.krea2.stage_runtime import ema_eval_parameters
+        previous_ema = torch.load(os.path.join(state_dir, "ema.pt"), map_location="cpu", weights_only=True)
+        parameters = dict(net.named_parameters())
+        averaged = ema_eval_parameters({name: p.detach() for name, p in parameters.items()},
+                                       previous_ema, saved_identity)
+        with torch.no_grad():
+            for name, p in parameters.items():
+                p.copy_(averaged[name])
+        del previous_ema, averaged
+        logger.info("[resolution] Promoted sampled EMA to raw weights for the EMA-off stage")
+    elif stage_optimizer_transition and meta.get("optimizer") == "ProdigyPlusScheduleFree":
+        # A fresh optimizer cannot continue the former schedule-free y/z
+        # trajectory. Start it from the previous inference coordinates.
+        from fizgig.krea2.stage_runtime import schedule_free_eval_parameters
+        previous_optimizer = torch.load(os.path.join(state_dir, "optimizer.pt"), map_location="cpu", weights_only=True)
+        parameters = dict(net.named_parameters())
+        averaged = schedule_free_eval_parameters(
+            {name: p.detach().cpu() for name, p in parameters.items()}, previous_optimizer, saved_identity)
+        with torch.no_grad():
+            for name, p in parameters.items():
+                p.copy_(averaged[name])
+        del previous_optimizer, averaged
+        logger.info("[resolution] Restored preceding schedule-free inference factors for the fresh optimizer")
+    if isinstance(net, FamilyLoRA):
+        net.require_training_health("loaded resume adapter")
+    else:
+        require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
     if restore_optimizer:
         optimizer.load_state_dict(sd)
     rng_path = os.path.join(state_dir, "rng.pt")
@@ -1134,6 +1198,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         torch.cuda.empty_cache()
     _preview_vram("preview start", reset_peak=True)
     paths = []
+    preview_multiplier = getattr(net, "set_preview_multiplier", net.set_trainable_multiplier)
     was_training = dit.training
     done = set()           # what this preview has changed, so the finally undoes exactly that, wherever it failed
     try:
@@ -1172,7 +1237,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         for i, cond in enumerate(encoded):
             for m in mults:
                 if m is not None or extra:
-                    net.set_trainable_multiplier(1.0 if m is None else m)
+                    preview_multiplier(1.0 if m is None else m)
                 if speed is not None:
                     # the speed LoRA's own CFG, unless the Samples tab asks for more (then the negative applies too)
                     _cfg = cfg if cfg and cfg > 1.0 else speed.cfg
@@ -1216,7 +1281,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         if "i8a" in done:
             actions.append(("attention", lambda: _i8.__exit__(None, None, None)))
         if slider or strengths:
-            actions.append(("multiplier", lambda: net.set_trainable_multiplier(1.0)))
+            actions.append(("multiplier", lambda: preview_multiplier(1.0)))
         if "decode_park" in done:
             actions.append(("decode park", lambda: driver.unpark(dit, device, tok)))
         if "lowmem_park" in done:
@@ -1522,7 +1587,7 @@ def _groups_text(validator):
             + "]  ") if gs else ""
 
 
-def _baseline(validator, adaptive, datasets, steplog, step, epoch, run):
+def _baseline(validator, adaptive, datasets, steplog, step, epoch, run, *, stage_baseline=False, report=None):
     """The step-0 validation baseline (see train_family): -> True when it ran. run() -> (result, failed) as
     val_loss.run_or_skip. A failed check is never fatal: the run goes on, the per-epoch checks as before."""
     if not validator.prefill(datasets):
@@ -1533,8 +1598,14 @@ def _baseline(validator, adaptive, datasets, steplog, step, epoch, run):
         return False
     v, per_t, sec = r
     require_finite_score(v, "baseline validation loss")
-    steplog.add_validation(step, epoch, v, per_t, sec, seg=validator.seg, groups=getattr(validator, "last_groups", None))
-    logger.info(f"[validation] step {step} (baseline): loss {v:.5f}  "
+    groups = getattr(validator, "last_groups", None)
+    if stage_baseline:
+        steplog.add_validation(step, epoch, v, per_t, sec, seg=validator.seg, groups=groups, phase="stage_baseline")
+    else:
+        steplog.add_validation(step, epoch, v, per_t, sec, seg=validator.seg, groups=groups)
+    if report is not None:
+        report(r, groups)
+    logger.info(f"[validation] step {step} ({'stage baseline' if stage_baseline else 'baseline'}): loss {v:.5f}  "
                 f"[{', '.join(f't{t:.2f} {x:.4f}' for t, x in zip(validator.ts, per_t))}]  "
                 f"{_groups_text(validator)}{len(validator.batches)} image(s), {sec:.1f}s")
     if adaptive is not None:
@@ -1654,7 +1725,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  preview_checkpoint_cache="auto", preview_int8=False, family_options=None,
                  dop=False, dop_trigger=None, dop_class="", dop_weight=1.0, dop_every=1, dop_ft_samples=8,
                  lr_boost=None, vram_margin_gb=0.3, share_worker=None, masked_training=False, mask_floor=0.1, mask_prior=0.0, face_weight=1.0, face_area="face", face_cycle="1:0", face_until="0:0",
-                 caption_dropout=0.0, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
+                 caption_dropout=0.0, resolution_plan=None, stage_dataset_config=None, stage_until=0.3, stage_blend=0.1,
                  batch_size_auto=False):
     from fizgig.training.best_checkpoint import MODES as BEST_MODES
     best_checkpoint_mode = str(best_checkpoint_mode or "off").strip().lower()
@@ -1677,6 +1748,43 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         optimizer_type = optimizer_type or "adamw"
     else:
         ft_optimizer_type, optimizer_type = "adafactor", optimizer_type or "adamw"
+    if resume_state_dir and not finetune:
+        from fizgig.training.state_safety import resolve_state
+        resolved = resolve_state(resume_state_dir)
+        if resolved is None:
+            raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
+        resume_state_dir = resolved
+    stage_active_optimizer = None
+    stage_initial_optimizer = None
+    stage_optimizer_transition = False
+    if resolution_plan and not finetune:
+        from fizgig.krea2 import resolution_staging as _stage_plan
+        with open(resolution_plan, encoding="utf-8-sig") as handle:
+            _early_resolution = json.load(handle)
+        stage_initial_optimizer = _early_resolution.get("initial_optimizer")
+        if stage_initial_optimizer is not None:
+            _early_header = {}
+            if resume_state_dir:
+                _header_path = os.path.join(resume_state_dir, "training_state.json")
+                if os.path.isfile(_header_path):
+                    with open(_header_path, encoding="utf-8") as handle:
+                        _early_header = json.load(handle)
+            _epoch = int(_early_header.get("epoch", 0))
+            _stages = _early_resolution["stages"]
+            _index = _stage_plan.at_epoch(_stages, min(_epoch, sum(s["epochs"] for s in _stages)-1))[0]
+            stage_active_optimizer = _stage_plan.optimizer_at(_stages, _index, stage_initial_optimizer)
+            if _early_header.get("resolution_recipe"):
+                _old_initial = _early_header.get("stage_initial_optimizer", stage_initial_optimizer)
+                if _old_initial != stage_initial_optimizer:
+                    raise ValueError("Restore the initial stage optimizer recipe before resuming.")
+                _old_stages = _early_header["resolution_recipe"]["stages"]
+                _old_index = _stage_plan.at_epoch(_old_stages, min(max(0, _epoch - (not _early_header.get("mid_epoch"))),
+                    sum(s["epochs"] for s in _old_stages)-1))[0]
+                _saved = _early_header.get("stage_active_optimizer") or _stage_plan.optimizer_at(_old_stages, _old_index, _old_initial)
+                stage_optimizer_transition = _saved != stage_active_optimizer
+                if stage_optimizer_transition and _early_header.get("mid_epoch"):
+                    raise ValueError("An optimizer recipe cannot change inside an in-progress epoch.")
+            optimizer_type, learning_rate, optimizer_args, adaptive_lr, max_grad_norm = stage_active_optimizer
     _prodigyplus = not finetune and str(optimizer_type).strip().lower() == "prodigyplus"
     if _prodigyplus:
         if share_worker is not None:
@@ -1686,15 +1794,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if context_lora_path and finetune:
         raise RuntimeError("A Context LoRA trains a LoRA on top of another one; a fine-tune trains the base model "
                            "itself, so the two don't combine. Drop --context_lora_path.")
-    if resume_state_dir and not finetune:
-        from fizgig.training.state_safety import resolve_state
-        resolved = resolve_state(resume_state_dir)
-        if resolved is None:
-            raise RuntimeError(f"[resume] checkpoint integrity or required files invalid: {resume_state_dir}")
-        resume_state_dir = resolved
     from fizgig.training.optimizer_me import BOUNDED_ME, can_park_optimizer_state
     bounded_me = str(optimizer_type or "").strip().lower() in BOUNDED_ME
     if bounded_me:
+        if stage_active_optimizer is not None:
+            # Same native bounded-optimizer policy as the ordinary launch command.
+            auto_reclaim_vram = False
         # Preserve the initial Matrix scope. Slab-backed factors cannot be relocated/rebound.
         if (desc.key != "krea2" or finetune or str(network_type or "lora").lower() != "lora"
                 or getattr(desc, "trainable_dtype", "fp32") != "fp32"
@@ -2078,7 +2183,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # before its cache was built, so they never train; their own cache (the cache folder's _fizgig_holdout/) is the
     # validation set, so validation measures pictures the LoRA has never seen
     val_keys, val_held, holdout_list = None, {}, None
+    validation_config = user_config
     _hfile = (user_config.get("general") or {}).get("holdout_file") if not slider_prompts else None
+    if _hfile and resolution_plan:
+        with open(resolution_plan, encoding="utf-8-sig") as handle:
+            _val_plan = json.load(handle)
+        if _val_plan.get("validation_dataset"):
+            validation_config = load_user_config(_val_plan["validation_dataset"])
+            _validation_hfile = (validation_config.get("general") or {}).get("holdout_file")
+            if not _validation_hfile or os.path.realpath(_validation_hfile) != os.path.realpath(_hfile):
+                raise ValueError("Training and fixed validation caches have different hold-out lists.")
     if _hfile:
         from fizgig.training import holdout as _holdout
         holdout_list = _holdout.read(_hfile)
@@ -2088,7 +2202,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info("[validation] hold-out is off: sliders and fine-tunes have no fixed validation loss")
             holdout_list = None
     if holdout_list:
-        _hbp = BlueprintGenerator(ConfigSanitizer()).generate(user_config, argparse.Namespace(), architecture=arch,
+        _hbp = BlueprintGenerator(ConfigSanitizer()).generate(validation_config, argparse.Namespace(), architecture=arch,
                                                               holdout_only=True)
         _hgroup = generate_dataset_group_by_blueprint(_hbp.dataset_group, training=True, num_timestep_buckets=None,
                                                       shared_epoch=shared_epoch)
@@ -2329,6 +2443,115 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         logger.info("[data] background loading: off (Preferences > Training memory or FIZGIG_BACKGROUND_LOADING=0)"
                     " - each step reads its pictures' cache as it starts")
     loader = _prefetch.Prefetch(loader, enabled=_bg)
+    resolution = None
+    crop_batched = False
+    stage_request_seen = None
+    stage_ema_recipe = None
+    stage_ema_reset = False
+    stage_promote_ema = False
+    stage_rank_recipe = None
+    stage_rank_transition = False
+    stage_frozen_paths = []
+    if resolution_plan:
+        from fizgig.krea2 import resolution_staging as staging, stage_runtime
+        with open(resolution_plan, encoding="utf-8-sig") as handle:
+            resolution = json.load(handle)
+        if share_worker or finetune or slider or desc.key != "krea2":
+            raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training.")
+        crop_batched = bsz > 1 and bool(resolution["percent"] or staging.additive_crops(resolution))
+        if bsz != 1 and ((len(resolution["stages"]) > 1 and not resolution.get("on_demand")) or
+                resolution.get("active_batch") != bsz or resolution.get("primary_mp") is None or
+                resolution["reinforce"] or global_replay or refined_base is not None or
+                auto_joint_resolved or deferred_joint or lr_scheduler != "constant" or lr_warmup_steps or vesper_candidate):
+            raise ValueError("Batched stages require native Standard BF16/INT8, constant or Adaptive LR, and no high-res rehearsal.")
+        if crop_batched and (_reg_capped or _epoch_order.has_live_schedule(group)):
+            raise ValueError("Batched crops require uncapped, fixed ordinary buckets.")
+        resolution_recipe = {k: v for k, v in resolution.items()
+                             if k not in ("views", "sources", "on_demand", "initial_ema", "initial_rank",
+                                          "initial_batch", "active_batch", "primary_mp", "initial_optimizer", "concept_loss", "setup_rows",
+                                          "holdout_file", "validation_dataset")}
+        if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
+            saved_recipe = _reg_meta.get("resolution_recipe")
+            if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or
+                    {k: v for k, v in saved_recipe.items() if k != "stages"} !=
+                    {k: v for k, v in resolution_recipe.items() if k != "stages"}):
+                raise ValueError("Restore the saved resolution and cropping settings before resuming.")
+            stage_runtime.validate_future(saved_recipe["stages"], resolution_recipe["stages"],
+                                          completed=int(_reg_meta["epoch"]),
+                                          mid_epoch=bool(_reg_meta.get("mid_epoch")),
+                                          available=None if resolution.get("on_demand") else resolution["views"],
+                                          crops=bool(resolution["percent"] or staging.additive_crops(resolution)))
+        if resolution.get("initial_ema"):
+            stage_ema_recipe = stage_runtime.ema_recipe(ema_decay, ema_device == "cpu")
+            saved_ema = _reg_meta.get("stage_ema")
+            if saved_ema is None and _reg_meta.get("resolution_recipe"):
+                old_stages = _reg_meta["resolution_recipe"]["stages"]
+                old_epoch = int(_reg_meta.get("epoch", 0))
+                old_index = staging.at_epoch(old_stages, max(0, old_epoch - (not _reg_meta.get("mid_epoch"))))[0]
+                saved_ema = stage_runtime.ema_at(old_stages, old_index, resolution["initial_ema"])
+            if saved_ema is not None and saved_ema != stage_ema_recipe:
+                if _reg_meta.get("mid_epoch"):
+                    raise ValueError("EMA cannot change inside an in-progress epoch.")
+                # Preserve an existing average across decay/storage changes.
+                # EMA-off instead promotes the sampled adapter, resetting
+                # moments tied to the previous raw coordinates.
+                stage_ema_reset = saved_ema[0] == "Off" or stage_ema_recipe[0] == "Off"
+                stage_promote_ema = saved_ema[0] != "Off" and stage_ema_recipe[0] == "Off"
+                if stage_promote_ema or (vesper_candidate and saved_ema[0] != stage_ema_recipe[0]):
+                    stage_optimizer_transition = True
+                logger.info("[resolution] EMA %s -> %s%s", saved_ema, stage_ema_recipe,
+                             " · promote previous average, fresh optimizer" if stage_promote_ema
+                             else " · initialize average" if stage_ema_reset else " · retain average")
+        if resolution.get("initial_rank"):
+            stage_rank_recipe = stage_runtime.rank_recipe(network_dim, network_alpha)
+            saved_rank = _reg_meta.get("stage_rank")
+            if saved_rank is None and _reg_meta.get("resolution_recipe"):
+                old_stages = _reg_meta["resolution_recipe"]["stages"]
+                old_epoch = int(_reg_meta.get("epoch", 0))
+                old_index = staging.at_epoch(old_stages, max(0, old_epoch - (not _reg_meta.get("mid_epoch"))))[0]
+                saved_rank = stage_runtime.rank_at(old_stages, old_index, resolution["initial_rank"])
+            stage_rank_transition = bool(saved_rank is not None and saved_rank != stage_rank_recipe)
+            if stage_rank_transition:
+                if (_reg_meta.get("mid_epoch") or lr_scheduler != "constant" or
+                        str(network_type).lower() != "lora" or vesper_candidate or global_replay):
+                    raise ValueError("Rank changes need ordinary LoRA and an epoch-boundary constant-LR state.")
+                stage_ema_reset = True
+                logger.info("[resolution] Freeze prior sampled rank %s · fresh residual rank %s", saved_rank, stage_rank_recipe)
+        if _reg_meta.get("stage_frozen_active"):
+            stage_frozen_paths.append(os.path.join(resume_state_dir, stage_runtime.FROZEN_PAYLOAD))
+        if stage_rank_transition:
+            stage_frozen_paths.append(os.path.join(resume_state_dir, "lora.safetensors"))
+        if stage_active_optimizer is None and _reg_meta.get("stage_optimizer"):
+            optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
+            optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
+        view_indices, crop_variants, rare_exposures = {}, {}, {}
+        additive_rare = staging.additive_crops(resolution)
+        for name, path in resolution["views"].items():
+            bp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(path),
+                                                                 argparse.Namespace(), architecture=arch)
+            alternate = generate_dataset_group_by_blueprint(bp.dataset_group, training=True,
+                                                            num_timestep_buckets=None, shared_epoch=shared_epoch)
+            _validate_krea2_cache(alternate)
+            view_indices[name] = staging.index_view(alternate)
+            logger.info(f"[resolution] {name} ready · {len(view_indices[name])} images")
+        if additive_rare or resolution.get("rare_crop_level", 1) > 1:
+            audit_path = os.path.splitext(resolution_plan)[0] + ".audit.json"
+            with open(audit_path, encoding="utf-8") as handle:
+                audit = json.load(handle)
+            if additive_rare:
+                exposure_reader = (staging.additive_crop_exposures if resolution.get("rare_crop_policy") == "additive-v2"
+                                   else staging.rare_crop_exposures)
+                rare_exposures = exposure_reader(audit, view_indices, staging.training_source_keys(group))
+                if _order_contract is not None:
+                    _order_contract["rare_exposures"] = {view: [list(pair) for pair in pairs]
+                                                        for view, pairs in rare_exposures.items()}
+            else:
+                crop_variants = staging.crop_variant_index(audit, view_indices)
+        if crop_batched and _order_contract is not None:
+            _order_contract["batched_crops"] = "metadata-buckets-v1"
+    elif _reg_meta.get("resolution_recipe"):
+        raise ValueError("Resume with the original resolution and crop options enabled.")
+    switched_optimizer = _reg_meta.get("stage_optimizer")
     # Start at a smaller size: the first stage_until of the epochs draw from this dataset (its own cache folder),
     # blending into the full size over stage_blend of the run
     low_loader = low_group = None
@@ -2379,8 +2602,34 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         except (StopIteration, TypeError):
             low_iter[0] = iter(low_loader)
             return next(low_iter[0])
-    steps_per_epoch = len(loader)
+    additive_rare = bool(resolution and additive_rare)
+    crop_clock = additive_rare or crop_batched
+    base_steps_per_epoch = len(loader)
+    rare_counts = ({float(name.split("-", 1)[1]): len(rare_exposures.get(name, ()))
+                    for name in view_indices if name.startswith("crop-")} if crop_clock else {})
+    active_epoch = min(int(_reg_meta.get("epoch", 0)), max_train_epochs - 1)
+    active_mp = (staging.at_epoch(resolution["stages"], active_epoch)[1]["mp"] if crop_clock else None)
+
+    def _planned_crop_batches(epoch, mp):
+        view = f"crop-{mp:g}"
+        if view not in view_indices:
+            raise RuntimeError(f"Missing active crop view {view}. Rebuild the crop cache.")
+        return staging.plan_batched_crop_epoch(
+            group, view_indices[view], rare_exposures.get(view, ()),
+            resolution["percent"], mp, bsz, epoch, seed)
+
+    crop_batch_plan = _planned_crop_batches(active_epoch, active_mp) if crop_batched else None
+    if crop_batched:
+        rare_counts[float(active_mp)] = len(crop_batch_plan) - base_steps_per_epoch
+    steps_per_epoch = base_steps_per_epoch + rare_counts.get(active_mp, 0)
+    if crop_clock:
+        logger.info("[resolution] %d base steps · %d planned steps/epoch including crop exposures",
+                    base_steps_per_epoch, steps_per_epoch)
+        if any(float(row["mp"]) not in rare_counts for row in resolution["stages"]):
+            logger.info("[resolution] Future uncached stage crop counts are provisional until prepared.")
     _reg_mid = _reg_meta.get("mid_epoch") or {}
+    if crop_clock and _reg_mid and int(_reg_mid.get("steps_per_epoch", steps_per_epoch)) != steps_per_epoch:
+        raise RuntimeError("[resume] rare crop exposure count changed; restore the original crop cache/settings.")
     if (_reg_capped and _reg_mid and int(_reg_meta.get("batch_size", 1)) == bsz
             and _reg_mid.get("steps_per_epoch") is not None
             and int(_reg_mid["steps_per_epoch"]) != steps_per_epoch):
@@ -2392,7 +2641,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 f"{steps_per_epoch} steps/epoch")
     _launch = uuid.uuid4().hex[:12]      # this launch: a re-run of the same name is a new training share
     # what keeps this run on one GPU (the share's half would train without it), for the Helpers tab to say so
-    _share_off = ("a fine-tune" if finetune else
+    _share_off = ("crop training with expanded epoch schedule" if crop_clock else
+                  "a fine-tune" if finetune else
                   "Balance Buckets rotation" if balance_bucket_mode else
                   "a regularisation dataset" if any(getattr(ds, "is_reg", False) for ds in group.datasets) else
                   "Start at a smaller size" if low_loader is not None else
@@ -2472,7 +2722,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # ... and beside them: the EMA shadow, the optimizer's step and compile, frozen LoRA files, a small card's reserve
     _vram_adapter, _vram_why = (vram_plan.extra_gb(desc, dit_path, network_type, network_dim, optimizer_type,
                                                    optimizer_args=optimizer_args, ema=_ema_on,
-                                                   frozen_files=(context_lora_path, training_adapter),
+                                                   frozen_files=(context_lora_path, training_adapter, *stage_frozen_paths),
                                                    card_gb=quant.card_gb(),
                                                    megapixels=_vram_mp, pictures=bsz)
                                 if _vram_learn else (0.0, ""))
@@ -2495,6 +2745,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         portable_reference_ordinary=(desc.key in ("anima", "sdxl") and not (finetune or slider or dop
             or share_worker or stage_dataset_config or masked_training or auto_recaption)),
         optimizer_type=optimizer_type, optimizer_args=optimizer_args, training_adapter=training_adapter, context_lora_path=context_lora_path,
+        stage_frozen_paths=stage_frozen_paths,
+        staged_memory_advisory=bool(resolution),
         train_blocks=train_blocks, global_replay=global_replay, family_options=family_options,
         selective_global_replay=selective_global_replay, auto_batch=batch_size_auto,
         gradient_accumulation_steps=1 if slider else max(1, int(gradient_accumulation_steps or 1)),
@@ -3055,6 +3307,35 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             blocks = set(train_blocks)
             logger.info(f"[blocks] the LoRA trains {len(blocks)} of {len(known)} blocks only: {', '.join(train_blocks)}")
         net.add_trainable(network_dim, network_alpha, blocks=blocks, kind=network_type, factor=lokr_factor)
+        if stage_frozen_paths:
+            from safetensors.torch import load_file
+            frozen_states = [load_file(path) for path in stage_frozen_paths]
+            if stage_rank_transition and _reg_meta.get("ema_active"):
+                # The previous stage's deployable LoRA and previews were EMA.
+                # Freeze that exact adapter, not a potentially very different raw
+                # trajectory, before initializing the new zero-B residual.
+                from fizgig.families.lora import TRAINABLE
+                targets = {full: net._keys(full) for full, wrapped in net.wrapped.items()
+                           if TRAINABLE in wrapped.adapters}
+                previous_ema = torch.load(os.path.join(resume_state_dir, "ema.pt"),
+                                          map_location="cpu", weights_only=True)
+                frozen_states[-1] = stage_runtime.freeze_ema_factors(
+                    frozen_states[-1], previous_ema, _reg_meta.get("parameter_identity"), targets)
+                del previous_ema
+                logger.info("[resolution] Freezing preceding stage's EMA factors (the sampled adapter)")
+            elif stage_rank_transition and _reg_meta.get("optimizer") == "ProdigyPlusScheduleFree":
+                from fizgig.families.lora import TRAINABLE
+                targets = {full: net._keys(full) for full, wrapped in net.wrapped.items()
+                           if TRAINABLE in wrapped.adapters}
+                previous_optimizer = torch.load(os.path.join(resume_state_dir, "optimizer.pt"),
+                                                map_location="cpu", weights_only=True)
+                frozen_states[-1] = stage_runtime.freeze_schedule_free_factors(
+                    frozen_states[-1], previous_optimizer, _reg_meta.get("parameter_identity"), targets)
+                del previous_optimizer
+                logger.info("[resolution] Freezing preceding stage's schedule-free inference factors")
+            net.attach_stage_frozen(frozen_states)
+            del frozen_states
+            logger.info("[resolution] Frozen earlier residuals attached; only rank %d is trainable", network_dim)
         if selective_global_replay:
             driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8, score_decay=0.5,
                                                      effective_score=vesper_candidate)
@@ -3176,6 +3457,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _oargs = (_oargs + f" weight_decay={desc.optimizer_weight_decay:g}").strip()
         optimizer, opt_label = create_optimizer(optimizer_type, opt_params, learning_rate, _oargs,
                                                 eps_floor_8bit=desc.optimizer_eps_floor_8bit)
+        if "(fallback)" in opt_label and stage_active_optimizer is not None:
+            raise RuntimeError(f"Cannot initialize staged optimizer {optimizer_type}; no substitute optimizer was used.")
         if "(fallback)" in opt_label and (planned is not None or own_planned):
             raise RuntimeError("Auto VRAM plan cannot guarantee capacity after optimizer fallback; select AdamW explicitly and restart.")
         if planned is not None and planned.get("target_inventory") is not None:
@@ -3272,6 +3555,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     export_weights = sf_weights if sf_weights is not None else ema
 
     start_epoch = global_step = 0
+    stage_clock_offset = 0
+    staged_clock = bool(crop_clock or (resolution and resolution.get("on_demand") and "initial_batch" in resolution))
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
     resume_es_embedded = False
@@ -3287,11 +3572,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _fresh_lrs = [g["lr"] for g in optimizer.param_groups] if optimizer is not None else []
         start_epoch, global_step, meta = _load_state(resume_state_dir, net, optimizer, device, state_arch,
                                                      untagged_own=desc.resumes_untagged_states, driver=driver,
-                                                     already_resolved=True)
+                                                     already_resolved=True, stage_rank_transition=stage_rank_transition,
+                                                     stage_optimizer_transition=stage_optimizer_transition,
+                                                      stage_promote_ema=stage_promote_ema and not stage_rank_transition)
         if sf_weights is not None:
             sf_weights.assert_raw()
         saved_best_clock = meta.get("best_checkpoint_clock", global_step)
-        if vesper_candidate:
+        if vesper_candidate and not stage_optimizer_transition:
             vesper.require_resume_recipe(meta, order=_order_contract, rate=box_learning_rate,
                                          batch=bsz, accumulation=accum, adaptive=adaptive is not None,
                                          adaptive_on_val=adaptive_lr_on_val)
@@ -3315,12 +3602,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             global_step = start_epoch * steps_per_epoch
             if resume_mid and saved_batch_size == bsz:
                 global_step += int(resume_mid.get("steps") or 0)
-        elif saved_batch_size != bsz:
+        elif saved_batch_size != bsz and not staged_clock:
             # It trained at another Batch size: count its completed epochs at this run's steps per epoch. A mid-epoch
             # batch set will not match the new batching, so those batches are trained again rather than counted here.
             logger.info(f"[resume] it trained {saved_batch_size} picture(s) a step and goes on at {bsz}: "
                         f"step {global_step} -> {start_epoch * steps_per_epoch}")
             global_step = start_epoch * steps_per_epoch
+        if staged_clock and saved_batch_size != bsz and resume_mid:
+            raise RuntimeError("Stage batch changes require a completed epoch checkpoint.")
+        if staged_clock:
+            stage_clock_offset = global_step - start_epoch * steps_per_epoch - int((resume_mid or {}).get("steps") or 0)
         if resume_mid and saved_batch_size != bsz:
             # New batching cannot safely skip the old epoch's batch identities.
             logger.warning("[resume] batch size changed: retraining the in-progress epoch, not exact continuation")
@@ -3339,14 +3630,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         else:
             resume_es = None
         resume_validation_cadence = meta.get("validation_cadence")
-        if adaptive:
+        if adaptive and not (stage_optimizer_transition or stage_rank_transition):
             adaptive.load_state_dict(meta.get("adaptive_lr_state"))
         if _polora:                      # an older state's magnitude factors: the rate carries Adaptive LR now
             optimizer.set_magnitude_factors(image=1.0, adaptive=1.0)
         if (optimizer is not None and meta.get("own_state") and not meta.get("fresh_optimizer")
                 and (not owns_its_rate(optimizer) or _polora)):
             resume_lr(optimizer, _fresh_lrs, meta, box_learning_rate, adaptive)
-        if ema is not None and meta["own_state"] and os.path.exists(os.path.join(resume_state_dir, "ema.pt")):
+        if (ema is not None and not stage_ema_reset and meta["own_state"] and
+                os.path.exists(os.path.join(resume_state_dir, "ema.pt"))):
             _esd = torch.load(os.path.join(resume_state_dir, "ema.pt"), map_location="cpu")
             if meta.get("legacy_perm"):     # an older trainer's order, as the optimizer's
                 _sh = [None] * len(_esd["shadow"])
@@ -3358,21 +3650,27 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 from fizgig.training.update_cadence import restored_short_ema
                 ema.decay, ema.ramp = restored_short_ema(_esd)
                 ema_decay = ema.decay
-            if vesper_candidate and float(_esd.get("decay", .98)) != ema.decay:
+            if vesper_candidate and not stage_optimizer_transition and float(_esd.get("decay", .98)) != ema.decay:
                 raise RuntimeError("Vesper resume requires the original EMA decay")
             if len(_esd["shadow"]) != len(ema.shadow) or any(a.shape != b.shape for a, b in zip(_esd["shadow"], ema.shadow)):
                 raise NumericalError("[resume] EMA shadow layout mismatch")
             ema.load_state_dict(_esd)
             del _esd
         elif ema is not None:
-            if meta.get("own_state") and meta.get("ema_active"):
+            if meta.get("own_state") and meta.get("ema_active") and not stage_ema_reset:
                 raise NumericalError("[resume] promised EMA shadow is missing")
             ema.reset_from_raw()
             logger.info("[resume] initialized new EMA shadow from restored raw adapter")
         logger.info(f"[resume] from {resume_state_dir}: continuing at epoch {start_epoch + 1}/{max_train_epochs}"
                     + (f", after the {len(resume_mid.get('batches') or [])} of its steps trained before Save & stop"
                        if resume_mid else ""))
-        if vesper_candidate:
+        if stage_optimizer_transition:
+            # Selector statistics describe the old update rule. Re-anchor at
+            # the restored raw weights and let the new optimizer warm up.
+            if selective_global_replay:
+                driver.configure_selective_global_replay(dit, net, warmup_updates=8, reactivate_every=8,
+                                                         score_decay=0.5, effective_score=vesper_candidate)
+        elif vesper_candidate:
             payload = meta["_vesper_wip"]
             # Historical compact checkpoints used magnitude 3 exclusively.
             # Preserve the original magnitude for exact continuation, just as with LR.
@@ -3391,9 +3689,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             driver.load_selective_state_dict(meta.get("selective_global_replay"))
             from fizgig.krea2.refined_int4_archive import release_restored_anchors
             release_restored_anchors(meta)
-        if selective_global_replay and meta.get("selective_global_replay") is not None:
+        if selective_global_replay and not stage_optimizer_transition and meta.get("selective_global_replay") is not None:
             logger.info("[selective-replay] restored block activity and descent scores from the resume state: "
                         f"{len(driver.selective_active_blocks())}/{len(dit.blocks)} blocks active.")
+    if isinstance(net, FamilyLoRA) and ftr is None:
+        net.require_training_health("before training")
     from fizgig.families.loss_watch import Watch
     watch = Watch(output_dir, group, user_config, driver, log=log_per_image_loss, per_image_lr=per_image_lr,
                   auto_recaption=auto_recaption, warmup_look=warmup_look_outliers,
@@ -3405,10 +3705,34 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   recaption_with=json.loads(recaption_with) if recaption_with else None,
                   recaption_task=recaption_task, recaption_task_detailed=recaption_task_detailed,
                   folder_weights=folder_weights)
+    concept_watch = None
+    if (resolution and (resolution.get("percent") or additive_rare)
+            and resolution.get("concept_loss", os.environ.get("FIZGIG_CONCEPT_LOSS", "0") == "1")):
+        from fizgig.krea2.concept_loss import ConceptWatch
+        audit_path = os.path.splitext(resolution_plan)[0] + ".audit.json"
+        try:
+            concept_watch = ConceptWatch(output_dir, audit_path, resume=bool(resume_state_dir),
+                                         start_epoch=start_epoch)
+            logger.info("[concept-loss] prototype enabled; crop weighting %s",
+                        "on" if per_image_lr else "report only")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("[concept-loss] disabled: %s", exc)
     # Gradient accumulation (Krea 2's rule): N micro-batches average into one update - each loss is divided by N, the
     # optimizer steps every N and at every epoch end (a partial group is flushed), so updates per epoch are
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
     updates_per_epoch = math.ceil(steps_per_epoch / accum)
+    total_steps = stage_clock_offset + steps_per_epoch * max_train_epochs
+    total_updates = updates_per_epoch * max_train_epochs
+    if crop_clock:
+        remaining_steps, remaining_updates = staging.exposure_budget(
+            resolution["stages"], base_steps_per_epoch, rare_counts, start=start_epoch,
+            fallback=steps_per_epoch - base_steps_per_epoch, accumulation=accum)
+        mid_steps = int((resume_mid or {}).get("steps") or 0)
+        total_steps = global_step - mid_steps + remaining_steps
+        completed_updates = int(meta.get("scheduler_steps") or 0) if resume_state_dir else 0
+        if resume_state_dir and meta.get("scheduler_steps") is None:
+            completed_updates = math.ceil(global_step / accum)
+        total_updates = completed_updates - math.ceil(mid_steps / accum) + remaining_updates
     if accum > 1:
         logger.info(f"[grad_accum] {accum} micro-batches per optimizer step (effective batch {accum}); "
                     f"{updates_per_epoch} updates/epoch")
@@ -3417,9 +3741,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     scheduler = None
     scheduler_recipe = None
     if ftr is None and not adaptive and not owns_its_rate(optimizer):
-        scheduler_recipe = [lr_scheduler, lr_warmup_steps, updates_per_epoch * max_train_epochs,
+        scheduler_recipe = [lr_scheduler, lr_warmup_steps, total_updates,
                             lr_scheduler_num_cycles, lr_scheduler_power]
-        scheduler = _step_scheduler(optimizer, lr_scheduler, lr_warmup_steps, updates_per_epoch * max_train_epochs,
+        scheduler = _step_scheduler(optimizer, lr_scheduler, lr_warmup_steps, total_updates,
                                     lr_scheduler_num_cycles, lr_scheduler_power)
         import warnings
         with warnings.catch_warnings():
@@ -3428,7 +3752,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             warnings.filterwarnings("ignore", message=r"Detected call of `lr_scheduler\.step\(\)` before")
             from fizgig.training.state_safety import resume_scheduler_steps
             _n = 0
-            if resume_state_dir:
+            if resume_state_dir and not (stage_optimizer_transition or stage_rank_transition):
                 if meta.get("scheduler_recipe") not in (None, scheduler_recipe):
                     logger.warning("[resume] scheduler configuration changed; continuing with the new schedule")
                 if meta.get("gradient_accumulation_steps") not in (None, accum):
@@ -3512,6 +3836,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                    "ss_optimizer": opt_label, "ss_learning_rate": f"{learning_rate:g}",
                    "ss_training_adapter_used": str(bool(training_adapter)).lower(),
                    "ss_training_adapter_strength": f"{float(training_adapter_strength):g}"})
+        if getattr(optimizer, "_puresoap_recipe", None) is not None:
+            md["fizgig_puresoap_policy"] = json.dumps(optimizer.puresoap_policy())
         if context_lora_path:
             md.update({"ss_context_lora_used": "true",
                        "ss_context_lora_strength": str(context_lora_strength)})
@@ -3653,7 +3979,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for k, v in training_metadata(
                     seed=seed, batch_size=bsz, grad_accum=accum, epochs=max_train_epochs, epoch=epoch,
                     steps=_steps, steps_per_epoch=steps_per_epoch,
-                    max_steps=steps_per_epoch * max_train_epochs, num_images=group.num_train_items,
+                    max_steps=total_steps if crop_clock else stage_clock_offset + steps_per_epoch * max_train_epochs, num_images=group.num_train_items,
                     scheduler=_sched, warmup_steps=lr_warmup_steps, resolution=_res,
                     buckets=_buckets, mixed_precision="bf16", base_precision=precision,
                     base_model=dit_path, datasets=group.datasets,
@@ -3675,6 +4001,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if export_weights is not None:
             export_weights.swap_in()
         try:
+            if isinstance(net, FamilyLoRA):
+                net.require_training_health(f"export at epoch {epoch}")
             if calibration_active and net.has(CALIBRATION) and ftr is None:
                 from fizgig.families.lora import TRAINABLE as _TRAINABLE
                 baked, ranks = net.bake([_TRAINABLE, CALIBRATION], dtype=torch.bfloat16)
@@ -3695,6 +4023,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     previews_off = [False]
 
     _train_peak = [0.0]                      # training's own reserved peak over the epochs so far
+    _history_epoch = [-1]
+    _history_allocated = [0.0]
+    _stage_memory = {}
 
     def _vram_record(completed_epoch=None):
         """What the plan said against what this run held - training's peak and its previews' (vram_plan.record)."""
@@ -3734,6 +4065,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "windows_seen": len(_memory_cal_windows)}, phases=_memory_cal_phases)
             except Exception:
                 logger.debug("[memory calibration] could not save local observation", exc_info=True)
+        if completed_epoch is not None:
+            _history_epoch[0] = completed_epoch
         if not (_vram_learn and not share_worker and torch.cuda.is_available() and _train_peak[0] > 0):
             return
         # Disconnected or zero-gradient replay is not qualified memory evidence.
@@ -3747,15 +4080,55 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             reference = planned.get("training_reference_gib")
             if reference is None or planned.get("swap") != _swap or planned.get("precision") != precision:
                 return
-            vram_plan.record(planned["history_keys"][precision], output_name,
-                             reference + _vram_corr.get(precision, 0.0), _train_peak[0],
-                             info={"rank": int(network_dim), "mp": round(_vram_mp, 3), "swap": _swap,
-                                   "batch": bsz, "training_reference_gib": reference,
-                                   "preview_reference_gib": planned.get("preview_reference_gib"),
-                                   "measurement": "torch_reserved_not_dedicated",
-                                   "previews": _vram_previews, "card": round(quant.card_gb(), 1),
-                                   **({"gpu": _vram_gpu} if _vram_gpu else {}),
-                                   **({"preview": round(PREVIEW_PEAK_GB[0], 3)} if PREVIEW_PEAK_GB[0] else {})})
+            history_key = planned["history_keys"][precision]
+            run_id = output_name
+            measured = _train_peak[0]
+            info = {"rank": int(network_dim), "mp": round(_vram_mp, 3), "swap": _swap,
+                    "batch": bsz, "training_reference_gib": reference,
+                    "preview_reference_gib": planned.get("preview_reference_gib"),
+                    "measurement": "torch_reserved_not_dedicated",
+                    "previews": _vram_previews, "card": round(quant.card_gb(), 1),
+                    **({"gpu": _vram_gpu} if _vram_gpu else {}),
+                    **({"preview": round(PREVIEW_PEAK_GB[0], 3)} if PREVIEW_PEAK_GB[0] else {})}
+            if desc.key == "krea2":
+                # One independent process/run identity, rather than a reused
+                # output name. An unfinished run is retained as evidence but
+                # cannot automatically change the next launch budget.
+                run_id = f"{output_name}:{_meta_t0}"
+                info.update(allocated_peak_gib=round(_history_allocated[0], 3),
+                            completed_epoch=_history_epoch[0]+1,
+                            advisory_only=(bool(resume_state_dir) or _history_epoch[0]+1 < max_train_epochs
+                                           or (_vram_previews and not PREVIEW_PEAK_GB[0])
+                                           or previews_off[0]))
+                try:
+                    free, capacity = torch.cuda.mem_get_info()
+                    info["device_used_snapshot_gib"] = round((capacity-free)/2**30, 3)
+                except Exception:
+                    pass  # a device-wide snapshot is not a measured dedicated peak
+                if resolution:
+                    # The primary cache may still be 1 MP while lower-resolution
+                    # alternate views actually train. Separate stage evidence
+                    # until the mixed workload/frozen payload is matched by the
+                    # UI planner. Never learn against the wrong phase reference.
+                    if not _stage_memory.get("reserved") or not _stage_memory.get("max_mp"):
+                        return
+                    history_key = vram_plan.stage_history_key(history_key, _stage_memory["stage"],
+                        nominal_mp=_stage_memory["nominal_mp"], optimizer=optimizer_type,
+                        args=optimizer_args or "", rank=int(network_dim), batch=bsz,
+                        reinforcement=resolution["reinforce"], crops=resolution["percent"])
+                    measured = _stage_memory["reserved"]
+                    info.update(advisory_only=True, stage=_stage_memory["stage"],
+                                stage_nominal_mp=_stage_memory["nominal_mp"],
+                                planned_mp=round(_vram_mp, 6),
+                                mp=round(_stage_memory["max_mp"], 6),
+                                observed_min_mp=round(_stage_memory["min_mp"], 6),
+                                allocated_peak_gib=round(_stage_memory["allocated"], 3),
+                                actual_optimizer=optimizer_type,
+                                actual_optimizer_args=optimizer_args or "",
+                                reinforcement_percent=resolution["reinforce"],
+                                crop_percent=resolution["percent"])
+            vram_plan.record(history_key, run_id,
+                             reference + _vram_corr.get(precision, 0.0), measured, info=info)
         except Exception:
             logger.debug("[vram] couldn't record this run's peak", exc_info=True)
 
@@ -3822,7 +4195,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     ck_tried = [None]                        # the preview checkpoint a live change last asked for
     compared = [0]                           # the helper's last Check picture request this run answered
 
+    handoff_diagnostic = False
+
     def _previews(epoch):
+        preview_dim, preview_alpha = (net.export_rank_alpha() if getattr(net, "stage_frozen_state", None) is not None
+                                      else (network_dim, network_alpha))
         conds, w, h, sd, prompts = encoded, sample_width, sample_height, sample_seed, sample_prompts
         own_seeds = sample_prompt_seeds
         steps_now, cfg_now, ask_steps, ask_cfg = sample_steps, sample_cfg_scale, asked_steps, asked_cfg
@@ -3911,7 +4288,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 ck_cfg = 1.0
             # a helper renders this round on the same checkpoint, from the epoch's LoRA (#339: MOSS-Image's SFT
             # previews stayed on the training GPU with a helper standing by); Check picture stays on this GPU
-            hp_ck = _helper_previews(output_dir) if not (ref_latents or finetune or calibration_active) else None
+            hp_ck = _helper_previews(output_dir) if not (handoff_diagnostic or ref_latents or finetune or calibration_active) else None
             pcf = desc.preview_checkpoint()
             if hp_ck and not hp_ck.get("compare") and pcf is not None:
                 rd = os.path.join(output_dir, HELPER_ROUNDS, f"{epoch:06d}")
@@ -3934,7 +4311,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                            "turbo": strength_now if turbo_ck else 0.0, "look": 0.0, "strengths": [],
                            "checkpoint": {"pref_key": pcf[0].pref_key, "name": os.path.basename(ckpt_previews.path),
                                           "int8": bool(ckpt_previews.int8), "turbo": bool(turbo_ck)},
-                           "network": {"dim": network_dim, "alpha": network_alpha, "type": network_type,
+                           "network": {"dim": preview_dim, "alpha": preview_alpha, "type": network_type,
                                        "factor": lokr_factor, "blocks": None},
                            "options": dict(family_options or {}), "precision": precision,
                            "context": [context_lora_path, context_lora_strength] if context_lora_path else None,
@@ -3976,7 +4353,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             last_prompt[0] = prompts[-1] if prompts else None
             _record_prompts(sample_dir, output_name, epoch, prompts)
             return
-        hp = _helper_previews(output_dir) if not (slider or ref_latents or finetune or calibration_active) else None
+        hp = _helper_previews(output_dir) if not (handoff_diagnostic or slider or ref_latents or finetune or calibration_active) else None
         compare = None  # Check picture: this round renders here too, and the helper's is compared with it
         if hp and hp.get("compare") and hp["compare"] == compared[0]:
             hp = {**hp, "compare": 0}                   # that request was this run's already
@@ -4010,7 +4387,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                        "turbo": strength_now if speed_now is not None else 0.0,
                        "look": (ls or preview_lora_strength) if look_on else 0.0,
                        "strengths": list(sample_strengths) if epoch > 0 else [],
-                       "network": {"dim": network_dim, "alpha": network_alpha, "type": network_type,
+                       "network": {"dim": preview_dim, "alpha": preview_alpha, "type": network_type,
                                    "factor": lokr_factor, "blocks": sorted(train_blocks) if train_blocks else None},
                        "options": dict(family_options or {}),
                        "precision": precision, "context": [context_lora_path, context_lora_strength]
@@ -4172,6 +4549,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                    "gradient_accumulation_steps": accum,
                                    "scheduler_steps": None if scheduler is None else int(scheduler.last_epoch),
                                    "scheduler_recipe": scheduler_recipe,
+                                   **({"resolution_recipe": resolution_recipe, "stage_optimizer": switched_optimizer,
+                                       "stage_ema": stage_ema_recipe, "stage_rank": stage_rank_recipe,
+                                        "stage_setup_rows": resolution.get("setup_rows")}
+                                      if resolution else {}),
+                                   **({"stage_initial_optimizer": stage_initial_optimizer,
+                                       "stage_active_optimizer": stage_active_optimizer}
+                                      if stage_active_optimizer is not None else {}),
                                    **({"adaptive_lr_state": adaptive.state_dict()} if adaptive else {}),
                                    **({"vesper_adaptive_lr_on_val": bool(adaptive_lr_on_val)}
                                       if vesper_candidate and adaptive else {}),
@@ -4210,12 +4594,31 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     if sample_at_first and start_epoch == 0:
         previews(ftr.epochs_done if ftr is not None else 0)
+    elif (resolution and resume_state_dir and start_epoch > 0 and not resume_mid
+          and encoded is not None and (stage_rank_transition or stage_optimizer_transition
+               or any(start_epoch == sum(s["epochs"] for s in resolution["stages"][:i])
+                      for i in range(1, len(resolution["stages"]))))):
+        # Render before the next optimizer update. Keep this diagnostic separate
+        # from the original epoch's samples and the normal sample gallery.
+        _ordinary_sample_dir = sample_dir
+        sample_dir = os.path.join(output_dir, "stage-handoff", f"epoch-{start_epoch:06d}", "sample")
+        handoff_diagnostic = True
+        logger.info("[resolution] Pre-update handoff sample at epoch %d -> %d; %s LR %.6g, rank %d, alpha %.6g",
+                    start_epoch, start_epoch + 1, optimizer_type, optimizer_lr(optimizer), network_dim, network_alpha)
+        try:
+            os.makedirs(sample_dir, exist_ok=True)
+            previews(start_epoch)
+        finally:
+            handoff_diagnostic = False
+            sample_dir = _ordinary_sample_dir
+            # A diagnostic preview failure must not disable ordinary previews.
+            previews_off[0] = False
 
     # ---- train ----------------------------------------------------------------------------------
     gen = torch.Generator().manual_seed(seed + start_epoch)
     if resume_state_dir:
         saved_gen = meta.get("_training_generator_state")
-        if saved_gen is not None and int(meta.get("batch_size", 1)) == bsz:
+        if saved_gen is not None and (int(meta.get("batch_size", 1)) == bsz or staged_clock):
             gen.set_state(saved_gen)
             logger.info("[resume] restored private training noise/timestep generator")
         else:
@@ -4285,7 +4688,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # a test setting, ignored unless set: FIZGIG_TEST_VRAM_CAP_GB caps this process's VRAM (a real CUDA out-of-memory
     # where Windows would otherwise spill into shared memory), from step FIZGIG_TEST_VRAM_CAP_AT_STEP (default 0)
     test_cap = _test_vram_cap(device)
-    progress = tqdm(total=step_off + steps_per_epoch * max_train_epochs, initial=step_off + global_step,
+    progress = tqdm(total=step_off + (total_steps if crop_clock else stage_clock_offset + steps_per_epoch * max_train_epochs), initial=step_off + global_step,
                     desc="steps", smoothing=0)
     between = [None]          # when the last epoch's steps ended: the time until the next epoch's is left out of s/it
     dit.train()
@@ -4504,7 +4907,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 steplog.add_polora(step_off + global_step, 0.5 * (_pn["sigma_A"] + _pn["sigma_B"]), _pn["magnitude"])
         driver.after_optimizer_step()
         if ftr is None:
-            require_finite_tensors(enumerate(params), f"adapter after optimizer at step {global_step + 1}")
+            if isinstance(net, FamilyLoRA):
+                net.require_training_health(f"after optimizer at step {global_step + 1}")
+            else:
+                require_finite_tensors(enumerate(params), f"adapter after optimizer at step {global_step + 1}")
         # Shared runs use the full dataset's logical accumulation clock, not
         # this device's independent optimizer update count.
         if scheduler is not None and not catching[0] and share_now[0] is None:
@@ -4871,6 +5277,37 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             slow_watch.set_pass(out[0][2], len(validator.batches) * len(validator.ts))
         return out
 
+    def _handoff_report(phase, stage, result, groups):
+        v, per_t, seconds = result
+        require_finite_score(v, "stage handoff validation " + phase)
+        steplog.add_handoff_validation(step_off + global_step, stage, phase, v, per_t, groups,
+                                      snapshot=validation_snapshot_token, seg=validator.seg)
+        logger.info("[validation-handoff] stage %d %s · step %d · loss %.6f · snapshot %s · segment %d",
+                    stage, phase, step_off + global_step, v, validation_snapshot_token, validator.seg)
+
+    def _handoff_probe(phase, stage, weights=None):
+        # Diagnostic only: no Adaptive LR, early stop, best checkpoint or image loss updates.
+        if validator is None or not validator.ready or not validation_snapshot_token or _share_unsettled():
+            return
+        from fizgig.training.epoch_safety import restore_all
+        old_groups = validator.last_groups
+        try:
+            if weights is not None:
+                weights.swap_in()
+            try:
+                result = validator.run(driver, dit, device, net, swapped=bool(swapped))
+                if result is not None:
+                    _handoff_report(phase, stage, result, validator.last_groups)
+            finally:
+                if weights is not None:
+                    restore_all([("handoff evaluation weights", weights.swap_out)])
+        except NumericalError:
+            raise
+        except Exception:
+            logger.warning("[validation-handoff] optional %s probe unavailable", phase, exc_info=True)
+        finally:
+            validator.last_groups = old_groups
+
     def _save_best_auto(score, epoch_no, *, seg=None):
         """Save at *current* optimizer weights, never an earlier step reconstructed later."""
         nonlocal best_auto_previous
@@ -5026,12 +5463,74 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if _low_order_gen is not None:
             _epoch_order.start_low_epoch(_low_order_gen, seed, epoch)
             low_iter[0] = None  # each versioned stage epoch begins its own reproducible low stream
+        if crop_batched:
+            for i, entry in enumerate(crop_batch_plan):
+                yield i, staging.read_batched_crop(entry, current_stage["mp"]), None
+            return
+        if additive_rare:
+            crop_view = f"crop-{current_stage['mp']:g}"
+            extras = rare_exposures.get(crop_view, ())
+            protected = {source for source, _ in extras}
+            slots = staging.interleave_rare_crops(base_steps_per_epoch, extras, epoch, seed)
+            base_iter = iter(loader)
+            base_i = 0
+            for i, slot in enumerate(slots):
+                if slot is not None:
+                    key, crop_key = slot
+                    manager, index = view_indices[crop_view][crop_key]
+                    manager.epoch = epoch + 1
+                    batch = dict(manager[index], item_keys=[key], _resolution_crop_key=crop_key)
+                    if concept_watch is not None:
+                        kind = "crop" if crop_key == key else "crop:" + crop_key
+                        batch["_concept_view"] = (str(key), kind, float(current_stage["mp"]))
+                else:
+                    batch = next(base_iter)
+                    key = batch["item_keys"][0]
+                    view = staging.select_view(resolution, current_stage, epoch, base_i, seed)
+                    base_i += 1
+                    if key in protected and view and view.startswith("crop-"):
+                        view = (f"whole-{current_stage['mp']:g}"
+                                if current_stage["mp"] != resolution["stages"][0]["mp"] else None)
+                    if not key.startswith("reg:"):
+                        if view:
+                            if key not in view_indices[view]:
+                                raise ValueError(f"Missing {view} cache for {key}. Rebuild the dataset cache.")
+                            manager, index = view_indices[view][key]
+                            manager.epoch = epoch + 1
+                            batch = manager[index]
+                        if concept_watch is not None:
+                            kind, mp = (view or f"whole-{resolution['stages'][0]['mp']:g}").split("-", 1)
+                            batch = dict(batch, _concept_view=(str(key), kind, float(mp)))
+                yield i, batch, None
+            return
         for i, batch in enumerate(loader):
             # the step's size from the epoch and the step, so a resumed run draws the same
             if low and random.Random((epoch + 1) * 100003 + i).random() < low:
                 batch = _low_batch()
                 if _low_order_gen is not None:
                     batch = _epoch_order.mark_low_batch(batch)
+            if resolution:
+                view = staging.select_view(resolution, current_stage, epoch, i, seed)
+                key = batch["item_keys"][0]
+                crop_key = key
+                if view and not key.startswith("reg:"):
+                    if view.startswith("crop-"):
+                        crop_key = staging.rotated_crop_key(crop_variants, view, key, epoch, seed)
+                    if crop_key not in view_indices[view]:
+                        raise ValueError(f"Missing {view} cache for {crop_key}. Rebuild the dataset cache.")
+                    manager, index = view_indices[view][crop_key]
+                    manager.epoch = epoch + 1
+                    batch = manager[index]
+                    if crop_key != key:
+                        # Keep the source identity for per-image LR and source counts;
+                        # retain the exact view key for resume and concept attribution.
+                        batch = dict(batch, item_keys=[key], _resolution_crop_key=crop_key)
+                if concept_watch is not None and not key.startswith("reg:"):
+                    name = view or f"whole-{resolution['stages'][0]['mp']:g}"
+                    kind, mp = name.split("-", 1)
+                    if crop_key != key:
+                        kind = "crop:" + crop_key
+                    batch = dict(batch, _concept_view=(str(key), kind, float(mp)))
             yield i, batch, None
         sn = share_now[0]
         if share_worker is not None or sn is None or epoch + 1 != sn["last"]:
@@ -5085,7 +5584,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return False
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
-        return (background_kept >= 1 and not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
+        return (not crop_clock and background_kept >= 1 and not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
                 and gradient_checkpointing and not gc_off_blocks)
 
     def _worker_epochs():
@@ -5135,10 +5634,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             time.sleep(2)
     # the step-0 baseline: the untrained LoRA on the validation images, the line's first point and Adaptive LR's
     # first best (epoch 1 is judged against it). Not on a resume that already has a best.
+    handoff_stage = (next((i + 1 for i in range(1, len(resolution["stages"]))
+                           if start_epoch == sum(s["epochs"] for s in resolution["stages"][:i])), None)
+                     if resolution and resume_state_dir and not resume_mid else None)
+    post_phase = "frozen" if stage_rank_transition else "post_handoff"
     if validator is not None and not share_worker and (not resume_state_dir or (adaptive and adaptive.best_val is None)):
-        from fizgig.training.val_loss import run_or_skip
-        _baseline(validator, adaptive if adaptive_lr_on_val else None, getattr(group, "datasets", []), steplog, step_off + global_step, start_epoch,
-                  _val_run)
+        _baseline(validator, adaptive if adaptive_lr_on_val else None, getattr(group, "datasets", []), steplog,
+                  step_off + global_step, start_epoch, _val_run, stage_baseline=handoff_stage is not None,
+                  report=(lambda result, groups: _handoff_report(post_phase, handoff_stage, result, groups))
+                  if handoff_stage is not None else None)
+    elif handoff_stage is not None:
+        _handoff_probe(post_phase, handoff_stage, sf_weights)
     prior = _MaskPrior(driver, dit, net, mask_prior, swapped) if mask_prior else None
     # the CPU / GPU / disk readout (training/perf_watch.py): sampled on its own thread from here; train_family ends it
     from fizgig.training import perf_watch as _perf_watch
@@ -5165,7 +5671,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 maps = None
     # Setup can consume global randomness after _load_state. Restore it at the training boundary.
     _resume_rng = (meta.get("_global_rng_state") if resume_state_dir and meta.get("own_state")
-                   and saved_batch_size == bsz and not meta.get("fresh_optimizer") else None)
+                   and saved_batch_size == bsz and (not meta.get("fresh_optimizer") or stage_rank_transition
+                                                    or stage_optimizer_transition) else None)
     if _resume_rng is not None:
         from fizgig.training.state_safety import restore_global_rng
         restore_global_rng(_resume_rng)
@@ -5174,12 +5681,134 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _prefix_rng = (_resume_rng if _strict_prefix and not _prefetch.reads_draw_global_random(group)
                    and (low_group is None or not _prefetch.reads_draw_global_random(low_group)) else None)
     for epoch in (_worker_epochs() if share_worker else range(start_epoch, max_train_epochs)):
+        if resolution:
+            # An edit is a request, not a mutation of an active stage. The trainer
+            # owns the epoch boundary and independently revalidates every request.
+            edit_accepted = False
+            request_path = os.path.join(output_dir, stage_runtime.REQUEST)
+            try:
+                with open(request_path, encoding="utf-8") as handle:
+                    stage_request = json.load(handle)
+            except (OSError, ValueError):
+                stage_request = None
+            if isinstance(stage_request, dict) and stage_request.get("id") != stage_request_seen:
+                stage_request_seen = stage_request.get("id")
+                ack = {"id": stage_request_seen}
+                try:
+                    if lr_scheduler != "constant":
+                        raise ValueError("Live edits require constant or Adaptive LR.")
+                    request_values = stage_request["values"]
+                    proposed = staging.explicit_schedule(request_values)
+                    staging.validate_optimizer_stages(request_values, proposed, on_demand=bool(resolution.get("on_demand")))
+                    revised = stage_runtime.validate_future(resolution["stages"], proposed, completed=epoch,
+                        mid_epoch=bool(epoch == start_epoch and resume_mid),
+                        available=None if resolution.get("on_demand") else view_indices,
+                        crops=bool(resolution["percent"] or additive_rare))
+                    edit_accepted = True
+                    previous_stage_count = len(resolution["stages"])
+                    resolution["stages"] = revised
+                    resolution["setup_rows"] = [dict(row) for row in request_values[staging.PLAN_KEY]]
+                    resolution_recipe = dict(resolution_recipe, stages=revised)
+                    ack.update(ok=True, rows=request_values[staging.PLAN_KEY],
+                               previous_stage_count=previous_stage_count, stage_count=len(revised),
+                               total_epochs=sum(s["epochs"] for s in revised))
+                except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                    ack.update(ok=False, error=str(exc))
+                print("[resolution-edit] " + json.dumps(ack), flush=True)
+            number, current_stage = staging.at_epoch(resolution["stages"], epoch)
+            if _stage_memory.get("stage") != number+1:
+                _stage_memory.clear()
+                _stage_memory.update(stage=number+1, nominal_mp=float(current_stage["mp"]),
+                                     reserved=0., allocated=0., min_mp=float("inf"), max_mp=0.)
+                PREVIEW_PEAK_GB[0] = 0.
+            target_batch = stage_runtime.batch_at(resolution["stages"], number, resolution.get("initial_batch", 1))
+            batch_changed = target_batch != bsz or (bsz > 1 and current_stage["mp"] != resolution.get("primary_mp"))
+            needs_crops = bool(resolution["percent"] or additive_rare)
+            required = ({f"crop-{current_stage['mp']:g}"} if needs_crops else set()) if target_batch > 1 else (
+                stage_runtime.required_views(resolution["stages"], current_stage, crops=needs_crops))
+            missing = required - view_indices.keys()
+            ema_changed = bool(stage_ema_recipe is not None and
+                               stage_runtime.ema_at(resolution["stages"], number,
+                                                    resolution["initial_ema"]) != stage_ema_recipe)
+            rank_changed = bool(stage_rank_recipe is not None and
+                                stage_runtime.rank_at(resolution["stages"], number,
+                                                      resolution["initial_rank"]) != stage_rank_recipe)
+            optimizer_changed = (stage_active_optimizer is not None and
+                staging.optimizer_at(resolution["stages"], number, stage_initial_optimizer) != stage_active_optimizer)
+            if missing or ema_changed or rank_changed or batch_changed or optimizer_changed:
+                # Release the GPU completely before the web runner launches its
+                # cache subprocesses. No weights, moments or RNG are carried by
+                # an in-memory side channel: the native checkpoint is authoritative.
+                if (not resolution.get("on_demand") or epoch <= 0 or
+                        (epoch == start_epoch and (resume_mid or not edit_accepted))):
+                    raise RuntimeError("Stage transition plan incomplete: " +
+                                       (", ".join(sorted(missing)) if missing else "optimizer/EMA/rank/batch recipe"))
+                if number > 0 and epoch == sum(s["epochs"] for s in resolution["stages"][:number]):
+                    _handoff_probe("raw", number + 1)
+                    if export_weights is not None:
+                        _handoff_probe("ema" if ema is not None and sf_weights is None else "schedule_free",
+                                       number + 1, export_weights)
+                if not state(epoch, required=True):
+                    raise RuntimeError("Cannot save the resolution handoff checkpoint.")
+                progress.close()
+                print("[resolution-handoff] " + json.dumps(dict(epoch=epoch, missing=sorted(missing),
+                      ema_changed=ema_changed, rank_changed=rank_changed, batch_changed=batch_changed,
+                      optimizer_changed=optimizer_changed)), flush=True)
+                sys.exit(0)
+            want = current_stage["optimizer"].lower().replace("-", "_")
+            target_lr = current_stage.get("lr", .02 if want == "polaris_me" else .00045)
+            target_args = current_stage.get("args", "")
+            explicit_recipe = "lr" in current_stage
+            if stage_active_optimizer is None and want != "inherit" and (want != optimizer_type or
+                    (explicit_recipe and (target_lr != learning_rate or target_args != optimizer_args))):
+                from fizgig.training.optimizers import polora_pairs
+                optimizer_type = want
+                learning_rate = box_learning_rate = target_lr
+                optimizer_args = target_args
+                scheduler = scheduler_recipe = None
+                optimizer, opt_label = create_optimizer(want, polora_pairs(net) if want == "polaris_me" else params,
+                                                        learning_rate, optimizer_args)
+                if "(fallback)" in opt_label:
+                    raise RuntimeError(f"Cannot switch optimizer to {want}")
+                _polora = want == "polaris_me"
+                if _polora:
+                    optimizer.log_norms_every = optimizer.record_every = POLORA_FACTOR_EVERY
+                switched_optimizer = [want, learning_rate, optimizer_args]
+                logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
+            if crop_clock:
+                if crop_batched:
+                    crop_batch_plan = _planned_crop_batches(epoch, current_stage["mp"])
+                    rare_counts[float(current_stage["mp"])] = len(crop_batch_plan) - base_steps_per_epoch
+                steps_per_epoch = base_steps_per_epoch + rare_counts.get(float(current_stage["mp"]), 0)
+                updates_per_epoch = math.ceil(steps_per_epoch / accum)
+                mid_steps = int((resume_mid or {}).get("steps") or 0) if epoch == start_epoch else 0
+                stage_clock_offset = global_step - mid_steps - epoch * steps_per_epoch
+                remaining_steps, _ = staging.exposure_budget(
+                    resolution["stages"], base_steps_per_epoch, rare_counts, start=epoch,
+                    fallback=steps_per_epoch - base_steps_per_epoch, accumulation=accum)
+                total_steps = global_step - mid_steps + remaining_steps
+                progress.total = step_off + total_steps
+            print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
+                  optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0),
+                  epoch=epoch+1, available=list(view_indices), ema=stage_ema_recipe, rank=stage_rank_recipe, batch=bsz,
+                  on_demand=bool(resolution.get("on_demand")),
+                  rare_crop_steps=steps_per_epoch - base_steps_per_epoch if crop_clock else 0,
+                  steps_per_epoch=steps_per_epoch)), flush=True)
+            label = f"Stage {number+1} · {current_stage['mp']:g} MP"
+            logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · " +
+                        (f"{len(rare_exposures.get('crop-' + format(current_stage['mp'], 'g'), ()))} additional crop exposures/epoch"
+                         if resolution.get("rare_crop_policy") == "additive-v2" else
+                         f"{resolution['percent']:g}% detail crops"))
+            if epoch == sum(s["epochs"] for s in resolution["stages"][:number]) and global_step <= stage_clock_offset + epoch * steps_per_epoch:
+                steplog.add_stage(global_step + 1, label, optimizer_type, rank=network_dim)
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
         face_phase["epoch"] = epoch
         if face_on and _face_cyc[1] > 0 and not any(_face_end):   # Boost the face on N epochs, then M normal
             face_phase["on"] = epoch % (_face_cyc[0] + _face_cyc[1]) < _face_cyc[0]   # ones, repeating from epoch 1
             logger.info(f"[face boost] epoch {epoch + 1}: " + ("boosted" if face_phase["on"] else "normal (no boost)"))
+        if concept_watch is not None:
+            concept_watch.begin(number, epoch + 1)
         shared_epoch.value = epoch + 1
         driver.begin_epoch(epoch + 1 + (ftr.epochs_done if ftr is not None else 0))   # a continued fine-tune counts on
         if not share_worker:
@@ -5188,9 +5817,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             # Global Replay block backward is still running. Resume keeps the
             # already completed micro-batches in the position.
             _epoch_off = ftr.epochs_done if ftr is not None else 0
-            _done_at_start = max(0, min(steps_per_epoch, global_step - epoch * steps_per_epoch))
+            _done_at_start = max(0, min(steps_per_epoch, global_step - stage_clock_offset - epoch * steps_per_epoch))
             logger.info(f"[training-progress] epoch {epoch + 1 + _epoch_off}/{max_train_epochs + _epoch_off} "
-                        f"start step {step_off + global_step}/{step_off + steps_per_epoch * max_train_epochs}, "
+                        f"start step {step_off + global_step}/{step_off + (total_steps if crop_clock else stage_clock_offset + steps_per_epoch * max_train_epochs)}, "
                         f"{_done_at_start}/{steps_per_epoch} in epoch")
         if share_worker and epoch + 1 == int(share_now[0]["epoch"]):   # a round's first epoch: the lead's LoRA
             _sj = share_now[0]
@@ -5346,6 +5975,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _where = f"step {global_step + 1}, items={batch.get('item_keys')}"
             require_finite_tensors(tensor_leaves(batch), f"cached batch ({_where})")
             latents = batch["latents"].to(device)
+            if resolution and desc.key == "krea2":
+                # Qwen-Image VAE spatial compression is 8x in each dimension.
+                # Observe the selected cache tensor, including reinforcement
+                # and regularization, without allocating or synchronizing CUDA.
+                area = latents.shape[-2]*latents.shape[-1]*64/1e6
+                _stage_memory["min_mp"] = min(_stage_memory["min_mp"], area)
+                _stage_memory["max_mp"] = max(_stage_memory["max_mp"], area)
             # a batched step only when this step really holds more than one item: a single-item bucket in a batched
             # run (an H3 clip or voice, which always train alone, or a bucket's last picture) takes the one-item path
             _many = _batched_krea or (bsz > 1 and len(batch.get("item_keys") or [None] * latents.shape[0]) > 1)
@@ -5440,8 +6076,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                             progress.update(1)
                             continue
                     else:
+                        def _crop_weight(index, base):
+                            if (concept_watch is None or not per_image_lr or not batch.get("_concept_views") or
+                                    (uncond is not None and random.Random((global_step * 7919 + 17) * 31 + index).random() < caption_dropout)):
+                                return base
+                            return concept_watch.multiplier(*batch["_concept_views"][index], base)
                         _wb = watch.weigh(_info, batch.get("item_keys"), reg_keys, reg_lr_multiplier,
-                                          exposure_weights=batch.get("balance_weights")) if _many else None
+                                          exposure_weights=batch.get("balance_weights"),
+                                          weight_transform=_crop_weight if crop_batched else None) if _many else None
+                        if crop_batched and _many and _wb is None:
+                            raise RuntimeError("Batched crop training requires per-image losses.")
                         if batch.get("balance_weights") is not None and _wb is None:
                             raise RuntimeError("Balance Buckets requires per-image losses for exposure compensation")
                     if _wb is not None:                # a batch: each picture at its own weight (loss_watch.Watch.weigh)
@@ -5453,7 +6097,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         if reg_keys and all(str(k) in reg_keys for k in batch.get("item_keys") or [None]):
                             mult = reg_lr_multiplier * _fw  # a regularisation image: a fixed nudge, never the watch's
                         else:
-                            mult = watch.multiplier(batch) * _fw  # per-image LR: the raw loss is still what's recorded
+                            _base_mult = watch.multiplier(batch)
+                            if (concept_watch is not None and per_image_lr and batch.get("_concept_view")
+                                    and not (uncond is not None and random.Random(global_step * 7919 + 17).random() < caption_dropout)):
+                                _base_mult = concept_watch.multiplier(*batch["_concept_view"], _base_mult)
+                            mult = _base_mult * _fw  # raw loss stays unweighted
                         _scaled = loss * mult if mult != 1.0 else loss
                     _dc = dop_cond_for(batch, cond) if dop_cond and global_step % dop_every == 0 else None
                     _dk = str((batch.get("item_te_paths") or [None])[0])
@@ -5528,7 +6176,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
             def _rec(lv, per=None, _e=epoch, _i=i, _g=global_step, _keys=batch.get("item_keys"), _ts=_info.get("ts"),
                      _t=_info.get("t", 0.5), _c=_cur, _kept=(_kept if not slider and _many and _wb is not None else None),
-                     _rate=_step_rate()):
+                     _rate=_step_rate(), _cv=batch.get("_concept_view"), _cv_many=batch.get("_concept_views"),
+                     _drop=(uncond is not None and random.Random((global_step - 1) * 7919 + 17).random() < caption_dropout)):
+                if concept_watch is not None:
+                    if per is not None and _cv_many is not None:
+                        for j in _kept:
+                            if uncond is not None and random.Random(((_g - 1) * 7919 + 17) * 31 + j).random() < caption_dropout:
+                                continue
+                            concept_watch.observe(_e + 1, *_cv_many[j], float(_ts[j]), float(per[j]))
+                    elif _cv is not None and not _drop:
+                        concept_watch.observe(_e + 1, *_cv, float(_t), float(lv))
                 recorder.add(epoch=_e, step=_i, loss=lv)
                 if best_tracker is not None and best_checkpoint_mode == "train" and not _share_unsettled():
                     best_tracker.training(lv, step_off + _g, ready=False)
@@ -5627,6 +6284,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             resume_left.clear()
         _flush()                           # the epoch's last numbers, before the epoch-end work reads the records
         between[0] = time.time()          # the epoch-end work starts: left out of the bar's s/it (above)
+        if (resolution and lr_scheduler == "constant" and not adaptive_lr and
+                not (epoch == start_epoch and resume_mid)):
+            print("[resolution-timing] " + json.dumps(dict(epoch=epoch+1, mp=current_stage["mp"],
+                  optimizer=optimizer_type, lr=learning_rate, args=optimizer_args or "",
+                  reinforce=resolution["reinforce"] if current_stage["mp"] < resolution["stages"][0]["mp"] else 0,
+                  swap=int(swapped or 0), ema=stage_ema_recipe, rank=stage_rank_recipe, batch=bsz,
+                  frozen_rank=stage_runtime.frozen_rank_at(resolution["stages"], number, resolution.get("initial_rank")), seconds=between[0]-t0)), flush=True)
         _off = ftr.epochs_done if ftr is not None else 0
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "
@@ -5636,6 +6300,13 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     f"peak VRAM {torch.cuda.max_memory_reserved() / 1024 ** 3:.1f} GB")
         _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3
                              if torch.cuda.is_available() else 0.0)
+        if desc.key == "krea2" and torch.cuda.is_available():
+            allocated = torch.cuda.max_memory_allocated()/2**30
+            reserved = torch.cuda.max_memory_reserved()/2**30
+            _history_allocated[0] = max(_history_allocated[0], allocated)
+            if resolution:
+                _stage_memory["allocated"] = max(_stage_memory["allocated"], allocated)
+                _stage_memory["reserved"] = max(_stage_memory["reserved"], reserved)
         _vram_record(completed_epoch=epoch)
         steplog.flush()
         # Research-proven settled epoch-boundary clear; never discard an accumulation window.
@@ -5673,6 +6344,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             last_val[0] = None
         # problem-image verdicts + queued caption fixes / auto-recaptions, re-encoded before the next epoch
         watch.boundary(epoch + 1, dit, device, parkable=not swapped)
+        if concept_watch is not None:
+            try:
+                report = concept_watch.boundary(epoch + 1, complete=not (resume_mid and epoch == start_epoch))
+                if report.get("difficulty") is not None:
+                    steplog.add_difficult_images(step_off + global_step, epoch + 1, number + 1, report["difficulty"])
+                logger.info("[concept-loss] %d matched sources, %d rare-tag groups, %d candidate crop weights",
+                            len(report["images"]), len(report["groups"]), len(report["next_crop_weights"]))
+            except (OSError, ValueError) as exc:
+                logger.warning("[concept-loss] report unavailable; disabling prototype: %s", exc)
+                concept_watch = None
 
         done = epoch + 1
         # the save schedule (the Training tab's How often to save; a fine-tune saves at whole rotations)
@@ -5701,10 +6382,15 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if cadence:
             save_lora(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), done)
         state_saved = False
-        if save_state and cadence and not vesper_candidate:
+        # Staged runs retain a native recovery point every completed epoch,
+        # independently of user-facing LoRA export cadence and Save State.
+        _stage_recovery = bool(resolution and len(resolution["stages"]) > 1 and done < max_train_epochs)
+        _stage_boundaries = ({sum(s["epochs"] for s in resolution["stages"][:i])
+                              for i in range(1, len(resolution["stages"]))} if resolution else set())
+        if ((save_state and cadence) or _stage_recovery) and not vesper_candidate:
             state_saved = state(done)
             if state_saved:
-                prune_state_dirs(output_dir, output_name, keep_last_n_states)
+                prune_state_dirs(output_dir, output_name, keep_last_n_states, protected_epochs=_stage_boundaries)
         if sample_every_n_epochs and _preview_due(done):
             previews(done)
             _vram_record()                  # the preview's peak, now measured too
@@ -5716,10 +6402,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     refresh_checkpoint_thumbnail(os.path.join(output_dir, f"{output_name}-{done:06d}.safetensors"), own)
         if maps is not None:           # epoch-end work: already left out of the bar's s/it (between)
             maps.capture(done, driver, dit, net, device, swapped=bool(swapped), ema=export_weights)
-        if vesper_candidate and save_state and cadence:
+        if vesper_candidate and ((save_state and cadence) or _stage_recovery):
             state_saved = state(done)
             if state_saved:
-                prune_state_dirs(output_dir, output_name, keep_last_n_states)
+                prune_state_dirs(output_dir, output_name, keep_last_n_states, protected_epochs=_stage_boundaries)
         if (os.path.exists(pause_flag) and done < max_train_epochs and not stop_now[0]
                 and not (share_now[0] is not None and done < share_now[0]["last"])):   # a share round ends first
             if state_saved:
@@ -6024,6 +6710,7 @@ def setup_parser():
                    help="experimental: items whose name contains PATTERN train at MULT x the LR on their step")
     p.add_argument("--dop_ft_samples", type=int, default=8,
                    help="DOP on a fine-tune: the original model's predictions made per image before the first step")
+    p.add_argument("--resolution_plan", default=None)
     p.add_argument("--stage_dataset_config", default=None,
                    help="Start at a smaller size: that size's dataset TOML (its own cache folder)")
     p.add_argument("--stage_until", type=float, default=0.3,
@@ -6148,7 +6835,7 @@ def main():
         dop_ft_samples=a.dop_ft_samples,
         lr_boost=[(x.split("=", 1)[0], float(x.split("=", 1)[1])) for x in a.lr_boost if "=" in x] or None,
         share_worker=a.share_worker, masked_training=a.masked_training, mask_floor=a.mask_floor,
-        mask_prior=a.mask_prior, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config,
+        mask_prior=a.mask_prior, face_weight=a.face_weight, face_area=a.face_area, face_cycle=a.face_cycle, face_until=a.face_until, caption_dropout=a.caption_dropout, stage_dataset_config=a.stage_dataset_config, resolution_plan=a.resolution_plan,
         stage_until=a.stage_until, stage_blend=a.stage_blend)
 
 

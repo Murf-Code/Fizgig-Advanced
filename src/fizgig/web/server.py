@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 from fizgig.dataset.masks import is_mask_file, mask_for_stem, indexed_sub_masks
 from fizgig.families import form, launch
+from fizgig.krea2.resolution_staging import schedule as resolution_schedule, total_epochs
 from fizgig.families.registry import get as get_family, training_families
 from fizgig.web import captions, history, oom, push_notifications
 from fizgig.web import queue as webqueue
@@ -435,7 +436,7 @@ def _write_json(path, data):
 # the desktop's DEFAULT_PREFS that aren't empty: a web-only install starts where the desktop app would
 PREF_DEFAULTS = {"lora_output_dir": "output_loras", "profiles_dir": "user_data/profiles", "cache_dir": "user_data/cache",
                  "runpod_stop_when_done": "0", "inference_blocks_to_swap": "Auto (detect from GPU)",
-                 "inference_int8": "1", "inference_sageattention": "0", "lan_discovery": "1", "update_check": "1", "blur_nsfw_samples": "0", **launch.RECLAIM_PREF_DEFAULTS}
+                 "inference_int8": "1", "inference_sageattention": "0", "lan_discovery": "1", "update_check": "1", "blur_nsfw_samples": "0", "experimental_high_res_rehearsal": "0", **launch.RECLAIM_PREF_DEFAULTS}
 
 
 LAST_USED_FILE = user_data.LAST_USED_FILE           # the training folder, each folder's trigger word
@@ -497,7 +498,7 @@ def set_folder_trigger(folder, word):
 
 # the Preferences settings Reset to defaults puts back (the model files are never reset)
 SETTING_PREFS = ("lora_output_dir", "profiles_dir", "cache_dir", "input_lora_dir", "input_ref_dir",
-                 "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check", "blur_nsfw_samples") + tuple(launch.RECLAIM_PREF_DEFAULTS)
+                 "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check", "blur_nsfw_samples", "experimental_high_res_rehearsal") + tuple(launch.RECLAIM_PREF_DEFAULTS)
 
 
 def load_prefs() -> dict:
@@ -694,6 +695,13 @@ def _draft_values(values):
     out.pop(PIN_KEY, None)
     out.pop("__continue", None)
     return out
+
+
+def _gate_experimental_rehearsal(family_key, values, prefs):
+    """Disable rehearsal for new submissions, not already recorded or running recipes."""
+    if family_key == "krea2" and prefs.get("experimental_high_res_rehearsal") != "1" and "STAGE_REINFORCE" in values:
+        values = {**values, "STAGE_REINFORCE": "0"}
+    return values
 
 
 def _fresh_precision(family_key, values):
@@ -1321,6 +1329,9 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
     values = dict(values or {})
+    if family_key == "krea2" and values.get("RESOLUTION_STAGING") and "RESOLUTION_STAGE_PLAN" in values:
+        from fizgig.krea2.resolution_staging import first_stage_values
+        values = first_stage_values(values)
     from fizgig.krea2.refined_int4_archive import pinned_models, PIN_KEY
     models = {**(models or {}), **pinned_models(family_key, values)}
     if resume:
@@ -1369,6 +1380,8 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
                       resuming=True)
     if resume or ft_continue or str(values.get("RESUME_TRAINING") or "").strip():
         inputs["recache"] = _size_changed(name, out_dir, values)
+    inputs["_resolution_on_demand"] = bool(family_key == "krea2" and values.get("RESOLUTION_STAGING")
+                                          and "RESOLUTION_STAGE_PLAN" in values)
     return desc, inputs, launch.plan(desc, inputs)
 
 
@@ -1849,7 +1862,7 @@ def _record_pause(out_dir):
     side = {"mode": "ft" if ft else "state", "state_path": path, "output_name": name,
             "dataset_config": os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"),
             "network_dim": str(values.get("NETWORK_DIM", "")), "network_alpha": str(values.get("NETWORK_ALPHA", "")),
-            "max_train_epochs": str(values.get("MAX_TRAIN_EPOCHS", "")), "run": None,
+            "max_train_epochs": str(total_epochs(values)), "run": None,
             "web": {"family": fam, "values": values, "image_folder": folder}}
     try:
         _write_json(os.path.join(out_dir, PAUSED_FILE), side)
@@ -1928,7 +1941,7 @@ def _run_list_details(runs, ids=None):
         details = {"id": r.get("id"),
                    "image_loss": bool(owners.get(r.get("id")) and d is not None and getattr(d, "loss_watch", False)),
                    "train_maps": owns and _maps_has(r.get("output_dir"), r.get("lora")),
-                   "loss_graph": owns and os.path.isfile(step_log.loss_path(r.get("output_dir") or "", r.get("lora") or "")),
+                   "loss_graph": owns and os.path.isfile(step_log.graph_path(r.get("output_dir") or "", r.get("lora") or "")),
                    "continue": _continue_point(r, directory_entries=directory_entries) if owns else None}
         out.append({**r, **details} if ids is None else details)
     return out
@@ -1968,12 +1981,29 @@ def _continue_point(rec, *, directory_entries=None):
     if not m:
         return None
     try:
-        of = int(str(values.get("MAX_TRAIN_EPOCHS") or "0").strip())
+        of = int(str(total_epochs(values) or "0").strip())
     except ValueError:
         of = 0
-    return {"kind": "state", "path": path, "done": state_epochs_done(path, int(m.group(1))), "of": of,
-            "key": "MAX_TRAIN_EPOCHS",
-            "unit": "epoch"}
+    done = state_epochs_done(path, int(m.group(1)))
+    point = {"kind": "state", "path": path, "done": done, "of": of,
+             "key": "MAX_TRAIN_EPOCHS", "unit": "epoch"}
+    try:
+        with open(os.path.join(path, "training_state.json"), encoding="utf-8") as f:
+            header = json.load(f)
+        stages = (header.get("resolution_recipe") or {}).get("stages") or []
+        if len(stages) > 1:
+            from fizgig.krea2.resolution_staging import at_epoch
+            point["done"] = int(header["epoch"])
+            point["of"] = sum(s["epochs"] for s in stages)
+            point["stages"] = len(stages)
+            if point["done"] < point["of"]:
+                index, spec = at_epoch(stages, point["done"])
+                point.update(stage=index + 1, stages=len(stages),
+                             stage_done=point["done"] - sum(s["epochs"] for s in stages[:index]),
+                             stage_epochs=spec["epochs"])
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return point
 
 
 def state_epochs_done(path, named):
@@ -2093,14 +2123,32 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
     pt = _continue_point(rec)
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
+    explicit_override = values is not None
     values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    if pt.get("stages") and rec.get("family") == "krea2":
+        from fizgig.krea2.resolution_staging import recover_stage_values
+        try:
+            with open(os.path.join(pt["path"], "training_state.json"), encoding="utf-8") as f:
+                values = recover_stage_values(values, json.load(f), explicit_override=explicit_override)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            return {"error": str(exc)}
     from fizgig.krea2.refined_int4_archive import PIN_KEY
     saved_pin = (rec.get("values") or {}).get(PIN_KEY)
     if saved_pin is not None:
         values[PIN_KEY] = saved_pin
     if str(more or "").strip():
         try:
-            values[pt["key"]] = str(int(str(more).strip()))
+            target = int(str(more).strip())
+            if values.get("RESOLUTION_STAGING") and pt["kind"] == "state":
+                stages = resolution_schedule(values)
+                remaining = target - sum(s["epochs"] for s in stages[:-1])
+                if "RESOLUTION_STAGE_PLAN" in values:
+                    values["RESOLUTION_STAGE_PLAN"] = [dict(s) for s in values["RESOLUTION_STAGE_PLAN"]]
+                    values["RESOLUTION_STAGE_PLAN"][-1]["epochs"] = remaining
+                else:
+                    values[f"STAGE{len(stages)}_EPOCHS"] = str(remaining)
+            else:
+                values[pt["key"]] = str(target)
         except ValueError:
             return {"error": f"Train to: a whole number of {pt['unit']}s, please."}
     unit = pt["unit"] + "s"
@@ -2109,7 +2157,7 @@ def _continue_run(run_id, more="", queue_ok=True, values=None):
                                                     values.get("FAMILY_FT_ROTATE_EVERY"))
         target = done + left
     else:
-        done, target = pt["done"], int(str(values.get("MAX_TRAIN_EPOCHS") or "0").strip() or 0)
+        done, target = pt["done"], int(str(total_epochs(values) or "0").strip() or 0)
     if done >= target:
         return {"need": pt["key"], "done": done, "unit": pt["unit"],
                 "error": f"This run has trained all {target} {unit}. Choose how many {unit} to train to, then "
@@ -2154,11 +2202,13 @@ def _startup_offer():
     pt = _continue_point(rec)
     queued = len(webqueue.status()["items"])
     can = bool(pt and (not pt["of"] or pt["done"] < pt["of"]))
-    if not can and not queued:
+    staged = bool((rec.get("values") or {}).get("RESOLUTION_STAGING"))
+    if not can and not queued and not (staged and pt is None):
         save_state({"interrupted": ""})
         return None
     return {"id": rid, "lora": str(rec.get("lora") or ""), "can_continue": can, "done": pt["done"] if pt else 0,
-            "of": pt["of"] if pt else 0, "unit": pt["unit"] if pt else "epoch", "queued": queued}
+            "of": pt["of"] if pt else 0, "unit": pt["unit"] if pt else "epoch", "queued": queued,
+            **({k: pt[k] for k in ("stage", "stages", "stage_done", "stage_epochs") if k in pt} if pt else {})}
 
 
 def _startup_done():
@@ -2278,7 +2328,9 @@ def _start(family_key, values, image_folder, resume="", ft_continue=None, note="
         return _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry)
 
 
-def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
+def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry, *, pilot=None):
+    if prep_jobs.busy() and prep_jobs.status().get("kind") == "training_crops":
+        return {"error": "Training crop preparation is running. Finish it before starting training."}
     with _lock:
         if (_run["proc"] is not None and _run["proc"].poll() is None
                 or _run["state"] in ("starting", "running") or _stop_pending(_run)):
@@ -2294,11 +2346,18 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     captions.unload()                                     # the run gets the GPU memory the caption model held
     from fizgig.web import helpers
     helpers.share_stop_all()       # this computer's own run comes first: a share it trains for another stops there
-    desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
+    if pilot:
+        from fizgig.web.patch_queue import launch_plan
+        desc, inputs, plan = launch_plan(pilot, BASE_DIR)
+    else:
+        if family_key == "krea2" and values.get("RESOLUTION_STAGING") and "RESOLUTION_STAGE_PLAN" in values:
+            from fizgig.krea2.resolution_staging import first_stage_values
+            values = first_stage_values(values)
+        desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
     from fizgig.krea2.refined_int4_archive import pin_launch
-    if family_key == "krea2":
+    if family_key == "krea2" and not pilot:
         values = pin_launch(values, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
     lk = desc.preview_look() if desc is not None else None
     if lk is not None and lk.fetch_on_use and (values or {}).get("FAMILY_PREVIEW_LOOK"):
@@ -2313,7 +2372,7 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     if not isinstance(pause_marker, dict) or pause_marker.get("output_name") != inputs["LORA_NAME"]:
         pause_marker = None
     for stale in (".pause_requested", ".sample_override.json", ".sample_now", ".save_now", ".reclaim_now",
-                  ".savestop_now", ".savestop_failed"):
+                  ".savestop_now", ".savestop_failed", ".resolution_stage_request.json"):
         try:
             os.remove(os.path.join(out_dir, stale))
         except OSError:
@@ -2338,11 +2397,12 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     # completed pass proved, and takes the new ones when the Training stage starts (in _run_stages)
     recaching = resuming and _rebuilding_cache(plan)
     with _lock:
-        _run.update(state="starting", stage="", lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
+        _run.update(state="starting", stage="", progressive_step=None, stage_edit=None, stage_timings=[], patch_pilot=bool(pilot), lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
                     training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
-    save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
+    if not pilot:
+        save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
         _startup_done()                              # a run is starting: the start-up question is answered
     hid = history.start("web", family_key, inputs["LORA_NAME"], out_dir, image_folder,
@@ -2355,8 +2415,58 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         append_log(note + "\n")
     for line in plan.console:
         append_log(line + "\n")
-    threading.Thread(target=_run_stages, args=(plan.stages, out_dir), daemon=True).start()
+    runner_kwargs = {"handoff_models": dict(inputs.get("models") or {})} if inputs.get("_resolution_on_demand") else {}
+    threading.Thread(target=_run_stages, args=(plan.stages, out_dir), kwargs=runner_kwargs, daemon=True).start()
     return {"ok": True, "stages": [s.name for s in plan.stages]}
+
+
+def _start_patch_queue(body):
+    from fizgig.web import patch_queue
+    if body.get("family") != "krea2":
+        raise ValueError("The FaPS comparison uses Krea 2.")
+    folder = str(body.get("image_folder") or "").strip()
+    values = body.get("values") or {}
+    prefs = load_prefs()
+    with _lock:
+        if (_run["state"] in ("starting", "running", "paused") or _stop_pending(_run)
+                or (_run["proc"] is not None and _run["proc"].poll() is None)):
+            raise ValueError("Finish or stop the current run before starting the FaPS comparison.")
+    output = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
+    if body.get("retention"):
+        jobs = patch_queue.retention_batch(folder, output)
+    elif "progressive" in body or body.get("reinforcement"):
+        paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
+        # Validate both requests before persisting the queue or starting the control.
+        jobs = []
+        if body.get("reinforcement"):
+            jobs.extend(patch_queue.reinforcement_batch(folder, output, paths, values))
+        if "progressive" in body:
+            custom = patch_queue.progressive_batch(folder, output, paths, values, body["progressive"])
+            if jobs:
+                jobs[0]["pilot"]["config"]["defer_review_zip"] = True
+                custom[0]["pilot"]["config"]["reinforcement_run"] = os.path.basename(jobs[0]["pilot"]["root"])
+            jobs.extend(custom)
+    elif body.get("combined"):
+        jobs = patch_queue.staged_batch(folder, output, combined=True)
+    elif body.get("swap_benchmark"):
+        jobs = patch_queue.swap_batch(folder, output)
+    elif body.get("staged"):
+        jobs = patch_queue.staged_batch(folder, output)
+    elif body.get("ratios"):
+        jobs = patch_queue.ratio_batch(folder, output)
+    elif body.get("review"):
+        jobs = patch_queue.comparison(folder, output)
+    else:
+        paths = {k: pref_path(prefs, k) for k in ("krea2_raw_dit", "krea2_vae", "krea2_text_encoder")}
+        ext = str(values.get("DATASET_CAPTION_EXT") or ".txt").strip()
+        trigger = (folder_trigger(folder) or str(values.get("CAPTION_TRIGGER_WORD") or "")
+                   or subject_trigger(folder, ext)).strip().rstrip(",")
+        jobs = patch_queue.batch(folder, output, paths, values, trigger)
+    webqueue.start_pilot(jobs, _queue_starter)
+    status = webqueue.status()
+    if status["held"]:
+        return {"problems": [status["reason"]]}
+    return {"ok": True, "output": jobs[0]["pilot"]["root"]}
 
 
 def _queue_starter(item):
@@ -2370,8 +2480,12 @@ def _queue_starter(item):
         return False, "wait: captions are being made - the next run starts when they finish"
     try:
         cid = (item.get("values") or {}).get("__continue")
-        r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
-             _start(item["family"], item["values"], item.get("image_folder") or ""))
+        if item.get("pilot"):
+            with _claim:
+                r = _start_one("krea2", item["values"], item["image_folder"], "", None, "", None, "", pilot=item)
+        else:
+            r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
+                 _start(item["family"], item["values"], item.get("image_folder") or ""))
     except Exception as e:
         return False, str(e)
     if r.get("ok"):
@@ -2468,9 +2582,50 @@ def _resume_failed_before_training(out_dir):
         return _run["state"] == "paused"
 
 
-def _run_stages(stages, out_dir):
+_PROGRESSIVE_STEP = re.compile(
+    r"\[FaPS\] Stage (?P<stage>\d+) · (?P<mp>\d+(?:\.\d+)?) MP · (?P<optimizer>Polaris-ME|Muon-ME) · "
+    r"LR (?P<lr>[0-9.eE+-]+) · (?P<swap>\d+) blocks swapped"
+)
+
+
+def _resolution_handoff_plan(out_dir, epoch, models):
+    """Rebuild only the newly active stage, using the just-published native state."""
+    with _lock:
+        values = dict(_run.get("values") or {})
+        folder, name = _run["image_folder"], _run["lora"]
+    checkpoint = launch.latest_state(out_dir, name)
+    if not checkpoint:
+        raise ValueError("The resolution handoff checkpoint is missing.")
+    with open(os.path.join(checkpoint, "training_state.json"), encoding="utf-8") as handle:
+        header = json.load(handle)
+    if header.get("epoch") != epoch or header.get("mid_epoch") or not header.get("resolution_recipe"):
+        raise ValueError("The resolution handoff did not publish its exact epoch-boundary state.")
+    _, _, plan = _plan("krea2", values, folder, resume=checkpoint, models=models)
+    if plan.problems:
+        raise ValueError("; ".join(str(p) for p in plan.problems))
+    if not plan.stages or plan.stages[-1].name != "Training":
+        raise ValueError("The resolution handoff has no continuation command.")
+    for d in plan.dirs:
+        os.makedirs(d, exist_ok=True)
+    for path, body in plan.files:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body)
+    return plan
+
+
+def _run_stages(stages, out_dir, *, handoff_models=None):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
+    stages = list(stages)  # a checkpointed resolution handoff may append a new cache/training plan
+    pilot_run = any(stage.name in ("FaPS training", "FaPS matched previews", "FaPS swap calibration") for stage in stages)
+
+    def failed():
+        if pilot_run:
+            webqueue.hold("FaPS stopped after a failed stage. Check its log before continuing the comparison.")
+        else:
+            webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+
     append_log(f"\n=== Fizgig run, {datetime.datetime.now():%Y-%m-%d %H:%M:%S} ===\n")
     with _lock:
         # Stop can be accepted after Start returns but before this watcher
@@ -2479,7 +2634,7 @@ def _run_stages(stages, out_dir):
         if not stopped_before_start:
             _run["state"] = "running"
         _run["progress"] = None
-        tracker = TrainingProgressTracker((_run.get("values") or {}).get("MAX_TRAIN_EPOCHS", 1))
+        tracker = TrainingProgressTracker(total_epochs(_run.get("values") or {}))
         _run["started_at"] = time.time()
         _run["training_at"] = None             # the Training stage's start (the run summary's Training time)
         _stats["vram_peak"] = 0                # this run's peak, not the server's
@@ -2493,7 +2648,7 @@ def _run_stages(stages, out_dir):
         append_log("\n■ Stopped before the first stage started.\n")
         return
     push_notifications.emit("started", _run.get("lora"))
-    for stage in stages:
+    for stage_index, stage in enumerate(stages, 1):
         with _lock:
             if _run["state"] == "stopped":
                 # The watcher still owns the old, exited process until the
@@ -2507,14 +2662,16 @@ def _run_stages(stages, out_dir):
             activity.reset()
             _run["validation_active"] = False
             _run["activity"] = ""
-            if stage.name == "Training" and not _run.get("training_at"):
+            if stage.name in ("Training", "FaPS training") and not _run.get("training_at"):
                 _run["training_at"] = time.time()
                 if _run.get("recaching"):
                     # the cache stages all exited 0: this run trains at what it asked for, so its record can say so
                     history.set_values(_run.get("history_id"), _run.get("values") or {})
             if str((_run.get("progress") or {}).get("note") or "").startswith("Caching"):
                 _run["progress"] = None          # the last stage's cache count isn't this stage's
-        append_log(f"\n▶ {stage.name}\n")
+        stage_started = time.monotonic()
+        heading = f"Stage {stage_index}/{len(stages)} · {stage.name}" if pilot_run else stage.name
+        append_log(f"\n▶ {heading}\n")
         stage_started = time.monotonic()
         if stage.name == "Training":
             append_log("[training] Initializing trainer (starting Python and loading dependencies)...\n")
@@ -2533,7 +2690,7 @@ def _run_stages(stages, out_dir):
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
             push_notifications.emit("failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
-                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+                failed()
             return
         if skipped:
             _consume_resumed_pause(out_dir)
@@ -2544,8 +2701,57 @@ def _run_stages(stages, out_dir):
                 _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False)
             return
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
+        resolution_handoff = None
         for line in proc.stdout:
             append_log(line)
+            if stage.name == "Training" and line.startswith("[resolution-stage] "):
+                try:
+                    placement = json.loads(line.split(" ", 1)[1])
+                    with _lock:
+                        _run["progressive_step"] = placement
+                except ValueError:
+                    pass
+            if stage.name == "Training" and line.startswith("[resolution-handoff] "):
+                try:
+                    resolution_handoff = int(json.loads(line.split(" ", 1)[1])["epoch"])
+                except (KeyError, TypeError, ValueError):
+                    resolution_handoff = None
+            if stage.name == "Training" and line.startswith("[resolution-edit] "):
+                try:
+                    ack = json.loads(line.split(" ", 1)[1])
+                    changes, hid = None, None
+                    with _lock:
+                        pending_edit = _run.get("stage_edit") or {}
+                        if ack.get("id") == pending_edit.get("id"):
+                            _run["stage_edit"] = {k: v for k, v in ack.items() if k != "rows"}
+                            from fizgig.krea2.stage_runtime import REQUEST
+                            try:
+                                os.remove(os.path.join(out_dir, REQUEST))
+                            except OSError:
+                                pass
+                            if ack.get("ok"):
+                                changes = {"RESOLUTION_STAGE_PLAN": ack["rows"], "RESOLUTION_STAGE_EDIT": -1}
+                                _run["values"] = {**_run["values"], **changes}
+                                hid = _run.get("history_id")
+                    if changes and hid:
+                        history.set_values(hid, changes)
+                except (KeyError, TypeError, ValueError):
+                    pass
+            if stage.name == "Training" and line.startswith("[resolution-timing] "):
+                try:
+                    sample = json.loads(line.split(" ", 1)[1])
+                    with _lock:
+                        _run["stage_timings"] = (_run.get("stage_timings", []) + [sample])[-128:]
+                except (TypeError, ValueError):
+                    pass
+            if pilot_run and line.startswith("[FaPS] "):
+                placement = _PROGRESSIVE_STEP.fullmatch(line.strip())
+                with _lock:
+                    if placement and stage.name == "FaPS training":
+                        _run["progressive_step"] = placement.groupdict()
+                    _run["progress"] = {**(_run.get("progress") or _progress_dict({})),
+                                        "note": line.removeprefix("[FaPS] ").strip()}
+                continue  # Phase messages have their own format and must not replace training counts.
             previous_activity = activity.current
             if activity.consume(line):
                 with _lock:
@@ -2616,14 +2822,41 @@ def _run_stages(stages, out_dir):
             with _lock:
                 _run.update(state="failed", proc=None, ended_at=time.time())
             history.end(_run.get("history_id"), "failed", _run.get("progress"))
-            if kind and _oom_recover(kind, stage.name, mem.plan):
+            if kind and not pilot_run and _oom_recover(kind, stage.name, mem.plan):
                 return                           # it carries on by itself: the queue waits for that run
             push_notifications.emit("oom" if kind else "failed", _run.get("lora"))
             if not _resume_failed_before_training(out_dir):
-                webqueue.on_run_ended("failed", _run.get("lora"), _queue_starter)
+                failed()
             return
+        if pilot_run:
+            append_log(f"✔ {stage.name} finished · {time.monotonic() - stage_started:.1f}s\n")
         if stage.name == "Training":
             _consume_resumed_pause(out_dir)
+            if resolution_handoff is not None:
+                # The child has exited, so it cannot contend for VRAM with the
+                # cache encoder. Keep the same run/history/queue identity.
+                if os.path.exists(os.path.join(out_dir, ".pause_requested")) or _run.get("pause"):
+                    break
+                try:
+                    if handoff_models is None:
+                        raise ValueError("Unexpected resolution handoff outside the staged web runner.")
+                    next_plan = _resolution_handoff_plan(out_dir, resolution_handoff, handoff_models)
+                    with _lock:
+                        _run["progressive_step"] = None
+                        _run["progress"] = {**(_run.get("progress") or {}), "note": "Preparing next resolution…"}
+                    stages.extend(next_plan.stages)
+                    append_log(f"\n[resolution] Saved epoch {resolution_handoff}; preparing the next stage.\n")
+                    for message in next_plan.console:
+                        append_log(message + "\n")
+                except (OSError, ValueError, TypeError, RuntimeError, KeyError) as exc:
+                    append_log(f"\n✖ Resolution handoff failed: {exc}. The saved state is retained.\n")
+                    with _lock:
+                        stopped = _run["state"] == "stopped"
+                        _run.update(state="stopped" if stopped else "failed", proc=None, ended_at=time.time(),
+                                    first_stage_pending=False, stop_before_spawn=False)
+                    history.end(_run.get("history_id"), "stopped" if stopped else "failed", _run.get("progress"))
+                    webqueue.on_run_ended("stopped" if stopped else "failed", _run.get("lora"), _queue_starter)
+                    return
         if "cach" in stage.name.lower():
             append_log(f"[cache] {stage.name} process finished ({time.monotonic() - stage_started:.2f}s)\n")
             push_notifications.emit("cache", _run.get("lora"))
@@ -2645,6 +2878,10 @@ def _run_stages(stages, out_dir):
             _run.update(proc=None, stage="", resume="", resume_mode="",
                         first_stage_pending=False, stop_before_spawn=False)
         else:
+            if pilot_run and not paused:
+                _run["progress"] = {**(_run.get("progress") or _progress_dict({})), "percent": 100.0, "note": ""}
+            if (_run.get("stage_edit") or {}).get("pending"):
+                _run["stage_edit"] = {"ok": False, "error": "The run ended before the edit could be applied."}
             _run.update(state="paused" if paused else "completed", proc=None, stage="", ended_at=time.time(),
                         first_stage_pending=False, stop_before_spawn=False)
     if stopped:
@@ -2661,13 +2898,49 @@ def _run_stages(stages, out_dir):
     history.end(_run.get("history_id"), "paused" if paused else "finished", _run.get("progress"))
     push_notifications.emit("paused" if paused else "finished", _run.get("lora"))
     webqueue.on_run_ended("paused" if paused else "finished", _run.get("lora"), _queue_starter)
-    append_log(("\n⏸ Restore point saved and training stopped. Resume continues from it.\n" if _run.get("save_stop")
+    if pilot_run and not paused:
+        remaining = webqueue.status()["items"]
+        if remaining:
+            append_log(f"\n✔ {_run['lora']} complete. Next in queue · {remaining[0]['lora']} "
+                       f"({len(remaining)} remaining)\n")
+        else:
+            append_log(f"\n✔ {_run['lora']} complete. FaPS queue finished.\n")
+    else:
+        append_log(("\n⏸ Restore point saved and training stopped. Resume continues from it.\n" if _run.get("save_stop")
                 else "\n⏸ Paused. Resume continues from the saved state.\n") if paused else
                f"\n✔ Run complete. {_run['early_stop']}\n" if _run.get("early_stop") else "\n✔ Run complete.\n")
     from fizgig.web import helpers as _h
     if not paused and not webqueue.status()["items"] and not _h.moved_in_waiting(out_dir):
         from fizgig.web import pod_stop                    # the last run done: a pod can stop billing (a run moved
         pod_stop.maybe_start(load_prefs(), append_log)     # here waits until its computer has taken it back)
+
+
+def _stage_eta(r):
+    """No timing estimate until this run has observed a matching recipe."""
+    from fizgig.krea2 import resolution_staging as staging, stage_runtime
+    vals = r.get("values") or {}
+    active = r.get("progressive_step") or {}
+    samples = r.get("stage_timings") or []
+    if (not vals.get("RESOLUTION_STAGING") or not samples or staging.PLAN_KEY not in vals or
+            vals.get("LR_SCHEDULER", "constant") != "constant" or vals.get("ADAPTIVE_LR")):
+        return None
+    try:
+        rows = staging.explicit_rows(vals)
+        frozen, previous = 0, rows[0]["rank"]
+        for row in rows:
+            if row["rank"] != previous:
+                frozen += previous[0]
+                previous = row["rank"]
+            row["frozen_rank"] = frozen
+            row["swap"] = int(active["swap"])
+            if not active.get("on_demand"):
+                row["ema"] = None
+                row["rank"] = None
+            row["reinforce"] = float(vals.get("STAGE_REINFORCE") or 0) if row["mp"] < rows[0]["mp"] else 0
+        completed = max([int(active.get("epoch", 1))-1] + [int(s["epoch"]) for s in samples])
+        return stage_runtime.estimate_remaining(rows, samples, completed=completed)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 def _perf_status(r):
@@ -4019,7 +4292,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8", extra=extra)
         if path == "/welcome.mp4":                  # the welcome popup's tour (it ships with Fizgig: no network)
             return self._stream(os.path.join(STATIC_DIR, "welcome_v8.mp4"), attachment=False)  # ranged: it seeks
-        if path in ("/app.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
+        if path in ("/app.js", "/progressive.js", "/sample_blur.js", "/stream_prefs.js", "/push_notifications.js", "/caption_studio_tags.js", "/caption_studio_viz.js",
                     "/caption_studio_learning.js",
                     "/caption_studio_selection.js", "/caption_studio_training_picks.js",
                     "/caption_theme.js", "/caption_image_perf.js", "/caption_thumb_rail.js", "/caption_remove_bridge.js", "/mask_stroke_worker.js",
@@ -4422,6 +4695,9 @@ class Handler(BaseHTTPRequestHandler):
             r["audio_only"] = not r["count"] and bool(exts & {".wav", ".mp3", ".flac", ".m4a"})
             r["clips"] = sum(1 for n in names if n.lower().endswith(".mp4"))
             return self.json(r)
+        if path == "/api/prep/training_crops":
+            from fizgig.dataset import prepared_crops
+            return self.json(prepared_crops.status((qs.get("folder") or [""])[0]))
         if path == "/api/prep/status":
             return self.json(prep_jobs.status(int((qs.get("since") or ["0"])[0] or 0)))
         if path == "/api/look/status":
@@ -4456,7 +4732,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 rec = history.get((qs.get("id") or [""])[0]) or {}
                 folder, name = rec.get("output_dir") or "", rec.get("lora") or ""
-            data = step_log.read(step_log.loss_path(folder, name)) if folder and name else None
+            data = step_log.read(step_log.graph_path(folder, name)) if folder and name else None
             if live and data:
                 from fizgig.training.best_checkpoint import retained_checkpoint
                 data["best_checkpoint"] = retained_checkpoint(folder, name, best_mode, run_id=best_run_id) if best_run_id else None
@@ -4555,6 +4831,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/run":
             with _lock:
                 r = {k: v for k, v in _run.items() if k != "proc"}
+                r["log_sequence"] = _log_n[0]
                 r["running"] = _run["proc"] is not None and _run["proc"].poll() is None
                 # Stop claims the run before taskkill/termination returns.
                 # Keep the UI in its pending state until the stage watcher
@@ -4573,6 +4850,7 @@ class Handler(BaseHTTPRequestHandler):
             r["pod_stop"] = pod_stop.status()
             r["slider_live"] = _slider_live_status(r) if r["running"] else None
             r["perf"] = _perf_status(r)
+            r["stage_eta"] = _stage_eta(r)
             return self.json(r)
         if path == "/api/log":
             return self._log_stream(int((qs.get("since") or ["0"])[0] or 0))
@@ -5112,7 +5390,7 @@ class Handler(BaseHTTPRequestHandler):
                         m = re.search(r"-(\d{6})-state$", launch.latest_state(out, lora, rec.get("started_at") or began))
                     saved = int(m.group(1)) if m else 0
                     try:
-                        of = int(str(vals.get("MAX_TRAIN_EPOCHS") or "0").strip())
+                        of = int(str(total_epochs(vals) or "0").strip())
                     except ValueError:
                         of = 0
                 # page_age: seconds since a page last asked for anything (None: none yet), for a window that gave
@@ -5333,6 +5611,13 @@ class Handler(BaseHTTPRequestHandler):
                     pin_error = str(exc)
                 else:
                     pin_error = ""
+                prepared_defaults = {}
+                if b.get("run_context") is not True:
+                    vals = _gate_experimental_rehearsal(b.get("family"), vals, prefs)
+                    if desc.key == "krea2" and not b.get("queue_id"):
+                        from fizgig.dataset import prepared_crops
+                        prepared_defaults = prepared_crops.setup_defaults(b.get("image_folder"), vals)
+                        vals.update(prepared_defaults)
                 lk = desc.preview_look()
                 lkf = launch.look_path(desc, {"models": {lk.pref_key: pref_path(prefs, lk.pref_key)}}) if lk else ""
                 dit = next((f.pref_key for f in desc.model_files if f.role == "dit"), "")
@@ -5345,6 +5630,15 @@ class Handler(BaseHTTPRequestHandler):
                                 base_file=model_inputs.get(dit, "") if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
                                 look_file=bool(lkf and os.path.isfile(lkf)), look_fetch=_look_fetch(desc, vals, lkf))
+                st["force"] = {**prepared_defaults, **st["force"]}
+                if desc.key == "krea2" and vals.get("__prepared_crop_revision"):
+                    from fizgig.dataset import prepared_crops
+                    reviewed = prepared_crops.status(b.get("image_folder"))
+                    if reviewed.get("prepared"):
+                        if reviewed["settings"]["detail"] and vals.get("DETAIL_CROPPING"):
+                            st["notes"]["DETAIL_CROPPING"] = "Prepared in Image Prep · uses reviewed crops."
+                        if reviewed["settings"]["rare"] and vals.get("RARE_TARGETING"):
+                            st["notes"]["RARE_TARGETING"] = "Prepared in Image Prep · uses reviewed crops."
                 if migrated_precision:
                     st["force"]["FAMILY_PRECISION"] = vals["FAMILY_PRECISION"]
                     st["force"]["__legacy_nf4_migrated"] = True
@@ -5491,6 +5785,8 @@ class Handler(BaseHTTPRequestHandler):
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
                 existing = webqueue.get(editing) if editing else None
+                if existing and existing.get("pilot"):
+                    return self.json({"error": "FaPS queue settings are fixed across the comparison."}, 400)
                 if path == "/api/queue/update" and existing is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
@@ -5507,6 +5803,7 @@ class Handler(BaseHTTPRequestHandler):
                     vals = preserve_edit_pin(fam, vals, was, history_values=(rec or {}).get("values"))
                 except ValueError as exc:
                     return self.json({"error": str(exc)}, 400)
+                vals = _gate_experimental_rehearsal(fam, vals, load_prefs())
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
@@ -5542,7 +5839,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "its model, LoRA name and output folder. For a new run, use Add to "
                                               "queue instead."}, 400)
                         try:
-                            to = int(str(vals.get(pt["key"]) or "0").strip())
+                            to = int(str((total_epochs(vals) if pt["kind"] == "state" else vals.get(pt["key"])) or "0").strip())
                         except ValueError:
                             to = 0
                         if pt["kind"] == "state" and to <= pt["done"]:
@@ -5577,10 +5874,15 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/queue/move":
                 webqueue.move(str(b.get("id") or ""), -1 if int(b.get("delta") or 0) < 0 else 1)
                 return self.json({"ok": True})
-            if path in ("/api/start", "/api/resume", "/api/queue/start"):
+            if path in ("/api/start", "/api/resume", "/api/queue/start", "/api/queue/faps"):
                 from fizgig.web import helpers as _helpers
                 if _helpers.move_busy():                # a run of this computer's is moving
                     return self.json({"error": _helpers.move_busy()}, 400)
+            if path == "/api/queue/faps":
+                try:
+                    return self.json(_start_patch_queue(b))
+                except (OSError, ValueError) as exc:
+                    return self.json({"error": str(exc)}, 400)
             if path == "/api/queue/start":
                 with _lock:
                     paused = _run["state"] == "paused"
@@ -5637,6 +5939,7 @@ class Handler(BaseHTTPRequestHandler):
                 # _start_one pins the newly validated selection; internal queue
                 # and resume calls retain their original server-owned pins.
                 fam, vals, folder = b.get("family", ""), _draft_values(b.get("values")), b.get("image_folder") or ""
+                vals = _gate_experimental_rehearsal(fam, vals, load_prefs())
                 migrated_precision = _fresh_precision(fam, vals)
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
@@ -5706,6 +6009,48 @@ class Handler(BaseHTTPRequestHandler):
                                                + last["resume"]}, 400)
                 return self.json(_resumed(_start(last["family"], last["values"], last["image_folder"],
                                                  resume=last["resume"], note=f"=== Resuming from {last['resume']} ===")))
+            if path == "/api/run/resolution_stages":
+                from fizgig.krea2 import resolution_staging as staging, stage_runtime
+                with _lock:
+                    active = _run.get("progressive_step") or {}
+                    vals = _run.get("values") or {}
+                    if (_run.get("family") != "krea2" or _run.get("stage") != "Training" or
+                            _run.get("proc") is None or _run["proc"].poll() is not None or
+                            not vals.get("RESOLUTION_STAGING") or staging.PLAN_KEY not in vals or
+                            not active.get("stage")):
+                        return self.json({"error": "No editable staged Krea 2 training run."}, 400)
+                    if vals.get("LR_SCHEDULER", "constant") != "constant":
+                        return self.json({"error": "Live edits require constant or Adaptive LR."}, 400)
+                    if (_run.get("stage_edit") or {}).get("pending"):
+                        return self.json({"error": "The previous edit is waiting for the next epoch."}, 400)
+                    if b.get("history_id") != _run.get("history_id"):
+                        return self.json({"error": "The active run changed. Reopen stage editing."}, 400)
+                    try:
+                        new_vals = {**vals, staging.PLAN_KEY: b["rows"]}
+                        old_rows, new_rows = staging.explicit_rows(vals), staging.explicit_rows(new_vals)
+                        n = int(active["stage"])
+                        if old_rows[:n] != new_rows[:n]:
+                            raise ValueError("Started stages cannot be edited.")
+                        old, new = staging.schedule(vals), staging.schedule(new_vals)
+                        staging.validate_optimizer_stages(new_vals, new, on_demand=bool(active.get("on_demand")))
+                        staging.validate_rank_changes(new_vals, new)
+                        from fizgig.families.krea2 import KREA2
+                        staging.validate_batch_changes(KREA2, new_vals, new)
+                        stage_runtime.validate_future(old, new, completed=sum(s["epochs"] for s in old[:n]),
+                                                      available=None if active.get("on_demand") else active.get("available", []),
+                                                      crops=bool(vals.get("DETAIL_CROPPING") or vals.get("RARE_TARGETING")))
+                        request = {"id": str(time.time_ns()), "values": {
+                            staging.PLAN_KEY: b["rows"], "FAMILY_EMA": vals.get("FAMILY_EMA", "0.98"),
+                            "FAMILY_EMA_CPU": vals.get("FAMILY_EMA_CPU", False),
+                            "NETWORK_DIM": vals.get("NETWORK_DIM", 32), "NETWORK_ALPHA": vals.get("NETWORK_ALPHA", 32),
+                            "BATCH_SIZE": vals.get("BATCH_SIZE", 1),
+                            "ADAPTIVE_LR": vals.get("ADAPTIVE_LR", False),
+                            "MAX_GRAD_NORM": vals.get("MAX_GRAD_NORM", 1)}}
+                        _write_json(os.path.join(_run["output_dir"], stage_runtime.REQUEST), request)
+                        _run["stage_edit"] = {"id": request["id"], "pending": True}
+                    except (KeyError, TypeError, ValueError, OSError) as exc:
+                        return self.json({"error": str(exc)}, 400)
+                return self.json({"ok": True, "pending": True})
             if path == "/api/run/slider_prompts":    # a prompt slider's new ends, taken at its next epoch boundary
                 with _lock:
                     running = _run["proc"] is not None and _run["proc"].poll() is None
@@ -5780,7 +6125,10 @@ class Handler(BaseHTTPRequestHandler):
                 if what not in ("sample", "save", "reclaim"):
                     raise ValueError("Unknown request.")
                 with _lock:
-                    running = _run["proc"] is not None and _run["proc"].poll() is None and _run["stage"] == "Training"
+                    progressive = (what == "reclaim" and _run["stage"] == "FaPS training"
+                                   and _run["values"].get("FAPS_PROGRESSIVE"))
+                    running = (_run["proc"] is not None and _run["proc"].poll() is None
+                               and (_run["stage"] == "Training" or progressive))
                     out, fam, vals = _run["output_dir"], _run["family"], dict(_run["values"])
                 if not running or not out:
                     return self.json({"error": "Nothing is training right now."}, 400)
@@ -5794,6 +6142,8 @@ class Handler(BaseHTTPRequestHandler):
                     out, running = _run["output_dir"], _run["proc"] is not None and _run["proc"].poll() is None
                 if not running:
                     return self.json({"error": "Nothing is running."}, 400)
+                if _run.get("patch_pilot"):
+                    return self.json({"error": "Use Stop for a FaPS pilot or hold the queue between runs."}, 400)
                 if _run.get("family") == refmod.KEY:
                     return self.json({"error": "A RefMod can't pause: it is made in one go. Stop ends it."}, 400)
                 with _lock:
@@ -5845,7 +6195,7 @@ class Handler(BaseHTTPRequestHandler):
                                                                   if k in SETTING_PREFS}}
                 if "inference_int8" in ch:
                     ch["inference_int8"] = "1" if ch["inference_int8"] in (True, "1", 1) else "0"
-                for k in ("lan_discovery", "update_check", "qt_disable_gpu", "inference_sageattention", "blur_nsfw_samples"):
+                for k in ("lan_discovery", "update_check", "qt_disable_gpu", "inference_sageattention", "blur_nsfw_samples", "experimental_high_res_rehearsal"):
                     if k in ch:
                         ch[k] = "1" if ch[k] in (True, "1", 1) else "0"
                 ch = launch.clean_reclaim_prefs(ch)     # Training memory: "1"/"0", numbers above 0, blank = default
@@ -6260,7 +6610,7 @@ class Handler(BaseHTTPRequestHandler):
                                                     str(b.get("png") or "")))
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)
-            if path in ("/api/prep/run", "/api/look/scan", "/api/look/move", "/api/masks/make"):
+            if path in ("/api/prep/run", "/api/prep/training_crops", "/api/look/scan", "/api/look/move", "/api/masks/make"):
                 folder = str(b.get("folder") or "")
                 norm = lambda p: os.path.normcase(os.path.abspath(p or "."))
                 with _lock:
@@ -6270,6 +6620,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": "A run is training on this folder now. Wait for it to finish, or "
                                                "stop it first."}, 400)
                 try:
+                    if path == "/api/prep/training_crops":
+                        from fizgig.dataset.crop_recaption import select_model
+                        with _lock:
+                            running = (_run["proc"] is not None and _run["proc"].poll() is None
+                                       or _run["state"] in ("starting", "running", "pausing"))
+                        if running:
+                            raise ValueError("Finish or stop training before generating reviewed crops.")
+                        if captions.status()["state"] in ("loading", "running", "translating"):
+                            raise ValueError("Finish the active captioning job before preparing crops.")
+                        captions.unload()
+                        cap = captioner_for(load_prefs())
+                        model = select_model(recaption_with(cap if cap and os.path.isfile(cap) else ""), cap)
+                        return self.json(prep_jobs.start_training_crops(folder, b, model))
                     if path == "/api/prep/run":
                         return self.json(prep_jobs.start(folder, str(b.get("mode") or ""), b.get("mp") or 1.0,
                                                          str(b.get("face") or "Largest Face"),

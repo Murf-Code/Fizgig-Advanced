@@ -67,3 +67,66 @@ def test_cache_limits_do_not_truncate(tmp_path, monkeypatch):
     p = make_log(tmp_path/'oversize')
     assert log.read(p) == log._read_uncached(p)
     assert not any(k[0] == os.path.normcase(str(p)) for k in log._read_cache)
+
+
+def test_progressive_graph_fallback_and_live_updates(tmp_path):
+    name = "Progressive-20261213-084518-d6b4a7"
+    folder = tmp_path / name / "Progressive"
+    work = folder / "work"
+    work.mkdir(parents=True)
+    (work / "config.json").write_text(json.dumps(dict(optimizer="MuonME", lr=.00045)))
+    path = work / "steps.jsonl"
+    path.write_text('{"step":1,"epoch":1,"loss":0.3}\n')
+    assert log.read(log.graph_path(folder, name))["points"] == [[1, 1, .3, .00045]]
+    with path.open("a") as f:
+        f.write('{"step":2,"epoch":2,"loss":0.2,"lr":0.02}\n')
+    assert log.read(log.graph_path(folder, name))["points"][-1] == [2, 2, .2, .02]
+    assert log.read(log.graph_path(folder, "other")) is None
+    normal = log.StepLog(folder, name)
+    normal.add(1, 1, .1, .02)
+    normal.flush()
+    assert log.read(log.graph_path(folder, name))["points"] == [[1, 1, .1, .02]]
+
+
+def test_stage_log_legacy_and_rank_metadata(tmp_path):
+    writer = log.StepLog(tmp_path, "staged")
+    writer.add_stage(1, "Stage 1 · 1 MP", "polaris_me")
+    writer.add(1, 1, .2, .02)
+    writer.add_stage(2, "Stage 2 · 0.5 MP", "muon_me", rank=8)
+    writer.add(2, 2, .1, .00045)
+    writer.flush()
+    assert log.read(writer.path)["stages"] == [[1, "Stage 1 · 1 MP", "polaris_me"], [2, "Stage 2 · 0.5 MP", "muon_me", 8]]
+
+
+def test_handoff_baseline_and_diagnostic_records(tmp_path):
+    for legacy in (False, True):
+        writer = log.StepLog(tmp_path, "handoff_" + str(legacy))
+        writer.add_stage(1, "Stage 1 · 1 MP", "polaris_me")
+        writer.add(1, 1, .2)
+        writer.add_validation(1, 1, .151701, groups=[.15, .16])
+        if not legacy:
+            writer.add_handoff_validation(1, 2, "ema", .151098, [], [], snapshot="same")
+        writer.add_validation(1, 1, .151098, groups=[.14, .16], phase=None if legacy else "stage_baseline")
+        if not legacy:
+            writer.add_handoff_validation(1, 2, "frozen", .151098, [], [], snapshot="same")
+        writer.add_stage(2, "Stage 2 · 0.5 MP", "puresoap")
+        writer.add(2, 2, .1)
+        writer.flush()
+        result = log.read(writer.path)
+        assert len(result["val"]) == 2
+        assert result["val"][1][5] == "stage_baseline"
+        assert result["val_groups"][0][2] == [.15, .16]
+        assert result["val_groups"][1][4] == "stage_baseline"
+        assert [d["phase"] for d in result.get("handoff_validation", [])] == ([] if legacy else ["ema", "frozen"])
+
+
+def test_difficult_images_log_and_checkpoint_rollback(tmp_path):
+    writer = log.StepLog(tmp_path, "difficulty")
+    writer.add(1, 1, .2)
+    writer.add_difficult_images(1, 1, 1, {"average": {"value": 1.0}, "baseline_epoch": None})
+    writer.add(2, 2, .1)
+    writer.add_difficult_images(2, 2, 2, {"average": {"value": .9}, "baseline_epoch": 2})
+    writer.flush()
+    assert [r["stage"] for r in log.read(writer.path)["difficult_images"]] == [1, 2]
+    restored = log.StepLog(tmp_path, "difficulty", start_step=1)
+    assert [r["stage"] for r in log.read(restored.path)["difficult_images"]] == [1]

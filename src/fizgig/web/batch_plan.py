@@ -43,10 +43,11 @@ def _cache_key(prefix, desc, req, run, env, cache_epoch):
         "dit_path", "refined_archive", "training_adapter", "context_lora_path"))
     if revisions[0] is None:  # the required DiT vanished after run_for
         return None
-    from fizgig.families import memory_calibration
+    from fizgig.families import memory_calibration, vram_plan
+    history = _file_revision(vram_plan._history_path())
     calibration = _file_revision(memory_calibration.directory()) if (run.get("finetune") or run.get("video_reference")
         or memory_calibration.still_lora(desc.key, run)) else None
-    return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch, calibration)
+    return (prefix, desc.key, *req, json.dumps(run, sort_keys=True), revisions, gpu, cache_epoch, calibration, history)
 
 
 def _prune_cache():
@@ -277,6 +278,8 @@ def run_for(desc, values, files, *, margin_gb=None):
             "auto_batch": launch.batch_auto(desc, values),
             "auto_reclaim": launch.reclaim_on(values.get("vram_reclaim")),
             "train_blocks": blocks, "family_options": options,
+            "staged_memory_advisory": bool(desc.key == "krea2" and
+                                           (values.get("RESOLUTION_STAGING") or values.get("DETAIL_CROPPING"))),
             "global_replay": desc.key=="krea2" and options.get("training_method")=="global_replay",
             "network_dim": rank, "lokr_factor": factor,
             "optimizer_type": str(values.get("OPTIMIZER_TYPE") or "adamw").strip(),

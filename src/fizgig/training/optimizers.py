@@ -304,8 +304,21 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
         if not math.isfinite(lr) or lr <= 0:
             raise ValueError("PureSOAP learning rate must be finite and positive")
         opt = SOAP(list(params), lr=lr, **recipe)
-        opt.enable_puresoap()
+        # Research branch only: fresh runs exercise the inexpensive centered
+        # candidate. A saved optimizer restores its own policy on resume.
+        import os
+        transport = os.environ.get("FIZGIG_PURESOAP_TRANSPORT", "permutation").strip().lower()
+        def flag(name, default):
+            value = os.environ.get(name, default)
+            if value not in ("0", "1"):
+                raise ValueError(f"{name} must be 0 or 1")
+            return value == "1"
+        skip = flag("FIZGIG_PURESOAP_SKIP_ROUNDTRIP", "0" if transport == "guard" else "1")
+        telemetry = flag("FIZGIG_PURESOAP_TELEMETRY", "0")
+        opt.enable_puresoap(transport=transport, skip_roundtrip=skip, telemetry=telemetry)
         label = "PureSOAP(" + " ".join(f"{k}={v}" for k, v in recipe.items()) + ")"
+        logger.info("[PureSOAP] fresh-run transport=%s skip_roundtrip=%s telemetry=%s",
+                    transport, skip, telemetry)
         logger.info("optimizer: %s — %s", label, describe("puresoap"))
         return opt, label
     key = name.lower()

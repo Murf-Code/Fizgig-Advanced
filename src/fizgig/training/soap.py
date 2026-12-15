@@ -2,12 +2,17 @@
 
 Vendored from https://github.com/nikhilvyas/SOAP (soap.py, commit a1e55353), MIT License,
 Copyright (c) 2024 Nikhil Vyas - the licence is in docs/THIRD_PARTY_NOTICES.md. Changes: this header added and an
-unused import (torch.nn) removed; checkpoint geometry validation added; the update algorithm is unchanged. A test option for smaller models' LoRAs (Anima, SDXL): it
+unused import (torch.nn) removed; checkpoint geometry validation added. Native SOAP is unchanged; PureSOAP has
+an equal-beta denominator guard and experimental centered-moment transport. A test option for smaller models' LoRAs (Anima, SDXL): it
 keeps two preconditioner matrices per weight (one per side, up to 10000 wide), refreshed by an eigen/QR step every
 `precondition_frequency` steps, so it is slower and heavier than AdamW on wide layers.
 """
+import logging
+import math
 import torch
 import torch.optim as optim
+
+logger = logging.getLogger(__name__)
 
 from itertools import chain
 from fizgig.training.phase_timing import soap_refresh
@@ -84,13 +89,22 @@ class SOAP(optim.Optimizer):
         super().__init__(params, defaults)
         self._data_format = data_format
         
-    def enable_puresoap(self):
-        """Attach a bounded recipe contract without changing the native state format."""
+    def enable_puresoap(self, *, transport="guard", skip_roundtrip=False, telemetry=False):
+        """Enable the equal-beta recipe; raw second moments remain the checkpoint format."""
+        if transport not in ("guard", "permutation", "overlap"):
+            raise ValueError("Unknown PureSOAP moment transport policy")
+        if type(skip_roundtrip) is not bool or type(telemetry) is not bool:
+            raise ValueError("PureSOAP research flags must be boolean")
         # No optimizer tensors are allocated yet. Reject param-group overrides
         # of the recipe, mixed precision, or unsupported nonmatrix factors.
         if torch.get_default_dtype() != torch.float32:
             raise ValueError("PureSOAP requires FP32 default dtype")
         fixed = {k: v for k, v in self.defaults.items() if k != "lr"}
+        if (fixed["betas"][0] != fixed["betas"][1] or not 0 <= fixed["betas"][0] < 1
+                or not fixed["correct_bias"] or fixed["normalize_grads"] or fixed["merge_dims"]):
+            raise ValueError("PureSOAP requires equal moment decays in [0,1), bias correction, unmerged axes and no gradient normalization")
+        if not math.isfinite(fixed["eps"]) or fixed["eps"] <= 0:
+            raise ValueError("PureSOAP requires finite positive epsilon")
         from fizgig.training.optimizers import PURESOAP_MAX_PRECOND
         if type(fixed["max_precond_dim"]) is not int or not 1 <= fixed["max_precond_dim"] <= PURESOAP_MAX_PRECOND:
             raise ValueError(f"PureSOAP requires a bounded integer dimension at most {PURESOAP_MAX_PRECOND}")
@@ -100,6 +114,22 @@ class SOAP(optim.Optimizer):
             if any(p.dtype not in (torch.float32, torch.bfloat16) or p.ndim != 2 for p in group["params"]):
                 raise ValueError("PureSOAP requires FP32 or BF16 two-dimensional LoRA factors")
         self._puresoap_recipe = fixed
+        self._puresoap_telemetry = telemetry
+        self._puresoap_calls = 0
+        self.last_transport_stats = None
+        for group in self.param_groups:
+            self._validate_puresoap_lr(group)
+            group["puresoap_transport"] = transport
+            group["puresoap_skip_roundtrip"] = skip_roundtrip
+
+    @staticmethod
+    def _validate_puresoap_lr(group):
+        if not math.isfinite(float(group["lr"])) or float(group["lr"]) < 0:
+            raise ValueError("PureSOAP learning rate must be finite and nonnegative")
+
+    def puresoap_policy(self):
+        return tuple((g.get("puresoap_transport", "guard"),
+                      g.get("puresoap_skip_roundtrip", False)) for g in self.param_groups)
 
     def _wide_puresoap(self, grad, cap):
         # The 512/1024 recipes skip Krea2\'s wide K/V axis. Keep those
@@ -123,6 +153,14 @@ class SOAP(optim.Optimizer):
             raise ValueError("SOAP checkpoint group count mismatch")
         recipe = getattr(self, "_puresoap_recipe", None)
         if recipe is not None:
+            policies = []
+            for group in saved:
+                mode = group.get("puresoap_transport", "guard")
+                skip = group.get("puresoap_skip_roundtrip", False)
+                if mode not in ("guard", "permutation", "overlap") or type(skip) is not bool:
+                    raise ValueError("Invalid PureSOAP checkpoint transport policy")
+                self._validate_puresoap_lr(group)
+                policies.append((mode, skip))
             # torch.optim restores saved group options, including the cap.
             # Never let a native legacy checkpoint silently replace the chosen recipe.
             for group in saved:
@@ -181,6 +219,10 @@ class SOAP(optim.Optimizer):
             raise ValueError("SOAP checkpoint unknown parameter owner")
         result = super().load_state_dict(state_dict)
         if recipe is not None:
+            for current, (mode, skip) in zip(self.param_groups, policies):
+                current["puresoap_transport"] = mode
+                current["puresoap_skip_roundtrip"] = skip
+            logger.info("[PureSOAP] restored transport policies: %s", self.puresoap_policy())
             for old, current in zip(saved, self.param_groups):
                 for key, p in zip(old["params"], current["params"]):
                     entry = state_dict["state"].get(key, {})
@@ -235,7 +277,18 @@ class SOAP(optim.Optimizer):
         else:
             loss = closure()
         
+        pure = getattr(self, "_puresoap_recipe", None) is not None
+        telemetry = pure and self._puresoap_telemetry
+        stats = {}
+        refresh_stats = {}
+        if pure:
+            self._puresoap_calls += 1
         for group in self.param_groups:
+            if pure:
+                self._validate_puresoap_lr(group)
+                if any(type(group.get(k)) is not type(v) or group[k] != v
+                       for k, v in self._puresoap_recipe.items()):
+                    raise ValueError("PureSOAP recipe changed after initialization")
             for p in group["params"]:
                 if p.grad is None:
                     continue
@@ -286,6 +339,29 @@ class SOAP(optim.Optimizer):
                 exp_avg_sq.mul_(beta2).add_(grad_projected.square(), alpha=(1.0 - beta2))
 
                 denom = exp_avg_sq.sqrt().add_(group["eps"])
+                if getattr(self, "_puresoap_recipe", None) is not None:
+                    # PureSOAP fixes beta1 == beta2 and bias correction on.
+                    # In one fixed basis, weighted Cauchy-Schwarz gives
+                    # m^2 <= (1-beta^t)*v. The native QR refresh rotates m
+                    # but merely permutes v, so it can violate that bound
+                    # drastically on previously low-variance coordinates.
+                    # Restore the denominator's lower bound without
+                    # allocating another persistent moment or clipping raw
+                    # gradients. Each bias-corrected projected coordinate's
+                    # adaptive update is then bounded by the requested LR.
+                    correction = (1.0 - beta1 ** state["step"]) ** .5
+                    floor = exp_avg.abs().div_(correction)
+                    if telemetry:
+                        ratio = floor.double() / denom.double()
+                        safe_ratio = ratio.clamp(max=1.)
+                        stats.setdefault(p.device, []).append(torch.stack((
+                            (ratio > 1.).sum().to(torch.float64),
+                            (ratio > 1.00001).sum().to(torch.float64),
+                            ratio.max().to(torch.float64),
+                            ratio.square().sum(dtype=torch.float64),
+                            safe_ratio.square().sum(dtype=torch.float64),
+                            torch.tensor(ratio.numel(), device=p.device, dtype=torch.float64))))
+                    torch.maximum(denom, floor, out=denom)
                 
                 # Projecting the exponential moving average of gradients to the eigenbases of Shampoo's preconditioner 
                 # i.e. projecting to the eigenbases of matrices in state['GG']
@@ -334,11 +410,37 @@ class SOAP(optim.Optimizer):
                     del target
                     
                 # Update is done after the gradient step to avoid using current gradients in the projection.
-                self.update_preconditioner(grad, state, 
+                self.update_preconditioner(grad, state,
                                                max_precond_dim=group['max_precond_dim'],
                                                merge_dims=group["merge_dims"],
-                                               precondition_1d=group["precondition_1d"])
-        
+                                               precondition_1d=group["precondition_1d"],
+                                               **({"transport": group["puresoap_transport"],
+                                                   "skip_roundtrip": group["puresoap_skip_roundtrip"],
+                                                   "beta": beta1, "refresh_stats": refresh_stats if telemetry else None}
+                                                  if pure else {}))
+        if telemetry and stats:
+            totals = [0., 0., 0., 0., 0., 0.]
+            for rows in stats.values():
+                values = torch.stack(rows)
+                summary = values.sum(0)
+                summary[2] = values[:, 2].max()
+                for i, v in enumerate(summary.cpu().tolist()):
+                    totals[i] = max(totals[i], v) if i == 2 else totals[i] + v
+            neg, energy, refreshes = 0., 0., 0
+            for rows in refresh_stats.values():
+                values = torch.stack(rows).sum(0).cpu().tolist()
+                neg += values[0]
+                energy += values[1]
+                refreshes += len(rows)
+            self.last_transport_stats = {
+                "calls": self._puresoap_calls, "hits": int(totals[0]),
+                "material_hits": int(totals[1]), "max_ratio": totals[2],
+                "coordinates": int(totals[5]), "native_energy": totals[3],
+                "guarded_energy": totals[4], "negative_variance_mass": neg,
+                "refresh_variance_mass": energy, "refreshes": refreshes,
+            }
+            if self._puresoap_calls % 10 == 0 or totals[1]:
+                logger.info("[PureSOAP health] %s", self.last_transport_stats)
         return loss
     
     def init_preconditioner(self, grad, state, precondition_frequency=10, 
@@ -395,17 +497,37 @@ class SOAP(optim.Optimizer):
                 grad = grad.reshape(original_shape)
         return grad
         
-    def update_preconditioner(self, grad, state, 
-                              max_precond_dim=10000, merge_dims=False, precondition_1d=False):
+    def update_preconditioner(self, grad, state,
+                              max_precond_dim=10000, merge_dims=False, precondition_1d=False,
+                              *, transport="guard", skip_roundtrip=False, beta=None, refresh_stats=None):
         """
         Updates the preconditioner matrices and the eigenbases (L, R, Q_L, Q_R in the paper).
         """
-        wide = self._wide_puresoap(grad, max_precond_dim)
         refresh = state["step"] > 0 and state["step"] % state["precondition_frequency"] == 0
-        # An unchanged basis needs no round trip. For an overcomplete wide
-        # eigenbasis, repeated finite-precision round trips inject first
-        # moment into nearly zero-variance directions before the first QR.
-        if state["Q"] is not None and (not wide or refresh):
+        has_basis = state["Q"] is not None
+        # Keep the default branch's wide-axis stability path for ordinary
+        # guard mode; explicit research transport policies remain independent.
+        wide_guard = transport == "guard" and self._wide_puresoap(grad, max_precond_dim)
+        rotate = has_basis and (refresh or not (skip_roundtrip or wide_guard))
+        old_raw_basis = state["Q"] if refresh and wide_guard else None
+        old_raw_variance = state["exp_avg_sq"] if refresh and wide_guard else None
+        centered = refresh and transport != "guard"
+        old_basis = state["Q"] if centered and transport == "overlap" else None
+        centered_old = None
+        if centered:
+            mass = 1. - beta ** state["step"]
+            variance = state["exp_avg_sq"] - state["exp_avg"].square() / mass
+            if refresh_stats is not None:
+                refresh_stats.setdefault(grad.device, []).append(torch.stack((
+                    (-variance.clamp(max=0.)).sum(dtype=torch.float64),
+                    state["exp_avg_sq"].sum(dtype=torch.float64))))
+            variance.clamp_min_(0.)
+            if transport == "overlap":
+                centered_old = variance
+            # QR already permutes this buffer. For overlap the unpermuted
+            # variance is retained separately and replaces that permutation.
+            state["exp_avg_sq"] = variance
+        if rotate:
             state["exp_avg"] = self.project_back(state["exp_avg"], state, merge_dims=merge_dims, max_precond_dim=max_precond_dim)
         if grad.dim() == 1:
             if precondition_1d and grad.shape[0] <= max_precond_dim:
@@ -436,29 +558,49 @@ class SOAP(optim.Optimizer):
             with soap_refresh("eigh", grad.device):
                 state['Q'] = self.get_orthogonal_matrix(state['GG'])
         if refresh:
-            old_basis = state["Q"] if wide else None
-            old_variance = state["exp_avg_sq"] if wide else None
             with soap_refresh("qr", grad.device):
-                state["Q"] = self.get_orthogonal_matrix_QR(state, max_precond_dim, merge_dims)
-                if wide:
-                    # Transport diagonal second moments into the new basis;
-                    # a permutation alone is insufficient when QR mixes axes.
-                    # Stream one axis at a time, keeping the native state layout.
-                    v = old_variance
-                    for axis, (old, new) in enumerate(zip(old_basis, state["Q"])):
-                        if len(old):
-                            overlap = old.T @ new
-                            overlap.square_()
-                            v = torch.tensordot(v, overlap, dims=([axis], [0])).movedim(-1, axis)
-                            del overlap
-                    state["exp_avg_sq"] = v.clamp_min_(0.)
-        if state["step"] > 0 and (not wide or refresh):
+                state['Q'] = self.get_orthogonal_matrix_QR(state, max_precond_dim, merge_dims)
+            # state['Q'] = self.get_fast_QR(state, max_precond_dim, merge_dims)             
+
+        if refresh and wide_guard:
+            # Transport raw diagonal moments in bounded tiles as in the
+            # explicit overlap path, preserving the main branch guard semantics.
+            variance = old_raw_variance
+            for axis, (new, old) in enumerate(zip(state["Q"], old_raw_basis)):
+                if len(new) == 0:
+                    continue
+                source = variance if axis == 0 else variance.T
+                result = torch.empty_like(source)
+                for start in range(0, new.shape[1], 128):
+                    stop = min(start + 128, new.shape[1])
+                    transition = new[:, start:stop].T @ old
+                    transition.square_()
+                    result[start:stop] = transition @ source
+                variance = result if axis == 0 else result.T
+            state["exp_avg_sq"] = variance.contiguous().clamp_min_(0.)
+        if state["step"] > 0 and rotate:
             state["exp_avg"] = self.project(state["exp_avg"], state, merge_dims=merge_dims, max_precond_dim=max_precond_dim)
-            if wide:
-                # Diagonal transport discards off-diagonal covariance; restore
-                # the equal-beta moment bound even for degenerate eigenspaces.
+            if refresh and wide_guard:
                 limit = state["exp_avg_sq"].sqrt()
                 state["exp_avg"].clamp_(min=-limit, max=limit)
+        if centered:
+            if transport == "overlap":
+                variance = centered_old
+                for axis, (new, old) in enumerate(zip(state["Q"], old_basis)):
+                    if len(new) == 0:
+                        continue
+                    # Tile rows of the transition, never allocate a full
+                    # additional wide-axis matrix. Work on the thin factor.
+                    source = variance if axis == 0 else variance.T
+                    result = torch.empty_like(source)
+                    for start in range(0, new.shape[1], 128):
+                        stop = min(start + 128, new.shape[1])
+                        transition = new[:, start:stop].T @ old
+                        transition.square_()
+                        result[start:stop] = transition @ source
+                    variance = result if axis == 0 else result.T
+                state["exp_avg_sq"] = variance.contiguous()
+            state["exp_avg_sq"].add_(state["exp_avg"].square(), alpha=1. / mass)
 
     def project_back(self, grad, state, merge_dims=False, max_precond_dim=10000):
         """

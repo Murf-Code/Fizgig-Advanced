@@ -87,7 +87,7 @@ def list_state_dirs(output_dir: str, output_name: str) -> list[tuple[int, str]]:
     return found
 
 
-def prune_state_dirs(output_dir: str, output_name: str, keep_n) -> None:
+def prune_state_dirs(output_dir: str, output_name: str, keep_n, *, protected_epochs=()) -> None:
     """Keep the keep_n highest-numbered state dirs, delete the rest.
 
     Two deliberate safety choices:
@@ -110,6 +110,8 @@ def prune_state_dirs(output_dir: str, output_name: str, keep_n) -> None:
     # can be resumed but are retained until explicitly managed by the user.
     verified = [(n, p) for n, p in states if verified_state(p, fresh=True)]
     for _epoch_no, path in verified[keep_n:]:
+        if _epoch_no in protected_epochs:
+            continue
         try:
             # Retain a surviving backup for recovery; prune only complete canonical directories.
             if path.endswith(".previous") or os.path.exists(path + ".previous"):

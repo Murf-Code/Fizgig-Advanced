@@ -327,6 +327,7 @@ class FamilyLoRA:
         # per frozen adapter: {"alpha_rank": {module: alpha/rank}, "load": float, "on": bool,
         #                      "block_mult": {block_id: float}, "block_on": {block_id: bool}}
         self._frozen = {}
+        self.stage_frozen_state = None  # native CPU master of preceding resolution-stage residuals
 
     def _keys(self, full):
         """(down key, up key, alpha key) of any wrapped module, in the family's file format. Built from the module
@@ -389,6 +390,27 @@ class FamilyLoRA:
         for full, base in getattr(self, "_trainable_scale", {}).items():
             self.wrapped[full].scales[TRAINABLE] = base * float(m)
 
+    def export_rank_alpha(self):
+        """The actual geometry an inference consumer must allocate."""
+        if self.stage_frozen_state is None:
+            return self.rank, self.alpha
+        ranks = {self.stage_frozen_state[self._keys(full)[0]].shape[0]
+                 for full, wrapped in self.wrapped.items() if TRAINABLE in wrapped.adapters}
+        if len(ranks) != 1:
+            raise ValueError("Staged export requires uniform frozen rank")
+        rank = self.rank + ranks.pop()
+        return rank, rank
+
+    def set_preview_multiplier(self, m):
+        """Match the exported composite LoRA's strength, including frozen stages."""
+        self.set_trainable_multiplier(m)
+        if self.stage_frozen_state is not None:
+            from fizgig.krea2.stage_runtime import FROZEN_ADAPTER
+            for w in self.wrapped.values():
+                if FROZEN_ADAPTER in w.adapters:
+                    # concat_native_factors normalizes frozen alpha/rank to 1.
+                    w.scales[FROZEN_ADAPTER] = float(m)
+
     def trainable_modules(self):
         return nn.ModuleList([w.adapters[TRAINABLE] for w in self.wrapped.values() if TRAINABLE in w.adapters])
 
@@ -400,6 +422,33 @@ class FamilyLoRA:
             if TRAINABLE in w.adapters:
                 for name, p in w.adapters[TRAINABLE].named_parameters():
                     yield f"{full}.{name}", p
+
+    def require_training_health(self, where):
+        """Check the live adapter before another forward or EMA update."""
+        from fizgig.training.numerical_safety import require_healthy_adapter
+        pairs = []
+        for full, w in self.wrapped.items():
+            if TRAINABLE not in w.adapters:
+                continue
+            ad = w.adapters[TRAINABLE]
+            if isinstance(w, LoRALinear) and isinstance(ad, nn.Sequential):
+                a, b = ad[0].weight, ad[1].weight
+                pairs.append((full, full + ".0.weight", full + ".1.weight",
+                              a, b, self._trainable_scale[full]))
+        require_healthy_adapter(self.named_parameters(), where, pairs=pairs)
+
+    def require_native_health(self, sd, where):
+        """Check native factor payloads before installation or publication."""
+        from fizgig.training.numerical_safety import require_healthy_adapter
+        pairs = []
+        for full, w in self.wrapped.items():
+            if TRAINABLE not in w.adapters:
+                continue
+            ka, kb, ks = self._keys(full)
+            if ka in sd and kb in sd and ks in sd and sd[ka].ndim == sd[kb].ndim == 2:
+                a, b = sd[ka], sd[kb]
+                pairs.append((full, ka, kb, a, b, float(sd[ks]) / a.shape[0]))
+        require_healthy_adapter(((k, v) for k, v in sd.items() if v.ndim > 0), where, pairs=pairs)
 
     # ---- reading LoRA files in any common layout ------------------------------------------------
     def _module_for(self, stem):
@@ -739,9 +788,46 @@ class FamilyLoRA:
                 sd[kal] = torch.tensor(float(self.alpha))
         return sd
 
+    def attach_stage_frozen(self, states):
+        """Install the previous raw adapter deltas as a non-trainable prefix.
+
+        The native FP32 factors remain the checkpoint/export master; the
+        frozen runtime copy follows the ordinary BF16 inference adapter path.
+        """
+        from fizgig.krea2.stage_runtime import concat_native_factors, FROZEN_ADAPTER
+        targets = [(full, w) for full, w in self.wrapped.items() if TRAINABLE in w.adapters]
+        triples = [self._keys(full) for full, _ in targets]
+        merged = concat_native_factors(states, triples)
+        self.require_native_health(merged, "frozen stage adapter")
+        for full, w in targets:
+            if not isinstance(w, LoRALinear) or not isinstance(w.adapters[TRAINABLE], nn.Sequential):
+                raise ValueError("Staged rank transitions require native linear LoRA factors.")
+            ka, kb, ks = self._keys(full)
+            a, b = merged[ka], merged[kb]
+            if a.shape[1] != w.base.in_features or b.shape[0] != w.base.out_features:
+                raise ValueError(f"Stage adapter target dimensions differ: {full}")
+        for full, w in targets:
+            ka, kb, ks = self._keys(full)
+            a, b = merged[ka], merged[kb]
+            w.add(FROZEN_ADAPTER, a.shape[0], float(merged[ks].item()), False, a, b)
+            # Prior learned contribution precedes the current residual.
+            live = w.adapters.pop(TRAINABLE)
+            w.adapters[TRAINABLE] = live
+        self.stage_frozen_state = merged
+
     def save(self, path, metadata=None, dtype=torch.bfloat16):
         from fizgig.training.numerical_safety import save_finite_safetensors
-        sd = self.state_dict(dtype)
+        if self.stage_frozen_state is not None:
+            from fizgig.krea2.stage_runtime import concat_native_factors
+            triples = [self._keys(full) for full, w in self.wrapped.items() if TRAINABLE in w.adapters]
+            sd = concat_native_factors([self.stage_frozen_state, self.state_dict(torch.float32)], triples)
+            total_rank = max(sd[ka].shape[0] for ka, _, _ in triples)
+            metadata = {**(metadata or {}), "fizgig_stage_trainable_rank": self.rank,
+                        "fizgig_stage_export_rank": total_rank,
+                        "ss_network_dim": str(total_rank), "ss_network_alpha": str(total_rank)}
+            sd = {key: val.to(dtype) if val.ndim == 2 else val for key, val in sd.items()}
+        else:
+            sd = self.state_dict(dtype)
         if self.desc.lora.save_fused:
             sd = self.driver.export_lora_state_dict(sd)
         save_finite_safetensors(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})

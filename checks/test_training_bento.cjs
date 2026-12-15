@@ -217,3 +217,44 @@ assert.match(css,/@container training-data \(max-width:540px\)\s*\{[\s\S]*?grid-
 assert.match(css,/\.training-data-dialog[^\n]*\.form-row\.kind-check:has\(input:checked\)\s*\{[^}]*border-color:var\(--accent-border\)/);
 assert.ok(src.includes('sections:["subjects","masks","captions"]'));
 assert.ok(src.includes('class:"training-model-dialog training-data-dialog"'));
+
+
+ // Batch-aware stage estimates use image throughput, not steps or VRAM.
+{
+  const src=app.slice(app.indexOf("function stageExpectedMP("),app.indexOf("function renderStageRehearsal("));
+  const {stageBatchThroughput,stageWorkloadEstimate}=new Function(src+"\nreturn {stageBatchThroughput,stageWorkloadEstimate};")();
+  assert.deepEqual([1,2,3,4,5,6,7,8,16].map(stageBatchThroughput),[1,1.15,1.25,1.35,1.4,1.45,1.5,1.55,1.55]);
+  assert.equal(stageBatchThroughput(0),null);
+  assert.equal(stageBatchThroughput(1.5),null);
+  const rows=[{mp:1,epochs:12,batch:1},{mp:.5,epochs:15,batch:1},{mp:.25,epochs:15,batch:2}];
+  assert.deepEqual(stageWorkloadEstimate(rows,0),{savedPixels:45,savedTime:46,hasBatchGain:true});
+  assert.deepEqual(stageWorkloadEstimate(rows.map(s=>({...s,batch:1})),0),{savedPixels:45,savedTime:45,hasBatchGain:false});
+  assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:10,batch:2}],0),{savedPixels:0,savedTime:13,hasBatchGain:true});
+  assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:1,batch:1},{mp:.5,epochs:1,batch:2}],100),{savedPixels:0,savedTime:7,hasBatchGain:true});
+  assert.equal(stageWorkloadEstimate([{mp:1,epochs:10,batch:0}],0),null);
+  assert.ok(app.includes("stageWorkloadEstimate(rows,mix.rehearsal)"));
+  assert.ok(app.includes("base training time"));
+  assert.ok(app.includes("hasBatchGain&&savedTime>0"));
+  const equalBatches=[{mp:1,epochs:10,batch:2},{mp:1,epochs:10,batch:2}];
+  assert.deepEqual(stageWorkloadEstimate(equalBatches,0),{savedPixels:0,savedTime:13,hasBatchGain:true});
+  assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:10,batch:2},{mp:1,epochs:10,batch:1}],0),{savedPixels:0,savedTime:7,hasBatchGain:true});
+  assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:10,batch:1},{mp:1,epochs:10,batch:1}],0),{savedPixels:0,savedTime:0,hasBatchGain:false});
+}
+
+// Crop controls stay in their owning switch tile, with their original DOM identity.
+{
+  const source=app.slice(app.indexOf("function groupDetailCropControls("),app.indexOf("// Frequency-based order for the remaining settings"));
+  const makeNode=(key)=>({key,children:[],parent:null,contains(n){return this.children.some(c=>c===n||c.contains(n));},append(n){if(n.parent)n.parent.children.splice(n.parent.children.indexOf(n),1);this.children.push(n);n.parent=this;}});
+  const body=makeNode("body");
+  const keys=["DETAIL_CROPPING","RARE_TARGETING","VERIFY_CROPS","CONCEPT_LOSS","RARE_CROP_LEVEL"];
+  const nodes=Object.fromEntries(keys.map(k=>[k,makeNode(k)]));
+  for(const k of keys)body.append(nodes[k]);
+  body.querySelector=s=>nodes[s.split('"')[1]]||null;
+  const group=new Function("el",source+"\nreturn groupDetailCropControls;")((tag,attrs)=>makeNode(attrs.class));
+  group(body);group(body);
+  assert.deepEqual(body.children.map(n=>n.key),keys.slice(0,4));
+  assert.equal(nodes.DETAIL_CROPPING.children.length,0);
+  assert.equal(nodes.RARE_TARGETING.children[0].children[0],nodes.RARE_CROP_LEVEL);
+  assert.ok(app.includes("groupDetailCropControls(body);"));
+  assert.ok(css.includes(".crop-tile-fields[hidden]"));
+}

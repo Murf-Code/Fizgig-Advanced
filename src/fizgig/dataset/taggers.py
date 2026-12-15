@@ -22,3 +22,14 @@ def get(name):
 def info(models_dir):
     """{id: {path, fetch, gb, label, name, keep_score}} for the page."""
     return {k: {**m.info(models_dir), "name": NAMES[k], "keep_score": m.KEEP_SCORE} for k, m in TAGGERS.items()}
+
+
+def research_tagger():
+    """Prefer the e621 tagger on the research dataset, falling back to WD."""
+    from fizgig.user_data import MODELS_DIR
+    for name in ("jtp3", DEFAULT):
+        module = get(name)
+        folder = module.find_model(MODELS_DIR)
+        if folder:
+            return name, module, folder
+    raise ValueError("Download JTP-3 or WD EVA02 in the Crop Tool before running combined FaPS.")

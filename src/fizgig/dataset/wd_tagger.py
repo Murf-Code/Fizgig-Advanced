@@ -209,9 +209,10 @@ def trim(caption, scores, categories, keep_words=(), keep_score=KEEP_SCORE, who=
     - a tag the tagger doesn't know stays, unless `stand_ins` names tags it does know that show the same thing
       ({"naked": ("nude",)}): then it stays when the best of them scores at least keep_score + stand_in_extra;
     - any other tag (rating, meta, artist, copyright...) stays."""
-    from fizgig.dataset.tag_variants import split_tags
-    tags = split_tags(caption)
-    if tags is None:
+    from fizgig.dataset.annotation_format import parse_annotation
+    annotation = parse_annotation(caption)
+    tags = annotation.tags
+    if not tags:
         return caption, []
     keep = {norm(w) for w in keep_words if w and str(w).strip()}
     stand_ins = stand_ins or {}
@@ -232,7 +233,7 @@ def trim(caption, scores, categories, keep_words=(), keep_score=KEEP_SCORE, who=
         else:
             ok = True
         (kept if ok else dropped).append(t)
-    return (", ".join(kept), dropped) if dropped else (caption, [])
+    return (annotation.with_tags(kept), dropped) if dropped else (caption, [])
 
 
 ADD_SCORE = 0.90                         # Add missing tags: a tag it is at least this sure of

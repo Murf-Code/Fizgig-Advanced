@@ -1,0 +1,24 @@
+name: FaPS staged training CPU
+on:
+  push:
+    branches: [research/faps-dynamic-patch-sampling]
+  workflow_dispatch:
+jobs:
+  staged-training-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r checks/requirements.txt
+      - name: Stage planning, cache, checkpoint and runtime contracts
+        run: python -m pytest -q checks/test_stage_runtime.py checks/test_resolution_staging.py checks/test_patch_queue.py checks/test_krea2_patch_sampling.py checks/test_step_log_read_cache.py checks/test_console_log.py checks/test_concept_loss.py
+      - name: VRAM history and layout regressions
+        run: python -m pytest -q checks/test_vram_planner.py -k 'history or auto_swap_respects_exact_layout'
+      - name: UI syntax
+        run: node --check src/fizgig/web/static/app.js
+      - name: UI lifecycle
+        run: node checks/test_ui_conservative_lifecycle.cjs

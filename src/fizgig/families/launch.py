@@ -838,7 +838,7 @@ def _media_count(folder):
 # Folders Fizgig itself makes inside a training folder: never trained on as sub-folders. Image Prep's Keep them safe
 # (originals, then originals_2, _3... on later runs; crop tag trimming backs captions up there too), Exclude by look,
 # and the desktop's Remove. Matched in any case.
-OWN_SUBFOLDERS = {"excluded_by_look", "originals", "removed", "skipped", "fizgig_detail_crops", "detail_masters",
+OWN_SUBFOLDERS = {"excluded_by_look", "originals", "removed", "skipped", "fizgig_detail_crops", "fizgig_training_crops", "detail_masters",
                   "_fizgig_holdout", "watermarks", "removed_watermarks"}
 # Image Prep's outputs (resized copies, close-ups): always trained, even with Include sub-folders off; a picture with
 # a copy in resized/ trains from that copy only (the full-size one beside it is left out - no duplicates).
@@ -2503,6 +2503,19 @@ def dop_problems(desc, v):
     return out
 
 
+OBSOLETE_KREA2_METHOD_NOTE = ("Latent Forge is not a training method in this build. "
+                             "Choose Standard or Global replay; Training stages is a separate option.")
+
+
+def obsolete_krea2_method(desc, values):
+    if desc.key != "krea2":
+        return False
+    options = values.get("FAMILY_OPTIONS") or {}
+    return any(str(v or "").strip().lower().replace("_", " ") == "latent forge"
+               for v in (values.get("KREA2_TRAINING_METHOD"), options.get("KREA2_TRAINING_METHOD"),
+                         options.get("training_method")))
+
+
 def start_problems(desc, inputs):
     """Everything Start refuses, in the order the desktop app lists it: the shared checks (fizgig.families.checks)
     with the family's own (problems) in their place. The dataset TOML is written by the plan itself, so only its
@@ -2510,6 +2523,8 @@ def start_problems(desc, inputs):
     from fizgig.families import checks
     v = inputs
     out = checks.learning_rate(v)
+    if obsolete_krea2_method(desc, v):
+        out.append(OBSOLETE_KREA2_METHOD_NOTE)
     from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
     if ft_on(desc, v):
         try:
@@ -2835,6 +2850,23 @@ def plan(desc, inputs):
     else:
         inputs["OPTIMIZER_ARGS"] = raw_oargs
     p = LaunchPlan(problems=start_problems(desc, inputs))
+    if not p.problems and desc.key == "krea2" and inputs.get("RESOLUTION_STAGING") and "RESOLUTION_STAGE_PLAN" in inputs:
+        from fizgig.krea2.resolution_staging import explicit_rows
+        from fizgig.krea2.stage_runtime import EMA_LABELS
+        try:
+            rows = explicit_rows(inputs)
+            for index, row in enumerate(rows[1:], 2):
+                current = {**inputs, "OPTIMIZER_TYPE": row["optimizer"], "LEARNING_RATE": row["lr"],
+                           "OPTIMIZER_ARGS": row["args"], "ADAPTIVE_LR": row["adaptive"], "MAX_GRAD_NORM": row["clip"],
+                           "FAMILY_EMA": EMA_LABELS[row["ema"][0]], "FAMILY_EMA_CPU": row["ema"][1],
+                           "NETWORK_DIM": row["rank"][0], "NETWORK_ALPHA": row["rank"][1],
+                           "BATCH_SIZE": str(row["batch"]), "batch_size": row["batch"],
+                           "DATASET_MEGAPIXELS": str(row["mp"]), "megapixels": row["mp"],
+                           "MAX_TRAIN_EPOCHS": row["epochs"]}
+                problems = start_problems(desc, current)
+                p.problems.extend(f"Stage {index}: {problem}" for problem in problems)
+        except (ValueError, TypeError) as exc:
+            p.problems.append(f"Resolution and crops · {exc}")
     if (inputs.get("smart_bucketing") or inputs.get("SMART_BUCKETING")) and (inputs.get("balance_buckets") or inputs.get("BALANCE_BUCKETS")):
         p.problems.append("Smart Bucketing and Balance Buckets are mutually exclusive.")
     _cp = detail_crops_problem(desc, inputs) if not p.problems else ""
@@ -3012,6 +3044,13 @@ def plan(desc, inputs):
                                       cache_command(desc, inputs, "text", stage_cfg)))
         train += ["--stage_dataset_config", stage_cfg, "--stage_until", f"{stage_until(inputs):g}",
                   "--stage_blend", f"{STAGE_BLEND:g}"]
+    if desc.key == "krea2" and (inputs.get("RESOLUTION_STAGING") or inputs.get("DETAIL_CROPPING") or inputs.get("RARE_TARGETING")):
+        from fizgig.krea2.resolution_staging import plan_views
+        try:
+            plan_views(desc, inputs, p, train)
+        except (ValueError, TypeError) as exc:
+            p.problems.append(f"Resolution and crops · {exc}")
+            return p
     p.stages.append(Stage("Training", train))
     return p
 

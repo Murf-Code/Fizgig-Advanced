@@ -50,6 +50,8 @@ CAPTION_DROPOUTS = ("Off", "0.05", "0.10 (strong)")
 ROW_GROUPS = (
     ("lr", "Learning rate", ("LEARNING_RATE", "ADAPTIVE_LR")),
     ("network", "Network", ("NETWORK_TYPE", "NETWORK_DIM", "NETWORK_ALPHA", "LOKR_FACTOR")),
+    ("resolution", "Resolution Staging", ("RESOLUTION_STAGES", "STAGE2_MP", "STAGE2_EPOCHS",
+        "STAGE2_OPTIMIZER", "STAGE3_MP", "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE")),
     ("length", "Length", ("MAX_TRAIN_EPOCHS", "SEED")),
     ("size", "Picture size", ("DATASET_MEGAPIXELS", "CLIP_MEGAPIXELS", "STAGE_MP", "STAGE_UNTIL")),
     ("context", "Context LoRA", ("CONTEXT_LORA_PATH", "CONTEXT_LORA_STRENGTH")),
@@ -180,6 +182,10 @@ DEFAULTS = {
     "FAMILY_SUBJECTS": "1 subject", "FAMILY_PEOPLE_MODE": "Off - a normal LoRA", "FAMILY_SUBJECT_FIX": False,
     "FAMILY_MP_MANUAL": False, "FAMILY_MP_FACECROPS_FIRST": True, "FAMILY_SUBJECT_KIND": "From its captions", "FAMILY_SUBJECT_KIND2": "From its captions",
     "FAMILY_SUBJECT_KIND3": "From its captions", "FAMILY_SUBJECT_KIND4": "From its captions",
+    "RESOLUTION_STAGING": False, "RESOLUTION_STAGES": "2", "STAGE_REINFORCE": "0",
+    "DETAIL_CROPPING": False, "RARE_TARGETING": False, "RARE_CROP_LEVEL": "1", "VERIFY_CROPS": True, "CONCEPT_LOSS": False,
+    "STAGE2_OPTIMIZER": "Inherit", "STAGE3_OPTIMIZER": "Inherit",
+    "STAGE2_MP": "", "STAGE3_MP": "", "STAGE2_EPOCHS": "", "STAGE3_EPOCHS": "",
     "SAVE_STATE_ON_TRAIN_END": True, "KEEP_LAST_N_STATES": "2", "KREA2_LOSS_WATCH": False,
     "KREA2_PER_IMAGE_LR": False, "KREA2_AUTO_RECAPTION": False, "TRAIN_SUBFOLDERS": False, "FOLDER_BALANCE": False, "FOLDER_OPTS": {}, "CAPTION_TRIGGER_WORD": "",
     "RECAPTION_FIRST": "Training caption (person or character)", "RECAPTION_SECOND": "Exhaustive detail (person or character)", "KREA2_WARMUP_LOOK": False,
@@ -660,10 +666,38 @@ def form(desc):
         params.append(_row("FAMILY_EMA_CPU", "Store EMA in system RAM (experimental)", "check",
                            "Keep the running average in system RAM, using pinned asynchronous copies. "
                            "The VRAM plan keeps its conservative allowance until GPU qualification."))
+    if desc.key == "krea2":
+        params += [
+            _row("RESOLUTION_STAGING", "Training stages", "check",
+                 "Add stages after initial training."),
+            _row("DETAIL_CROPPING", "Detail Cropping", "check",
+                 "Add one general close-up per eligible training image each epoch. Whole images always train."),
+            _row("RARE_TARGETING", "Rare Tag Cropping", "check",
+                 "Add distinct close-ups of verified rare tags each epoch. Whole images always train. Requires JTP-3 or WD."),
+            _row("RARE_CROP_LEVEL", "Rare crops per image", "choice",
+                 "Up to 1–4 extra crops per qualifying image each epoch. The whole image is retained. Actual count depends on verified rare-tag coverage.",
+                 choices=["1", "2", "3", "4"]),
+            _row("VERIFY_CROPS", "Verify crop captions", "check",
+                 "Use the Crop Tool tagger to remove low-confidence tags from crop copies. Prose stays unchanged."),
+            _row("CONCEPT_LOSS", "Concept Loss (experimental)", "check",
+                 "Compare whole images with targeted crops and group loss by rare tag. With Per-image Adaptive LR on, eligible crops receive up to 10% extra weight."),
+            _row("RESOLUTION_STAGES", "Total stages", "choice", choices=["2", "3"])]
+        for n in (2, 3):
+            params += [
+                _row(f"STAGE{n}_MP", f"Stage {n} · MP", hint="Blank follows the first MP down to a minimum of 0.25 MP."),
+                _row(f"STAGE{n}_EPOCHS", f"Stage {n} · epochs", hint="Additional epochs. Blank follows Stage 1."),
+                _row(f"STAGE{n}_OPTIMIZER", f"Stage {n} · optimizer", "choice",
+                     "Inherit keeps optimizer state. Switching starts fresh at Muon-ME 0.00045 or Polaris-ME 0.02. "
+                     "Start with either optimizer and turn off Adaptive LR to switch.",
+                     choices=["Inherit", "Muon-ME", "Polaris-ME"])]
+        params.append(_row("STAGE_REINFORCE", "High-res rehearsal (%)",
+                           hint="0% = off. 10% = about 1 in 10 lower-resolution steps uses a whole Stage 1 image. More rehearsal may preserve detail but costs speed.",
+                           tip="Applies only below the initial resolution. Replaces existing steps, not extra steps; the current optimizer stays active. Detail crops are selected from the remaining steps. 100% uses only whole Stage 1 images in lower-resolution stages. Shared across stages; set before training."))
     # the on/off tiles together at the bottom of the card, under every plain box
-    TILES = ("KREA2_LOSS_WATCH", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
+    TILES = ("KREA2_LOSS_WATCH", "RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "VERIFY_CROPS", "CONCEPT_LOSS", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")
-    UNDER = ("RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
+    UNDER = ("RESOLUTION_STAGES", "STAGE2_MP", "STAGE2_EPOCHS", "STAGE2_OPTIMIZER", "STAGE3_MP",
+             "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE", "RARE_CROP_LEVEL", "RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
     params = ([r for r in params if not (r and r["key"] in TILES + UNDER)] + [r for r in params if r and r["key"] in TILES]
               + [r for r in params if r and r["key"] in UNDER])
     add("params", "Training Parameters", "training", params)
@@ -1160,9 +1194,25 @@ def normalize_bucket_values(values):
     return values
 
 
+def migrate_crop_values(desc, values):
+    """Retire the old replacement percentage while preserving active crop toggles."""
+    if getattr(desc, "key", None) == "krea2" and isinstance(values, dict) and "DETAIL_PERCENT" in values:
+        # The former child toggle defaulted to True even when cropping was off.
+        # Preserve whether it was actually active, not the dormant default.
+        old = values.pop("DETAIL_PERCENT")
+        from fizgig.krea2.resolution_staging import _enabled
+        parent = _enabled(values.get("DETAIL_CROPPING"))
+        values["RARE_TARGETING"] = parent and _enabled(values.get("RARE_TARGETING", True))
+        try:
+            values["DETAIL_CROPPING"] = parent and float(old) > 0
+        except (ValueError, TypeError):
+            values["DETAIL_CROPPING"] = parent
+    return values
+
+
 def migrate_values(desc, values):
-    """A saved form's values with an old Timestep focus name ("Default", "detail") as the dropdown's label; one that
-    isn't a preset any more is dropped, so the box shows its default. Other values as they are. Changes values."""
+    """Normalize older saved form values. Changes values in place."""
+    migrate_crop_values(desc, values)
     if desc is not None and getattr(desc, "timestep_spread", None) and isinstance(values, dict) \
             and "TIMESTEP_SPREAD" in values:
         try:
@@ -1233,7 +1283,7 @@ def apply_preset(desc, values, preset, whole=False):
     mapped first, the kind of training from its switches, a model-card option never taken from a preset, nor the
     Samples tab or a resume path (whole: a run's own record, Samples included), a strict box only given a value it
     offers, and a Model Area's own timesteps unless the preset has some."""
-    p = dict(preset)
+    p = migrate_crop_values(desc, dict(preset))
     for new, old in dict(getattr(desc, "settings_aliases", None) or ()).items():    # {current key: old key}
         if old in p and new not in p:
             p[new] = p.pop(old)
@@ -2072,6 +2122,41 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         optimizer_problem = lora_optimizer_problem(opt, force.get("OPTIMIZER_ARGS", raw_args))
         if optimizer_problem:
             notes["OPTIMIZER_ARGS"] = optimizer_problem
+    if desc.key == "krea2":
+        from fizgig.krea2.resolution_staging import schedule
+        if launch.obsolete_krea2_method(desc, values):
+            notes["KREA2_TRAINING_METHOD"] = launch.OBSOLETE_KREA2_METHOD_NOTE
+        detail = bool(values.get("DETAIL_CROPPING"))
+        rare = bool(values.get("RARE_TARGETING"))
+        if kind != "standard":
+            hidden.update(("RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "RARE_CROP_LEVEL"))
+        if kind != "standard" or not (detail or rare):
+            hidden.update(("VERIFY_CROPS", "CONCEPT_LOSS"))
+        elif not (rare or values.get("VERIFY_CROPS", True)):
+            hidden.add("CONCEPT_LOSS")
+        if not rare:
+            hidden.add("RARE_CROP_LEVEL")
+        enabled = kind == "standard" and values.get("RESOLUTION_STAGING")
+        if not enabled:
+            hidden.update(("RESOLUTION_STAGES", "STAGE_REINFORCE"))
+        for n in (2, 3):
+            if not enabled or (n == 3 and values.get("RESOLUTION_STAGES") != "3"):
+                hidden.update(f"STAGE{n}_{field}" for field in ("MP", "EPOCHS", "OPTIMIZER"))
+        if enabled:
+            labels["MAX_TRAIN_EPOCHS"] = "Stage epochs" if int(values.get("RESOLUTION_STAGE_EDIT") or 0) > 0 else "Epochs"
+            try:
+                stages = schedule({**DEFAULTS, **values})
+                notes["RESOLUTION_STAGES"] = f"{sum(s['epochs'] for s in stages)} epochs · " + " → ".join(
+                    f"{s['epochs']} × {s['mp']:g} MP" for s in stages)
+                if all(s["mp"] == stages[0]["mp"] for s in stages):
+                    notes["RESOLUTION_STAGES"] += " · Same MP throughout. Raise Stage 1 MP to train at a higher resolution first."
+                for n, row in enumerate(stages[1:], 2):
+                    for k in ("mp", "epochs"):
+                        key = f"STAGE{n}_{k.upper()}"
+                        if not values.get(key):
+                            labels[key] = f"Stage {n} · {k.upper() if k == 'mp' else k} (auto {row[k]:g})"
+            except (TypeError, ValueError):
+                notes["RESOLUTION_STAGES"] = "Check MP and epoch counts for each stage."
     return {"hidden": sorted(hidden), "disabled": sorted(disabled), "notes": notes, "kind": kind,
             "media": sorted(media), "turbo_file": bool(speed_file), "force": force, "actions": actions,
             "shown": shown, "checkpoint_file": bool(checkpoint_file), "labels": labels, "checkpoint_turbo": ck_turbo,
@@ -2284,6 +2369,7 @@ def _option_values(desc, values):
 def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, samples_dir, inference_int8=False,
            captioner="", caption_overrides=None, vram_reclaim=None, recaption_with=None, caption_concept=""):
     """The launch plan's inputs from the form's values, as the desktop's _family_launch_inputs builds them."""
+    values = migrate_crop_values(desc, dict(values))
     from fizgig.training.vesper import normalize_calibration_case
     v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **normalize_calibration_case(values)}
     kind = _kind(desc, v)
@@ -2291,6 +2377,8 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
     s = lambda k: str(v.get(k, "") if v.get(k) is not None else "").strip()
     d = {k: val for k, val in v.items() if not k.startswith("_") and k not in ("FAMILY_KIND",)
          and k not in launch.LEGACY_RECLAIM_KEYS and k not in ("ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")}
+    if kind != "standard":
+        d.update(RESOLUTION_STAGING=False, DETAIL_CROPPING=False, RARE_TARGETING=False)
     # Start's own conversions (lora_trainer_gui._start_training_launch); text that does not convert stays text, so
     # the plan reports it as a problem
     for key, cast in (("LEARNING_RATE", float), ("LORA_LR_RATIO", int), ("NETWORK_DIM", int),

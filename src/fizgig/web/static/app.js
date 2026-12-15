@@ -1006,7 +1006,7 @@ function trainingSettingsLinks() {
   const available=folders.filter(folder=>[...folder.querySelectorAll(".section-card[data-section]")].some(trainingMoreCardVisible));
   const selected=available.find(p=>p.dataset.folder===S.trainingMoreFolder);
   S.trainingMoreFolder=selected?.dataset.folder||"";
-  const locked=$("trainingForm").inert;
+  const locked=$("trainingForm").inert||!!(S.liveStageEditor&&(S.liveStageEditor.edit==null||S.liveStageEditor.pending));
   const modelFolder=$("training-more-training"), modelButton=$("trainingModelOpen");
   const modelCards=modelFolder?[...modelFolder.querySelectorAll(".section-card[data-section]")].filter(trainingMoreCardVisible):[];
   const modelCount=modelCards.reduce((n,card)=>n+[...card.querySelectorAll(".form-row[data-key]")].filter(row=>row.style.display!=="none"&&row.dataset.key!=="_when_read").length,0);
@@ -1027,7 +1027,7 @@ function trainingSettingsLinks() {
   const masksOnly=dataCards.length===1&&dataCards[0].id==="sec-masks";
   if(dataButton){
     dataButton.hidden=!dataAvailable;
-    dataButton.disabled=locked;
+    dataButton.disabled=locked||!!S.liveStageEditor;
     const title=masksOnly?"Masked training":"Data & captions";
     dataButton.querySelector("strong").textContent=title;
     dataButton.title=masksOnly?"Configure masked training":"Open data, captions and mask settings";
@@ -1039,7 +1039,7 @@ function trainingSettingsLinks() {
     if(dataAvailable&&dataButton.closest(".training-core-card"))dataButton.closest(".training-core-card").hidden=false;
   }
   const dataDialog=$("trainingDataDialog");
-  if(dataDialog?.open&&(locked||!dataAvailable))dataDialog.close();
+  if(dataDialog?.open&&(locked||!dataAvailable||S.liveStageEditor))dataDialog.close();
   for(const folder of folders)folder.hidden=folder!==selected;
   for(const folder of [...folders,...(modelFolder?[modelFolder]:[]),...(dataFolder?[dataFolder]:[])]){
     for(const card of folder.querySelectorAll(".section-card[data-section]"))
@@ -1312,11 +1312,21 @@ function trainingLogStatus() {
     badge.dataset.state=failed?"failed":live?"live":"unread";
     badge.textContent=failed?"Check log":S.logUnread&&(!visible||S.logFollowing===false)?"New output":live?"Live":"New output";
   }
-  if(status)status.textContent=S.logFollowing===false?"Follow paused":live?"Following output":"Latest output";
-  if(jump)jump.hidden=S.logFollowing!==false;
+  if(status){
+    const follow=S.logHeldNeedsClear ? "Waiting for selection to clear" :
+      S.logFollowing===false ? "Follow paused" : live ? "Following output" : "Latest output";
+    const run=S.run;
+    const arm=run?.patch_pilot && live ? run.lora?.split("-").pop() : "";
+    status.textContent=arm ? [arm,run.stage,follow].filter(Boolean).join(" · ") : follow;
+  }
+  if(jump)jump.hidden=S.logFollowing!==false && !S.logHeldNeedsClear;
 }
 function trainingLogJump() {
   const out=$("console");
+  if(S.logHeldNeedsClear && out && selTouches(out)) {
+    window.getSelection().removeAllRanges();
+    S.logQueue?.();
+  }
   S.logFollowing=true;S.logUnread=false;
   if(out&&trainingLogVisible())out.scrollTop=out.scrollHeight;
   trainingLogStatus();
@@ -1460,7 +1470,13 @@ function wireTrainingLeafResize() {
 
 function wireTrainingWorkspace() {
   wireTrainingLeafResize();
-  $("trainingLeafEdge").addEventListener("click",()=>trainingLeaf($("trainingLeaves").dataset.leaf==="settings"?"training":"settings",{focus:true}));
+  $("trainingLeafEdge").addEventListener("click",()=>{
+    const setup=$("trainingLeaves").dataset.leaf!=="settings";
+    if(setup&&liveStageAvailable(S.run)&&(ctxKind()==="run"||ctxKind()==="draft"&&ctxSetupIsRun())&&!S.liveStageEditor){
+      void editFutureStages(S.run,{highlight:false});return;
+    }
+    trainingLeaf(setup?"settings":"training",{focus:true});
+  });
   const secondary=$("trainingMonitorSecondary");
   const tabs=[...secondary.querySelectorAll(".training-monitor-tab")];
   $("trainingLogLatest").addEventListener("click",trainingLogJump);
@@ -1514,10 +1530,430 @@ const TRAINING_MORE_FOLDERS=[
 ];
 // Web layout only: checkpoint controls are file operations, not model precision settings.
 const TRAINING_CHECKPOINT_KEYS = new Set(["RESUME_TRAINING","SAVE_STATE","SAVE_STATE_ON_TRAIN_END","KEEP_LAST_N_STATES"]);
+// Resolution staging uses one normal Setup editor. Only backend-supported
+// stage fields are captured; the rest of the training form remains shared.
+const STAGE_PLAN_KEY="RESOLUTION_STAGE_PLAN", STAGE_EDIT_KEY="RESOLUTION_STAGE_EDIT";
+// -2 marks the new idle editor; old -1 drafts may still contain the last edited stage.
+const STAGE_IDLE=-2;
+const STAGE_KEYS={mp:"DATASET_MEGAPIXELS",epochs:"MAX_TRAIN_EPOCHS",optimizer:"OPTIMIZER_TYPE",lr:"LEARNING_RATE",args:"OPTIMIZER_ARGS",ema:"FAMILY_EMA",ema_cpu:"FAMILY_EMA_CPU",rank:"NETWORK_DIM",alpha:"NETWORK_ALPHA",batch:"BATCH_SIZE",adaptive:"ADAPTIVE_LR",clip:"MAX_GRAD_NORM"};
+function stageEnabled(values=S.values) {
+  return S.family==="krea2" && !!values.RESOLUTION_STAGING && (!S.state?.kind||S.state.kind==="standard");
+}
+function stageSnapshot(values=S.values) {
+  return {mp:String(values.DATASET_MEGAPIXELS??""),epochs:String(values.MAX_TRAIN_EPOCHS??""),
+    optimizer:String(values.OPTIMIZER_TYPE??""),lr:String(values.LEARNING_RATE??""),args:String(values.OPTIMIZER_ARGS??""),
+    ema:String(values.FAMILY_EMA||"0.98 (recommended)"),ema_cpu:[true,"1","true"].includes(values.FAMILY_EMA_CPU),rank:String(values.NETWORK_DIM||32),alpha:String(values.NETWORK_ALPHA||32),batch:String(values.BATCH_SIZE||1),
+    adaptive:[true,"1","true"].includes(values.ADAPTIVE_LR),clip:String(values.MAX_GRAD_NORM??"1")};
+}
+function stageFields(row) {
+  return Object.fromEntries(Object.entries(STAGE_KEYS).filter(([k])=>k in row).map(([k,v])=>[v,row[k]??""]));
+}
+function stageRestore(row) {
+  const fields=stageFields(row);
+  Object.assign(S.values,fields);syncInputs(Object.keys(fields));
+}
+function stageToggle(enabled) {
+  const rows=stageRows();
+  if(Number(S.values[STAGE_EDIT_KEY])>0&&rows[0])stageRestore(rows[0]);
+  S.values[STAGE_PLAN_KEY]=rows;
+  S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+}
+function stageRows(values=S.values) {
+  const live=values===S.values?S.liveStageEditor:null;
+  if(live){
+    const rows=live.rows.map(row=>({...row}));
+    if(live.edit!=null&&live.edit>=live.active&&rows[live.edit])
+      rows[live.edit]={...rows[live.edit],...stageSnapshot(values)};
+    return rows;
+  }
+  const rows=Array.isArray(values[STAGE_PLAN_KEY])?values[STAGE_PLAN_KEY].map(s=>({
+    adaptive:[true,"1","true"].includes(values.ADAPTIVE_LR),clip:String(values.MAX_GRAD_NORM??"1"),...s})):[];
+  const i=Number(values[STAGE_EDIT_KEY]);
+  if(Number.isInteger(i)&&i>0&&i<=rows.length&&rows[0])rows[i]=stageSnapshot(values);
+  else rows[0]=stageSnapshot(values);
+  return rows;
+}
+function stageSelected(values=S.values) {
+  if(values===S.values&&S.liveStageEditor)return S.liveStageEditor.edit??(S.liveStageEditor.active-1);
+  const i=Number(values[STAGE_EDIT_KEY]);
+  return Number.isInteger(i)&&i>0?i:0;
+}
+function liveStageSplitIndex(rows,active){
+  // Keep the fixed training clock and do not borrow from started stages.
+  for(let i=rows.length-1;i>=active;i--){
+    const n=Number(rows[i].epochs);
+    if(Number.isInteger(n)&&n>=2)return i;
+  }
+  return -1;
+}
+function stageBegin(i) {
+  if(S.liveStageEditor){
+    const live=S.liveStageEditor;
+    if(live.pending||!Number.isInteger(i)||i<live.active||i>live.rows.length||i>=64||i===live.edit)return false;
+    const rows=stageRows();
+    if(i===rows.length){
+      const donor=liveStageSplitIndex(rows,live.active);
+      if(donor<0)return false;
+      const n=Number(rows[donor].epochs), split=Math.floor(n/2);
+      const added={...rows[donor],epochs:String(split)};
+      rows[donor].epochs=String(n-split);
+      rows.push(added);
+      live.message="New stage · "+split+" epochs from Stage "+(donor+1)+".";
+    }
+    live.rows=rows;
+    live.edit=i;
+    S.values[STAGE_EDIT_KEY]=i;
+    stageRestore(live.rows[i]);
+    return true;
+  }
+  const rows=stageRows();
+  if(!Number.isInteger(i)||i<0||i>rows.length||i>=64||i===stageSelected())return false;
+  if(i===rows.length)rows.push({...rows.at(-1)});
+  S.values[STAGE_PLAN_KEY]=rows;
+  S.values[STAGE_EDIT_KEY]=i===0?STAGE_IDLE:i;
+  stageRestore(rows[i]);
+  return true;
+}
+function stageMove(i,to) {
+  if(S.liveStageEditor)return false;
+  const rows=stageRows(), selected=stageSelected();
+  if(i<1||to<1||i>=rows.length||to>=rows.length||i===to)return false;
+  [rows[i],rows[to]]=[rows[to],rows[i]];
+  S.values[STAGE_PLAN_KEY]=rows;
+  const next=selected===i?to:selected===to?i:selected;
+  S.values[STAGE_EDIT_KEY]=next===0?STAGE_IDLE:next;
+  return true;
+}
+function stageRemove(i) {
+  if(S.liveStageEditor){
+    const live=S.liveStageEditor, rows=stageRows();
+    if(live.pending||!Number.isInteger(i)||i<live.active||i>=rows.length||rows.length-live.active<2)return false;
+    const recipient=i>live.active?i-1:i+1;
+    const n=Number(rows[i].epochs), other=Number(rows[recipient].epochs);
+    if(!Number.isInteger(n)||n<1||!Number.isInteger(other)||other<1)return false;
+    rows[recipient].epochs=String(n+other);
+    rows.splice(i,1);
+    const target=recipient>i?recipient-1:recipient;
+    live.rows=rows;live.edit=target;
+    live.message="Removed Stage "+(i+1)+" · "+n+" epochs moved to Stage "+(target+1)+".";
+    S.values[STAGE_EDIT_KEY]=target;
+    stageRestore(rows[target]);
+    return true;
+  }
+  const rows=stageRows(), selected=stageSelected();
+  if(i<1||i>=rows.length)return false;
+  rows.splice(i,1);
+  S.values[STAGE_PLAN_KEY]=rows;
+  const next=selected===i?0:selected>i?selected-1:selected;
+  S.values[STAGE_EDIT_KEY]=next===0?STAGE_IDLE:next;
+  if(selected===i)stageRestore(rows[0]);
+  return true;
+}
+function stageRehearsalEnabled(settings=S.set) {
+  return settings?.experimental_high_res_rehearsal==="1";
+}
+function stageRehearsalValue(values, settings=S.set, recordedRun=false) {
+  return recordedRun||stageRehearsalEnabled(settings)?values.STAGE_REINFORCE:0;
+}
+function stageLaunchValues(values=S.values) {
+  if(S.family==="krea2"&&!stageRehearsalEnabled()&&"STAGE_REINFORCE" in values)
+    values={...values,STAGE_REINFORCE:"0"};
+  if(S.family!=="krea2"||!values.RESOLUTION_STAGING||!Array.isArray(values[STAGE_PLAN_KEY]))return values;
+  const rows=stageRows(values);
+  return {...values,...stageFields(rows[0]),RESOLUTION_STAGING:rows.length>1,[STAGE_PLAN_KEY]:rows,[STAGE_EDIT_KEY]:-1};
+}
+const LEGACY_STAGE_KEYS=new Set(["RESOLUTION_STAGES","STAGE2_MP","STAGE2_EPOCHS","STAGE2_OPTIMIZER","STAGE3_MP","STAGE3_EPOCHS","STAGE3_OPTIMIZER"]);
+function stageLegacy(values) {
+  const first=stageSnapshot(values), rows=[first];
+  const base=Number(first.mp), epochs=Number(first.epochs), three=values.RESOLUTION_STAGES==="3";
+  const rounded=x=>{const f=Math.floor(x);return x-f===.5?f+(f%2):Math.round(x);};
+  for(const [n,ratio] of (three?[[2,.5],[3,.25]]:[[2,.25]])){
+    const opt=values["STAGE"+n+"_OPTIMIZER"]||"Inherit", prev=rows.at(-1);
+    const name=opt==="Inherit"?prev.optimizer:opt.toLowerCase().replace("-","_");
+    const switched=name!==prev.optimizer;
+    rows.push({...prev,mp:String(values["STAGE"+n+"_MP"]||Math.max(.25,rounded(base*ratio*10000)/10000)),
+      epochs:String(values["STAGE"+n+"_EPOCHS"]||Math.max(1,rounded(epochs*(three?.3:.6)))),
+      optimizer:name,lr:switched?(name==="polaris_me"?"0.02":"0.00045"):prev.lr,args:switched?"":prev.args});
+  }
+  return rows;
+}
+function stageEditorChanged() {
+  // Refresh the selected stage immediately, not after the planner round trip.
+  if(S.state?.hidden&&S.fam?.form)applyFormDisplay();else renderStagePreview();
+  if(S.liveStageEditor)lockLiveStageControls();
+  else saveStateSoon();
+  refreshStateSoon();
+}
+// Stage metrics use stable field order and compare against the preceding stage.
+function stageMetricData(row, previous, values={}){
+  const normalized=s=>({
+    mp:String(s.mp??""),optimizer:String(s.optimizer??""),epochs:String(s.epochs??""),
+    rank:String(s.rank||values.NETWORK_DIM||32),batch:String(s.batch||values.BATCH_SIZE||1),
+    ema:String(s.ema||values.FAMILY_EMA||"Off").split(" ")[0]
+  });
+  const now=normalized(row), before=previous?normalized(previous):null;
+  const changed=key=>!!before&&(key==="optimizer"||key==="ema"?now[key]!==before[key]:
+    now[key]!==before[key]&&!(now[key]!==""&&before[key]!==""&&Number.isFinite(Number(now[key]))&&Number(now[key])===Number(before[key])));
+  const pretty=now.optimizer==="lora_tsd"&&/(?:^|\s)research_r13=compact(?:\s|$)/.test(String(row.args||""))?"Vesper-ME":
+    ({muon_me:"Muon-ME",polaris_me:"Polaris-ME",puresoap:"PureSOAP",soap:"SOAP",adamw:"AdamW",adamw_me:"AdamW-ME",lion_me:"Lion-ME",ademamix_me:"AdEMAMix-ME",prodigy:"Prodigy",prodigyplus:"Prodigy+SF",lora_tsd:"LoRA-TSD"})[now.optimizer]||now.optimizer;
+  return [
+    ["mp","Resolution",now.mp+" MP"],
+    ["optimizer","Optimizer",pretty],
+    ["epochs","Epochs",now.epochs+" ep"],
+    ["rank","Network rank","r"+now.rank],
+    ["batch","Batch size","B"+now.batch],
+    ["ema","Weight averaging","EMA "+now.ema]
+  ].map(([key,label,value])=>({key,label,value,changed:changed(key)}));
+}
+function stageMetricIcon(key){
+  const paths={
+    mp:"M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3M8 8h8v8H8z",
+    optimizer:"M13 2 4 14h7l-1 8 10-12h-7z",
+    epochs:"m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3",
+    rank:"m12 3 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5M3 16l9 5 9-5",
+    batch:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    ema:"M2 12h4l3-7 5 14 3-7h5"
+  };
+  const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg"), p=document.createElementNS(ns,"path");
+  for(const [k,v] of Object.entries({viewBox:"0 0 24 24",width:"14",height:"14",fill:"none",stroke:"currentColor","stroke-width":"1.7","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true",focusable:"false"}))svg.setAttribute(k,v);
+  p.setAttribute("d",paths[key]);svg.append(p);return svg;
+}
+function stageMetricRow(row,previous){
+  return el("div",{class:"resolution-stage-metrics"},...stageMetricData(row,previous,S.values).map(m=>
+    el("span",{class:"resolution-stage-metric metric-"+m.key+(m.changed?" changed":""),title:m.label+(m.changed?" · changed from previous stage":""),"aria-label":m.label+": "+m.value+(m.changed?", changed from previous stage":"")},
+      stageMetricIcon(m.key),el("span",{text:m.value}))));
+}
+// Starter schedules are relative to the initial Setup, never fixed optimizer recipes.
+const STAGE_PRESETS=[
+  {id:"gentle",label:"Gentle",ratios:[.75,.5]},
+  {id:"balanced",label:"Balanced",ratios:[.5,.25]},
+  {id:"fast",label:"Fast",ratios:[.25]}
+];
+function stagePresetRows(initial,id){
+  const preset=STAGE_PRESETS.find(p=>p.id===id),base=Number(initial?.mp),epochs=Number(initial?.epochs);
+  if(!preset||!Number.isFinite(base)||base<=.25||base>16||!Number.isInteger(epochs)||epochs<1||epochs>=10000)return null;
+  const targets=[];
+  for(const ratio of preset.ratios){
+    const mp=Math.max(.25,Math.round(base*ratio*10000)/10000);
+    if(mp<base&&mp!==(targets.at(-1)))targets.push(mp);
+  }
+  const extra=Math.min(10000-epochs,Math.max(targets.length,Math.round(epochs*.6)));
+  if(!targets.length||extra<1)return null;
+  // If only one epoch remains, use the final target instead of creating a zero-epoch stage.
+  const used=targets.slice(-extra),length=Math.floor(extra/used.length),remainder=extra%used.length;
+  return [{...initial},...used.map((mp,i)=>({...initial,mp:String(mp),epochs:String(length+(i<remainder?1:0))}))];
+}
+function stagePresetMatches(rows,candidate){
+  if(!candidate||rows.length!==candidate.length)return false;
+  const numeric=new Set(["mp","epochs","lr","rank","alpha","batch","clip"]);
+  return rows.every((row,i)=>Object.keys(STAGE_KEYS).every(key=>{
+    const a=row[key],b=candidate[i][key];
+    return numeric.has(key)&&a!=null&&b!=null&&a!==""&&b!==""?Number(a)===Number(b):String(a??"")===String(b??"");
+  }));
+}
+function stageApplyPreset(id){
+  const rows=stageRows(),candidate=stagePresetRows(rows[0],id);
+  if(!candidate||stagePresetMatches(rows,candidate))return false;
+  const known=STAGE_PRESETS.some(p=>stagePresetMatches(rows,stagePresetRows(rows[0],p.id)));
+  if(rows.length>1&&!known&&!confirm("Replace your additional stages with the "+STAGE_PRESETS.find(p=>p.id===id).label+" preset? Initial training stays unchanged."))return false;
+  S.values[STAGE_PLAN_KEY]=candidate;S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+  stageRestore(candidate[0]);
+  return true;
+}
+function renderStagePresets(rows,readOnly){
+  const toolbar=$("resolutionStagePresets");
+  if(!toolbar)return;
+  toolbar.hidden=readOnly||!!S.liveStageEditor;
+  if(toolbar.hidden)return;
+  toolbar.replaceChildren();
+  const choices=STAGE_PRESETS.map(p=>[p,stagePresetRows(rows[0],p.id)]);
+  const selected=choices.findIndex(([,candidate])=>stagePresetMatches(rows,candidate));
+  const indicator=el("span",{class:"fg-segment-indicator","aria-hidden":"true"});
+  indicator.hidden=selected<0;
+  if(selected>=0)indicator.style.transform="translateX("+(selected*100)+"%)";
+  toolbar.append(indicator);
+  for(const [i,[preset,candidate]] of choices.entries()){
+    const title=candidate?candidate.slice(1).map(r=>r.epochs+" ep × "+r.mp+" MP").join(" → ")+"; inherits initial optimizer, LR, rank, EMA and batch.":"Set initial resolution above 0.25 MP and leave room for additional epochs.";
+    toolbar.append(el("button",{class:"btn btn-sm",type:"button",disabled:!candidate,"aria-pressed":String(i===selected),"data-stage-preset":preset.id,title,text:preset.label,
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:()=>{if(stageApplyPreset(preset.id))stageEditorChanged();}}));
+  }
+}
+// Expected proportions, not fixed quotas: the trainer draws a seeded
+// rehearsal decision first, then a crop decision for non-rehearsal steps.
+function stageRehearsalMix(value, cropEnabled, cropValue=50){
+  const rehearsal=Number(value??0), crop= cropEnabled?Number(cropValue??50):0;
+  if(!Number.isFinite(rehearsal)||rehearsal<0||rehearsal>100||
+     !Number.isFinite(crop)||crop<0||crop>100)return null;
+  return {rehearsal,whole:(100-rehearsal)*(1-crop/100),crop:(100-rehearsal)*crop/100};
+}
+function stageExpectedMP(mp,initial,rehearsal){
+  return mp<initial?mp+(initial-mp)*rehearsal/100:mp;
+}
+// Provisional image-throughput bonuses for true batching, not gradient accumulation.
+function stageBatchThroughput(batch){
+  const n=Number(batch??1);
+  if(!Number.isInteger(n)||n<1)return null;
+  return 1+[0,.15,.25,.35,.40,.45,.50,.55][Math.min(n,8)-1];
+}
+function stageWorkloadEstimate(rows,rehearsal){
+  const first=Number(rows[0]?.mp);
+  const total=rows.reduce((sum,s)=>sum+Number(s.epochs),0);
+  const baseline=total*first; // same epochs, initial MP, batch 1
+  if(!Number.isFinite(baseline)||baseline<=0)return null;
+  let pixels=0,time=0,hasBatchGain=false,previousBatch=1;
+  for(const s of rows){
+    const factor=stageBatchThroughput(s.batch);
+    const work=Number(s.epochs)*stageExpectedMP(Number(s.mp),first,rehearsal);
+    if(factor===null||!Number.isFinite(work)||work<=0)return null;
+    const batch=Number(s.batch??1);
+    hasBatchGain ||= batch>previousBatch;
+    previousBatch=batch;
+    pixels+=work;
+    time+=work/factor;
+  }
+  return {savedPixels:Math.round(100*(1-pixels/baseline)),savedTime:Math.round(100*(1-time/baseline)),hasBatchGain};
+}
+function renderStageRehearsal(rows,mix){
+  const host=$("stageRehearsalMix"), slider=$("stageRehearsalSlider");
+  if(!host)return;
+  if(slider&&mix)slider.value=String(mix.rehearsal);
+  const sig=JSON.stringify([rows[0]?.mp,mix]);
+  if(host.dataset.signature===sig)return;
+  host.dataset.signature=sig;host.replaceChildren();
+  if(!mix){
+    host.append(el("span",{class:"field-hint",text:"Enter a percentage from 0 to 100."}));return;
+  }
+  const {rehearsal,whole,crop}=mix;
+  const fmt=n=>Number(n.toFixed(1))+"%";
+  const bar=el("div",{class:"stage-rehearsal-bar","aria-hidden":"true"});
+  const legend=el("div",{class:"stage-rehearsal-legend"});
+  for(const [kind,label,value] of [["lower","Stage MP · whole",whole],["crop","Stage MP · crop",crop],
+    ["high",Number(rows[0]?.mp)+" MP · rehearsal",rehearsal]]){
+    if(kind==="crop"&&!crop)continue;
+    const part=el("span",{class:"stage-rehearsal-segment "+kind});
+    part.style.width=value+"%";bar.append(part);
+    legend.append(el("span",{class:"stage-rehearsal-key "+kind},el("i",{}),el("span",{text:label+" "+fmt(value)})));
+  }
+  const status=rehearsal===0?"Off · no high-res rehearsal":rehearsal===100?"All steps at initial MP · no resolution savings":"Mix in earlier detail · more pixels per step";
+  host.append(el("strong",{class:"stage-rehearsal-status",text:status}),bar,legend);
+}
+function renderStagePreview() {
+  const host=$("resolutionStagePreview");
+  if(!host)return;
+  const enabled=stageEnabled();
+  host.hidden=!enabled;
+  if(!enabled)return;
+  const live=S.liveStageEditor, readOnly=ctxKind()==="run"&&!live;
+  if(!Array.isArray(S.values[STAGE_PLAN_KEY])){
+    // Saved pre-snapshot presets retain their original schedule.
+    S.values[STAGE_PLAN_KEY]=stageLegacy(S.values);
+    S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+  }
+  if(!readOnly&&!live&&Number(S.values[STAGE_EDIT_KEY])===-1){
+    if(S.values[STAGE_PLAN_KEY][0])stageRestore(S.values[STAGE_PLAN_KEY][0]);
+    S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+  }
+  if(!readOnly&&!live&&Number(S.values[STAGE_EDIT_KEY])===0)S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+  const rows=stageRows(), edit=Number(S.values[STAGE_EDIT_KEY]);
+  if(!readOnly&&!live)S.values[STAGE_PLAN_KEY]=rows;
+  const saved=live?rows:S.values[STAGE_PLAN_KEY];
+  const reinforceSlot=$("f_STAGE_REINFORCE")?.closest(".training-core-slot");
+  if(reinforceSlot)reinforceSlot.hidden=!stageRehearsalEnabled()||!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
+  const mix=stageRehearsalMix(stageRehearsalValue(S.values,S.set,!!(readOnly||live)),false,0);
+  renderStageRehearsal(rows,mix);
+  const sig=JSON.stringify([rows,edit,readOnly,mix,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,S.values.DETAIL_CROPPING,S.values.RARE_TARGETING,S.values.RARE_CROP_LEVEL,
+    live&&[live.active,live.edit,live.pending,live.message,live.edit==null?liveStageProgress(rows,live.active):null]]);
+  if(host.dataset.signature===sig)return;
+  host.dataset.signature=sig;host.replaceChildren();
+  const first=Number(rows[0]?.mp), total=rows.reduce((a,s)=>a+(Number(s.epochs)||0),0);
+  const valid=(s,i=0)=>Number.isFinite(Number(s.mp))&&Number(s.mp)>0&&Number(s.mp)<=16&&
+    (i===0||Number(s.mp)>=.25&&Number(s.mp)<=first)&&Number.isInteger(Number(s.epochs))&&Number(s.epochs)>0&&
+    Number.isFinite(Number(s.lr))&&Number(s.lr)>0&&!!s.optimizer;
+  const button=(text,title,fn)=>el("button",{type:"button",class:"btn btn-sm",text,title,onclick:fn});
+  const body=el("div",{class:"resolution-stage-list"});
+  const hint=$("resolutionStageHeaderHint");
+  if(hint)hint.textContent=live?(live.edit==null?"Live · select an upcoming stage":"Editing upcoming stage · training continues"):
+    readOnly?"Saved training stages":"Select a stage to edit";
+  renderStagePresets(rows,readOnly);
+  for(const [i,s] of rows.entries()){
+    const active=!readOnly&&stageSelected()===i;
+    const editable=!readOnly&&(!live||(i>=live.active&&!live.pending));
+    const name=i===0?"Initial training":"Stage "+(i+1);
+    const select=()=>{if(stageBegin(i))stageEditorChanged();};
+    const heading=!editable?el("strong",{text:name}):el("button",{type:"button",class:"resolution-stage-select",text:name,title:"Edit "+name,"aria-pressed":String(active),onclick:select});
+    const status=live?(i<live.active-1?"✓ Complete":i===live.active-1?"Training":active?"Editing":"Upcoming"):(active?"Editing":"");
+    const effective=mix?stageExpectedMP(Number(s.mp),first,mix.rehearsal):Number(s.mp);
+    const ratio=first>0&&effective>0?Math.min(1,effective/first):0;
+    const delta=first>0&&mix?Math.round(100*(1-effective/first)):0;
+    const mixed=!!(mix&&mix.rehearsal>0&&Number(s.mp)<first);
+    const main=el("div",{class:"resolution-stage-row"+(active||live&&i===live.active-1?" active":"")+(editable?" selectable":"")},
+      el("div",{class:"resolution-stage-line"},heading,el("span",{class:"resolution-stage-editing",text:status})),
+      el("div",{class:"resolution-stage-line resolution-stage-metric-line"},stageMetricRow(s,rows[i-1]),
+        el("span",{class:"resolution-stage-saving",text:mixed?"~"+Number(effective.toFixed(3))+" MP avg"+(delta>0?" · ↓ "+delta+"% pixels":""):delta>0?"↓ "+delta+"% pixels":"",
+          title:"Expected nominal pixels per image, including high-res rehearsal; not a wall-clock estimate"})));
+    if(editable)main.addEventListener("click",e=>{if(!e.target.closest("button"))select();});
+    if(live&&i===live.active-1){
+      const bar=el("div",{class:"resolution-stage-track",title:"Current stage progress"});
+      const fill=el("div",{class:"resolution-stage-fill"});
+      fill.style.width=(liveStageProgress(rows,live.active)*100)+"%";bar.append(fill);main.append(bar);
+    }
+    if(active&&(!live||live.edit!=null)){
+      const bar=el("div",{class:"resolution-stage-track",title:"Expected pixel count relative to initial training, including rehearsal; not wall-clock time"});
+      const fill=el("div",{class:"resolution-stage-fill"});fill.style.width=(ratio*100)+"%";bar.append(fill);
+      main.append(bar,el("div",{class:"resolution-stage-line"},el("span",{text:"LR "+s.lr+(s.adaptive?" · Adaptive":""),title:s.args||"Default optimizer arguments"})));
+    }
+    if(editable&&i>0){
+      const actions=el("div",{class:"resolution-stage-actions"});
+      const move=to=>{if(stageMove(i,to))stageEditorChanged();};
+      if(!live&&i>1)actions.append(button("↑","Move stage earlier",()=>move(i-1)));
+      if(!live&&i<saved.length-1)actions.append(button("↓","Move stage later",()=>move(i+1)));
+      const removable=!live||rows.length-live.active>1;
+      const remove=button("×",removable?(live?"Remove stage "+(i+1)+" and transfer its epochs to another upcoming stage":"Remove stage "+(i+1)):"At least one upcoming stage must retain the remaining epochs",()=>{if(stageRemove(i))stageEditorChanged();});
+      remove.disabled=!removable;actions.append(remove);
+      main.firstElementChild.append(actions);
+    }
+    body.append(main);
+  }
+  host.append(body);
+  if(!readOnly){
+    const canAdd=saved.length<64&&(!live||!live.pending&&liveStageSplitIndex(rows,live.active)>=0);
+    const add=button("+ Add stage",saved.length>=64?"Maximum 64 stages":live?
+      canAdd?"Split epochs from an upcoming stage; total epochs stay unchanged":live.pending?"Waiting for trainer acknowledgement":"Adding a stage needs an upcoming stage with at least two epochs":
+      "Configure another stage in Setup",()=>{if(stageBegin(saved.length))stageEditorChanged();});
+    add.classList.add("resolution-stage-add");add.disabled=!canAdd;host.append(add);
+  }
+  if(live){
+    const message=el("span",{class:"resolution-stage-shared",role:"status",text:live.message||""});
+    const actions=el("div",{class:"resolution-stage-line"});
+    if(live.edit!=null){
+      const apply=el("button",{type:"button",class:"btn primary",text:"Apply at next epoch",disabled:!!live.pending,onclick:applyLiveStageEdits});
+      actions.append(button("Cancel","Discard unapplied edits and follow the active stage",cancelLiveStageEdits),apply);
+    }
+    actions.append(message);host.append(actions);
+    if(live.edit!=null)host.append(el("span",{class:"resolution-stage-shared",text:"Live edits keep the total epoch count fixed."}));
+  }
+  if(mix&&total>0&&total<=10000&&first>0&&rows.every(valid)){
+    const estimate=stageWorkloadEstimate(rows,mix.rehearsal);
+    const savings=el("div",{class:"resolution-stage-line"});
+    if(estimate){
+      const {savedPixels,savedTime,hasBatchGain}=estimate;
+      const rareExtra=!!(S.values.DETAIL_CROPPING||S.values.RARE_TARGETING);
+      savings.append(el("span",{class:"resolution-stage-saving",
+        text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; independent of batch size. Excludes additional detail and rare crops."}),
+        el("span",{class:"resolution-stage-saving",
+        text:hasBatchGain&&savedTime>0?"↓ ~"+savedTime+"% "+(rareExtra?"base training time":"training time"):"",
+        title:"Approximate time saving vs all epochs at Stage 1 MP, batch 1. Batch 2 assumes +15% image throughput; diminishing bonuses cap at +55%. Assumes adequate VRAM; excludes optimizer, fixed overhead, bucket underfill and additional detail and rare crops. Not a measured runtime."}));
+    }
+    host.append(el("div",{class:"resolution-stage-line resolution-stage-total"},
+      el("strong",{text:total+" epochs · "+rows.length+" stages"}),savings));
+  }
+}
+
 function trainingUiSections(sections) {
   const compensation=sections.find(sec=>sec.tab==="training"&&sec.id==="other")?.rows.find(r=>r?.key==="KREA2_SELECTIVE_COMPENSATION");
   const hasOptimizer=sections.some(sec=>sec.tab==="training"&&sec.id==="optimizer");
   return sections.flatMap(sec=>{
+    if(S.family==="krea2"&&sec.id==="params")sec={...sec,rows:sec.rows.filter(r=>!LEGACY_STAGE_KEYS.has(r?.key))};
     if(sec.tab==="training" && sec.id==="optimizer")return [compensation?{...sec,title:"Advanced optimization",rows:[...sec.rows,{
       ...compensation,hint:"Advanced override for built-in Muon (match_rms_adamw). New Selective configurations enable it automatically when supported. Restored runs retain their saved choice. Active updates receive a bounded square-root multiplier; full probes and decay are unchanged."
     }]}:{...sec,title:"Advanced optimization"}];
@@ -1548,7 +1984,7 @@ function trainingMoreCardVisible(card) {
 }
 const TRAINING_CORE_CARDS = [
   {id:"parameters",title:"Training parameters",keys:["FAMILY_KIND","NETWORK_DIM","NETWORK_ALPHA","LOKR_FACTOR","DATASET_MEGAPIXELS","MAX_TRAIN_EPOCHS","BATCH_SIZE","NETWORK_TYPE"]},
-  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
+  {id:"learning",title:"Optimizer & learning rate",keys:["OPTIMIZER_TYPE","LEARNING_RATE","POLORA_MAGNITUDE","PURESOAP_BOUND","ADAPTIVE_LR","FAMILY_EMA","KREA2_TRAINING_METHOD","RESOLUTION_STAGING","KREA2_SELECTIVE_BLOCK_CHECK","KREA2_DIRECTION_EDIT","KREA2_DIRECTION_TARGET_TAGS"]},
   {id:"distribution",title:"Training Step Distribution",keys:["TIMESTEP_SPREAD"]},
   {id:"memory",title:"Memory & precision",keys:["FAMILY_PRECISION","BLOCKS_SWAP"]}
 ];
@@ -1571,7 +2007,29 @@ function trainingCoreSync(host=$("trainingForm")) {
   for(const card of host.querySelectorAll(".training-core-card")){
     const slots=[...card.querySelectorAll(":scope > .card-content > .training-core-slot")];
     const planner=card.querySelector(".optimizer-vram");
-    card.hidden=!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
+    card.hidden=card.id==="sec-core-staging"?!stageEnabled():!slots.some(n=>!n.hidden)&&(!planner||planner.hidden);
+    if(card.id==="sec-core-parameters"||card.id==="sec-core-learning"){
+      const title=card.querySelector(":scope > .card-title");
+      const base=card.id==="sec-core-parameters"?"Training parameters":"Optimizer & learning rate";
+      const edit=Number(S.values[STAGE_EDIT_KEY]);
+      const live=S.liveStageEditor;
+      if(title)title.textContent=base+(stageEnabled()?(live?(live.edit==null?" · Stage "+live.active+" · Live":" · Editing Stage "+(live.edit+1)):
+        edit>0?" · Editing Stage "+(edit+1):" · Initial training"):"");
+    }
+  }
+  renderStagePreview();
+  lockLiveStageControls();
+}
+// Move the original controls into the switch tiles that own them. The schema
+// still controls visibility, disabled state, persistence and search by key.
+function groupDetailCropControls(body){
+  for(const [ownerKey,fieldKey] of [["RARE_TARGETING","RARE_CROP_LEVEL"]]){
+    const owner=body.querySelector('.form-row[data-key="'+ownerKey+'"]');
+    const field=body.querySelector('.form-row[data-key="'+fieldKey+'"]');
+    if(!owner||!field||owner.contains(field))continue;
+    const slot=el("div",{class:"crop-tile-fields","data-crop-owner":ownerKey});
+    slot.append(field);
+    owner.append(slot);
   }
 }
 // Frequency-based order for the remaining settings in the Training & model dialog.
@@ -1598,6 +2056,7 @@ function orderTrainingModelDialog(folder) {
   const children=[...body.children];
   children.sort((a,b)=>priority(a)-priority(b));
   for(const node of children)body.append(node);
+  groupDetailCropControls(body);
   // The group only contains Seed now; the epoch count is on the main page.
   const length=body.querySelector('.form-group[data-group="length"]');
   if(length&&length.querySelectorAll(".form-row[data-key]").length===1&&length.querySelector('[data-key="SEED"]')){
@@ -1653,6 +2112,19 @@ function buildTrainingBento(host,strip,links) {
     if(!body.children.length&&def.id!=="memory"&&def.id!=="learning")continue;
     if(after)after.after(card);else host.prepend(card);
     after=card;
+  }
+  if(S.family==="krea2"){
+    const body=el("div",{class:"card-content"}), card=el("div",{class:"section-card training-core-card",id:"sec-core-staging",hidden:!stageEnabled(),"data-training-core":"staging"},
+      el("div",{class:"card-title resolution-stage-header",
+        title:"Training method, precision and other non-stage settings are shared. EMA, rank and batch can vary by stage where supported. A rank change freezes earlier factors and starts a fresh residual; exported rank accumulates. Upcoming stages can be edited at epoch boundaries; caches are prepared when needed."},
+        el("span",{text:"Training stages"}),el("span",{id:"resolutionStageHeaderHint",class:"resolution-stage-header-hint",text:"Select a stage to edit"}),
+        el("div",{id:"resolutionStagePresets",class:"fg-segmented resolution-stage-presets",role:"group","aria-label":"Training stage presets"})),body);
+    if($("f_RESOLUTION_STAGING")){
+      trainingCoreSlot(host,"STAGE_REINFORCE",body);
+      body.append(el("div",{id:"resolutionStagePreview",hidden:true}));
+      if(after)after.after(card);else host.prepend(card);
+      after=card;
+    }
   }
   for(const group of host.querySelectorAll(".section-card[data-section] .form-group")){
     if(!group.querySelector(".form-row[data-key]"))group.remove();
@@ -2268,7 +2740,10 @@ function renderRow(r, compactSection = false) {
       if (r.key === "OPTIMIZER_TYPE" && opts.includes("lora_tsd") && !opts.includes("vesper_me"))
         opts.splice(opts.indexOf("lora_tsd")+1, 0, "vesper_me");
       for (const c of opts) {
-        const o = el("option", {value: c, text: c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
+        // A saved research-only training method must not reappear as an available choice.
+        const obsolete=r.key==="KREA2_TRAINING_METHOD"&&!r.choices.includes(c);
+        const o = el("option", {value: c, text: obsolete?"Choose training method…":c === "vesper_me" ? "Vesper-ME" : choiceText(r, c)});
+        if(obsolete){o.disabled=true;o.title="The saved method is not available in this build. Select Standard or Global replay.";}
         const tip = c === "vesper_me" ? "Compact Round 13, ordinary LoRA. Independent of training method; Krea 2 supports optional Selective. Suggested editable LR .005 (not calibrated on all families), EMA .98. Choose before resuming." : choiceTip(r, c);
         if (tip) o.title = tip;
         input.append(o);
@@ -2292,7 +2767,9 @@ function renderRow(r, compactSection = false) {
       other.style.display = "none";
       input._other = other;
     } else {
-      input = el("input", {type: "text", id: "f_" + r.key, oninput: (e) => set(e.target.value)});
+      input = el("input", {type: r.key==="STAGE_REINFORCE"?"number":"text", id: "f_" + r.key,
+        ...(r.key==="STAGE_REINFORCE"?{min:0,max:100,step:"any","aria-label":"High-res rehearsal percentage"}:{}),
+        oninput: (e) => set(e.target.value)});
       input.value = v ?? "";
     }
     const lab = el("span", {class: "field-label", text: compactHelp ? "" : r.label + ":"});
@@ -2306,6 +2783,14 @@ function renderRow(r, compactSection = false) {
       lab.append(el("span", {class: "tip-mark", text: " ⓘ", "aria-label": r.tip}));
     }
     const row = el("div", {class: "field-row"}, lab, input);
+    if(r.key==="STAGE_REINFORCE"){
+      const slider=el("input",{id:"stageRehearsalSlider",type:"range",min:0,max:100,step:1,
+        value:String(Number(v)||0),"aria-label":"High-res rehearsal percentage",oninput:e=>{
+          if(input.disabled||input.inert||wrap.closest("[inert]"))return;
+          input.value=e.target.value;set(input.value);
+        }});
+      row.append(el("div",{class:"stage-rehearsal-controls"},slider,input));
+    }
     if (input._other) row.append(input._other);
     let upStatus = null;
     if (r.kind === "path" || r.kind === "folder") {
@@ -2368,6 +2853,7 @@ function renderRow(r, compactSection = false) {
   if (link && !compactHelp) wrap.append(el("div", {class: "field-hint"}, link));
   if (r.warn) wrap.append(el("div", {class: "field-hint tc-warn"}, r.warn, r.warn_link ? el("a", {class: "inline-link",
     target: "_blank", rel: "noopener", href: r.warn_link, text: " Best values: the Reddit discussion →"}) : ""));
+  if(r.key==="STAGE_REINFORCE")wrap.append(el("div",{id:"stageRehearsalMix",class:"stage-rehearsal-mix"}));
   if (compactHelp) wrap.append(compactHelp.box);
   if (explain) wrap.append(explain.box);
   return wrap;
@@ -2917,11 +3403,17 @@ function normalizeBucketModes(changed=null) {
   }
 }
 function onValue(r, val) {
+  if(S.liveStageEditor&&ctxKind()==="run"&&
+      (liveStageField(r.key)||$("trainingForm")?.querySelector('.form-row[data-key="'+CSS.escape(r.key)+'"]'))&&
+      (S.liveStageEditor.edit==null||S.liveStageEditor.pending||!liveStageField(r.key))){
+    syncInputs([r.key]);return;
+  }
   if (r.key === "OPTIMIZER_TYPE" && val === "vesper_me") { pickVesper(); return; }
   const wasVesper = r.key === "OPTIMIZER_TYPE" && isVesper(S.values);
   const prev = S.values[r.key];
   if (r.key === "OPTIMIZER_TYPE" && (prev !== val || wasVesper)) rememberOptimizerArgs(S.values);
   S.values[r.key] = val;
+  if(r.key==="RESOLUTION_STAGING")stageToggle(val);
   if (BUCKET_MODE_KEYS.includes(r.key)) {
     normalizeBucketModes(r.key);
     syncInputs(BUCKET_MODE_KEYS);
@@ -3072,6 +3564,7 @@ function onValue(r, val) {
     syncInputs(["KREA2_SELECTIVE_COMPENSATION"]);
   }
   if (timestepMapKeys.includes(r.key)) updateTimestepMap();
+  if(r.key==="RESOLUTION_STAGING"&&S.state?.hidden&&S.fam?.form)applyFormDisplay();else renderStagePreview();
   refreshStateSoon();
   saveStateSoon();
 }
@@ -3280,6 +3773,24 @@ function memoryPlannerDetails(plan, summary, {consolidated=false}={}) {
   if (Number.isFinite(plan.card_gb)) line("Dedicated VRAM",fmt(plan.card_gb));
   if (Number.isFinite(plan.host_total_gib)) line("Total system RAM",fmt(plan.host_total_gib));
   if (plan.reason) body.append(el("div",{class:"field-hint",text:plan.reason}));
+  if (Number.isFinite(plan.history_correction_gib) && plan.history_correction_gib !== 0)
+    line("Learned upward adjustment (included)",fmt(plan.history_correction_gib));
+  const history = plan.history_observation;
+  if (history?.ordinary) {
+    const h = history.ordinary;
+    line("Matched allocator reserved peak",fmt(h.reserved_peak_gib));
+    if (Number.isFinite(h.allocated_peak_gib)) line("Matched allocator allocated peak",fmt(h.allocated_peak_gib));
+    if (Number.isFinite(h.device_used_snapshot_gib)) line("Device-wide used (sample, not peak)",fmt(h.device_used_snapshot_gib));
+    if (Number.isFinite(h.reference_delta_gib))
+      line("Observed vs training reference (advisory)",(h.reference_delta_gib>=0?"+":"")+fmt(h.reference_delta_gib));
+  }
+  for (const stage of history?.staged || []) {
+    const tag = "Stage "+stage.stage+(Number.isFinite(stage.nominal_mp)?" · "+stage.nominal_mp+" MP":"");
+    line(tag+" reserved peak (advisory)",fmt(stage.reserved_peak_gib));
+    if (Number.isFinite(stage.allocated_peak_gib)) line(tag+" allocated peak",fmt(stage.allocated_peak_gib));
+    if (Number.isFinite(stage.observed_min_mp) && Number.isFinite(stage.observed_max_mp))
+      line(tag+" actual image area",stage.observed_min_mp.toFixed(3)+"–"+stage.observed_max_mp.toFixed(3)+" MP");
+  }
   const breakdown=(plan.breakdown || []).filter(r=>Array.isArray(r)&&Number.isFinite(r[1]));
   if (breakdown.length) {
     body.append(el("div",{class:"block-memory-detail-title",text:"Launch budget breakdown"}));
@@ -3372,6 +3883,8 @@ function vramCapacityBreakdown(plan) {
       {label:"Optimizer state",value:opt.state_gib,color:"state"},
       {label:plan.ema_on_cpu?(plan.measured_phase_reference?"CPU EMA (host)":"CPU EMA — retained GPU allowance"):"EMA",value:plan.ema_storage_gib,color:"ema"},
       {label:plan.measured_phase_reference?"Observed device overhead allowance":"Runtime allowance (unmeasured)",value:plan.measured_phase_reference?(plan.measured_gpu_allowance_gib??0):(launchView ? (plan.runtime_allowance_gib ?? 0) : (plan.display_runtime_allowance_gib ?? plan.runtime_allowance_gib ?? 0)),color:"reserve"},
+      ...(Number.isFinite(plan.history_correction_gib) && plan.history_correction_gib > 0 ?
+        [{label:"Learned upward adjustment",value:plan.history_correction_gib,color:"other"}] : []),
       ...(launchView ? [{label:"Safety margin",value:margin,color:"reserve"},
         {label:plan.measured_phase_reference?"Preview phase above training":"Uncalibrated preview contingency",value:Math.max(0,(plan.phase_peaks?.preview?.gpu_gib ?? 0)-(plan.phase_peaks?.train?.gpu_gib ?? 0)),color:"other"}] : [])
     ].filter(r => Number.isFinite(r.value) && r.value >= 0);
@@ -3852,7 +4365,7 @@ function renderTotalVram(host, plan) {
       plan.provisional ? "Estimated, not measured" : "",!plan.exact_targets ? "Target inventory unverified" : ""].filter(Boolean).join(" · ")}));
   advanced.append(residency);
   updateVramResidency(residency,plan);
-  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.measured_phase_reference ? "Graph uses separate measured-reference phase estimates and the configured margin; current device use is added once." : plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. No fixed device allowance; actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?
+  advanced.append(el("div",{class:"optimizer-vram-sub",text:plan.measured_phase_reference ? "Graph uses separate measured-reference phase estimates and the configured margin; current device use is added once." : plan.launch_budget_display ? "Graph includes the maximum estimated launch phase and configured safety margin. Historical allocator observations are not dedicated-memory measurements. Actual GPU peak remains unverified." : plan.display_calibration === "matched_replay_delta" ?
     "Common provisional training reference plus modeled precision, rank, optimizer and EMA changes. Launch budget remains separate." : plan.provisional ?
     (Number.isFinite(plan.display_peak_gb) ? "Provisional measured reference plus modeled rank, optimizer and EMA changes. Reductions are not validated peak savings; the conservative launch budget is unchanged." :
      "Provisional combined phase estimate; component allocations are not separately calibrated.") :
@@ -4174,7 +4687,10 @@ function markRetainedMemoryEstimate(panel, views, retained) {
 // The form response validates/normalizes settings. After that, poll only
 // the opaque memory job. A changed form or newer request invalidates it.
 function formRequestSnapshot() {
-  return JSON.stringify({family:S.family,values:S.values,image_folder:S.imageFolder,
+  let values=stageEnabled()&&Array.isArray(S.values[STAGE_PLAN_KEY])?{...S.values,[STAGE_PLAN_KEY]:stageRows()}:S.values;
+  if(S.family==="krea2"&&S.ctx?.kind!=="run"&&!stageRehearsalEnabled()&&"STAGE_REINFORCE" in values)
+    values={...values,STAGE_REINFORCE:"0"};
+  return JSON.stringify({family:S.family,values,image_folder:S.imageFolder,
     queue_id:S.ctx?.kind==="queue" ? S.ctx.id : undefined,
     run_context:S.ctx?.kind==="run" ? true : undefined});
 }
@@ -4314,7 +4830,7 @@ function applyFormDisplay() {
     row.querySelectorAll("input,select,textarea,button").forEach((i) => {
       if (!i.classList.contains("compact-setting-help")) i.disabled = disabled.has(i.dataset.field || k);
     });
-    row.title = (S.state.tips || {})[k] || "";      // a greyed row's why, on hover (Batch Size above 1)
+    row.title =  (S.state.tips || {})[k] || "";      // a greyed row's why, on hover (Batch Size above 1)
     row.querySelectorAll("[data-part]").forEach((p) => { p.style.display = hidden.has(p.dataset.part) ? "none" : ""; });
     // single choices greyed in a row of pills (Fizgig LoRA Isolation with one subject)
     const off = ((S.state.disabled_choices || {})[k]) || {};       // {choice: why}, the why on hover
@@ -4360,6 +4876,9 @@ function applyFormDisplay() {
       if (act) n.append(" ", el("button", {class: "btn btn-sm", text: act.label, onclick: () => {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
     }
+  });
+  document.querySelectorAll(".crop-tile-fields").forEach(slot=>{
+    slot.hidden=[...slot.querySelectorAll(".form-row[data-key]")].every(row=>hidden.has(row.dataset.key));
   });
   syncChoicePicker();
   renderOptimizerVram(S.state.vram_plan, S.state.kind);
@@ -4488,6 +5007,8 @@ function renderFolderTable() {
   const steps = batch <= 1 ? total : Math.ceil(total / batch);
   let line = total ? `${total.toLocaleString()} items an epoch, about ${steps.toLocaleString()} steps/epoch` +
     (batch > 1 ? ` at batch size ${batch}` : "") + "." : "";
+  if (total && (S.values.DETAIL_CROPPING || S.values.RARE_TARGETING))
+    line += " Base dataset only; additional crop steps counted after crop preparation.";
   if (warns.length) line = (line ? line + " " : "") + warns.join(" ");
   if (note) note.textContent = line;
   if (keep) {
@@ -4584,6 +5105,7 @@ function renderPrefs() {
   host.append(foldersCard());
   host.append(inferenceCard());
   host.append(vramReclaimCard());
+  host.append(experimentalFeaturesCard());
   host.append(captionerCard());
   const gpuCard = gpuPickCard();
   if (gpuCard) host.append(gpuCard);
@@ -4650,13 +5172,39 @@ function renderPrefs() {
         S.set = pr.settings || {}; S.setAbs = pr.abs || {}; S.sageAttentionOption = !!pr.sageattention_option; SampleBlur.setEnabled(S.set.blur_nsfw_samples === "1");
         S.outputPref = pr.lora_output_dir || ""; S.outputDefault = pr.output_default;
         renderPrefs();
+        renderStagePreview();
+        refreshStateSoon();
       }})),
       el("div", {class: "field-hint", text: "Puts the folders, inference and training-memory settings above back to Fizgig's defaults. " +
         "Model files, the web password and the RunPod key are kept."}))));
   paintFetch();
 }
 
-// Preferences' Captioning models card: the main model (Krea 2's text encoder), the optional bigger Qwen3-VL (#270)
+// Experimental tools are opt-in; the training form does not expose them by default.
+function experimentalFeaturesCard() {
+  const on=el("input",{type:"checkbox"});
+  on.checked=stageRehearsalEnabled();
+  const status=el("div",{class:"field-hint",role:"status"});
+  on.addEventListener("change",async()=>{
+    const next=on.checked;
+    on.disabled=true;
+    try{
+      await api("/api/prefs",{changes:{experimental_high_res_rehearsal:next}});
+      S.set.experimental_high_res_rehearsal=next?"1":"0";
+      status.textContent="";
+      renderStagePreview();
+      refreshStateSoon();
+    }catch(e){
+      on.checked=stageRehearsalEnabled();
+      status.textContent=e.message;
+    }finally{on.disabled=false;}
+  });
+  return el("div",{class:"section-card"},el("div",{class:"card-title"},el("span",{text:"Experimental Features"})),
+    el("div",{class:"card-content"},el("label",{class:"checkbox-label"},on," Enable high-res rehearsal"),
+      el("div",{class:"field-hint",text:"Show the rehearsal controls in Training stages. Off by default; benefits are unproven. New runs use 0% while disabled. Existing runs and queued jobs are unchanged until explicitly edited."}),status));
+}
+
+ // Preferences' Captioning models card: the main model (Krea 2's text encoder), the optional bigger Qwen3-VL (#270)
 // that takes its place everywhere, and the Captions tab's other models, each with a Download (or downloaded on first use)
 function captionerCard() {
   const c = S.captioner || {path: "", note: "", links: []};
@@ -5643,7 +6191,7 @@ const saveStateSoonInner = debounce(() => { S.saveWaiting = false; saveState(); 
 const saveStateSoon = () => { S.saveWaiting = true; captureDesktopRecoveryDraft(); saveStateSoonInner(); };
 
 // ---- the run -----------------------------------------------------------------------------------------------
-const runBody = () => ({family: S.family, values: S.values, image_folder: S.imageFolder});
+const runBody = () => ({family: S.family, values: stageLaunchValues(), image_folder: S.imageFolder});
 
 function showProblems(list, okText) {
   const box = $("problems"), bad = (list || []).length;
@@ -5866,7 +6414,7 @@ function showStoppingRun() {
   S.stopPending = true;
   const b = $("btnStop");
   if(b){b.textContent="Stopping…";b.disabled=true;b.title="Waiting for the trainer to exit.";}
-  for(const id of ["btnStart","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
+  for(const id of ["btnStart","btnProgressive","btnFaps","btnFapsReview","btnFapsRatios","btnStages","btnRetention","btnReinforce","btnCombined","btnSwapProbe","btnPause","btnResume","btnSampleNow","btnSaveNow","btnReclaimNow","btnMove"]){
     const node=$(id);if(node)node.disabled=true;
   }
   for(const id of ["runBadge","runCardBadge"]){
@@ -5992,6 +6540,7 @@ async function pollRun(signal) {
   $("podStopText").textContent = ps.counting ? `Stopping this pod in ${ps.left} s so it stops billing.` : ps.note || "";
   const r = S.run, live = r.running || r.state === "starting";
   if (S.trainingLeafAwaitStart && live) { S.trainingLeafAwaitStart = false; trainingLeaf("training",{restore:false}); S.logFollowing=true; trainingOpenLog(true); }
+  recoverTrainingLog(next.log_sequence);
   trainingStartupRun(r);
   liveNote(live && ctxIsLiveRun());
   $("runPodNote").style.display = S.onPod && live ? "" : "none";     // a pod's run doesn't need this page open
@@ -6005,6 +6554,10 @@ async function pollRun(signal) {
   runPerf(r.perf, !!r.running);
   const moveBusy = !!(r.move && ["moving", "back", "moved"].includes(r.move.state));
   $("btnStart").disabled = live || moveBusy || !!S.starting || ctxKind() === "run";
+  // Research launchers remain available to developer tests, not the finished Setup UI.
+  $("btnFaps").style.display = "none";
+  $("btnProgressive").style.display = $("btnRetention").style.display = $("btnReinforce").style.display = $("btnCombined").style.display = $("btnSwapProbe").style.display = $("btnStages").style.display = $("btnFapsRatios").style.display = $("btnFapsReview").style.display = $("btnFaps").style.display;
+  $("btnProgressive").disabled = $("btnRetention").disabled = $("btnReinforce").disabled = $("btnCombined").disabled = $("btnSwapProbe").disabled = $("btnStages").disabled = $("btnFapsRatios").disabled = $("btnFapsReview").disabled = $("btnFaps").disabled = $("btnStart").disabled || r.state === "paused" || !!r.web_queue?.items?.length;
   startResumeNote(live);
   // Pause, pressed again while the pause waits for the epoch's end: Save & stop - a restore point after the current
   // step, then the run stops (a fine-tune stops at whole rotations only: it just waits)
@@ -6034,7 +6587,7 @@ async function pollRun(signal) {
   }
   // a model that can't pause (a RefMod is made in one go): no Pause button for its runs
   const runFam = S.schema.families.find((f) => f.key === (r.family || S.family)) || {};
-  $("btnPause").style.display = runFam.no_pause ? "none" : "";
+  $("btnPause").style.display = runFam.no_pause || r.patch_pilot ? "none" : "";
   // a paused run holds the queue: Stop paused run ends the pause (its saves stay; Continue on its card carries it on)
   const heldPause = !live && r.state === "paused" && !!r.resume && !moveBusy;
   $("btnStop").dataset.idle = heldPause ? "Stop paused run" : "Stop";
@@ -6068,7 +6621,9 @@ async function pollRun(signal) {
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
   const nowOk = !!(r.running && r.stage === "Training" && runDesc && !runDesc.no_pause && !ftRun);
   for (const id of ["btnSampleNow", "btnSaveNow", "btnReclaimNow"]) $(id).style.display = nowOk ? "" : "none";
-  if (!nowOk) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
+  const progressiveReclaim = r.running && r.stage === "FaPS training" && r.values?.FAPS_PROGRESSIVE;
+  if (progressiveReclaim) $("btnReclaimNow").style.display = "";
+  if (!nowOk && !progressiveReclaim) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
   // Move to…: a LoRA run training or paused here goes on on another computer, and comes back the same way
   const mv = r.move || null, moving = mv && ["moving", "back", "moved"].includes(mv.state);
   const moveOk = !!(runDesc && !runDesc.no_pause && !ftRun && !moving &&
@@ -6353,11 +6908,11 @@ function renderWebQueue(q) {
     el("span", {class: "field-hint", text: `${famName(it.family)} · ${it.image_folder} · queued ${it.queued_at}` +
       (it.continues ? " · continues from its last save" : "")}),
     el("span", {class: "queue-actions"},
-      el("button", {class: "btn btn-sm", text: "↑", title: "Earlier", disabled: i === 0,
+      el("button", {class: "btn btn-sm", text: "↑", title: "Earlier", disabled: it.pilot || items[i-1]?.pilot || i === 0,
         onclick: () => api("/api/queue/move", {id: it.id, delta: -1}).then(pollRun)}),
-      el("button", {class: "btn btn-sm", text: "↓", title: "Later", disabled: i === items.length - 1,
+      el("button", {class: "btn btn-sm", text: "↓", title: "Later", disabled: it.pilot || items[i+1]?.pilot || i === items.length - 1,
         onclick: () => api("/api/queue/move", {id: it.id, delta: 1}).then(pollRun)}),
-      el("button", {class: "btn btn-sm", text: "Edit",
+      el("button", {class: "btn btn-sm", text: "Edit", disabled: !!it.pilot,
         title: "Load its settings into the form on the Training tab; Save to queue puts them back in its place",
         onclick: async () => {
           try {
@@ -6394,7 +6949,23 @@ for (const id of ["console", "capLog"]) {
 // the console is a run of text nodes: finished lines are appended and never rewritten, the line still being
 // drawn (a progress bar redraws itself with \r) is the last node, so a selection in older lines survives updates.
 // Lines wait only while a selection touches the live line, or a trim would cut into a selected node.
+function recoverTrainingLog(sequence) {
+  // The run poll can keep working even when a WebView stops delivering SSE.
+  if (!Number.isSafeInteger(sequence) || sequence <= S.logSince) {
+    S.logLag = null;
+    return;
+  }
+  const now = Date.now();
+  if (S.logLag?.cursor !== S.logSince) {
+    S.logLag = {cursor:S.logSince, since:now};
+  } else if (now - S.logLag.since >= 5000) {
+    S.logLag = null;
+    followLog();
+  }
+}
+
 function followLog() {
+  S.logSrc?.close();
   const src = S.logSrc = new EventSource(`/api/log?since=${S.logSince}&t=${encodeURIComponent(TOKEN)}`);
   const out = $("console");
   // the console as finished-line text nodes plus one live text node (a progress bar's latest state). Only the
@@ -6503,13 +7074,14 @@ function followLog() {
   S.logQueue = queue;   // the newest stream's: a reconnect replaces it
   if (!S.logCatchUp) { S.logCatchUp = true; document.addEventListener("selectionchange", () => S.logQueue && S.logQueue()); }
   src.onmessage = (e) => {
+    if (S.logSrc !== src) return;
     S.logSince = Number(e.lastEventId) || S.logSince;
     const line = JSON.parse(e.data);
-    if (polFactorHidden(line)) return;    // the loss graph's "PoLoRA factor size" switch hides it in the log too
+    if (polFactorHidden(line)) return;    // the loss graph's "LoRA factor scale" switch hides it in the log too
     hold(line);
     queue();
   };
-  src.onerror = () => { src.close(); if (S.logSrc === src) setTimeout(followLog, 3000); };
+  src.onerror = () => { src.close(); setTimeout(() => { if (S.logSrc === src) followLog(); }, 3000); };
 }
 
 // Shared allocations exist even without paging. Keep the sidebar quiet unless
@@ -6606,6 +7178,160 @@ function renderStatusRows(host, rows) {
   });
 }
 
+// Live stage edits reuse the normal Setup editor. Run values and the user's
+// separate draft are never modified until the backend accepts a stage request.
+function liveStageAvailable(run){
+  const p=run?.progressive_step, rows=run?.values?.[STAGE_PLAN_KEY];
+  return !!(run?.running&&run.stage==="Training"&&run.family==="krea2"&&
+    Array.isArray(rows)&&Number.isInteger(Number(p?.stage))&&Number(p?.stage)>0&&Number(p?.stage)<=rows.length&&Array.isArray(p?.available)&&
+    (run.values.LR_SCHEDULER||"constant")==="constant");
+}
+function liveStageProgress(rows,active){
+  const p=S.run?.progress||{}, before=rows.slice(0,active-1).reduce((n,row)=>n+Number(row.epochs),0);
+  const length=Number(rows[active-1]?.epochs)||1, steps=Number(p.total_steps), epochs=Number(p.total_epochs);
+  let elapsed=Math.max(0,(Number(p.epoch)||1)-before-1);
+  if(steps>0&&epochs>0&&Number.isFinite(Number(p.step)))elapsed=Math.max(0,Number(p.step)/(steps/epochs)-before);
+  return Math.min(1,elapsed/length);
+}
+function liveStageRows(run){
+  return run.values[STAGE_PLAN_KEY].map(row=>({...stageSnapshot(run.values),...row}));
+}
+function liveStageAckText(edit){
+  if(edit?.pending)return "Waiting for next epoch…";
+  if(!edit?.ok)return edit?.error||"";
+  const added=Number(edit.stage_count)-Number(edit.previous_stage_count);
+  return added>0?"✓ "+added+" stage"+(added===1?"":"s")+" added · schedule updated":
+    added<0?"✓ "+(-added)+" stage"+(added===-1?"":"s")+" removed · schedule updated":"✓ Schedule updated";
+}
+function liveStageFollow(run, message=""){
+  const live=S.liveStageEditor;
+  if(!live)return;
+  live.active=Number(run.progressive_step.stage);
+  live.rows=liveStageRows(run);
+  live.edit=null;live.pending=!!run.stage_edit?.pending;
+  live.message=message||liveStageAckText(run.stage_edit);
+  S.values[STAGE_PLAN_KEY]=live.rows.map(row=>({...row}));
+  S.values[STAGE_EDIT_KEY]=live.active>1?live.active-1:STAGE_IDLE;
+  stageRestore(live.rows[live.active-1]);
+}
+function liveStageField(key){
+  return [...Object.values(STAGE_KEYS),...Object.keys(POLORA_BOXES),"PURESOAP_BOUND"].includes(key);
+}
+function lockLiveStageControls(){
+  const host=$("trainingForm");
+  if(!host)return;
+  const live=S.liveStageEditor, editing=live&&live.edit!=null&&!live.pending;
+  // Keep the shared form readable, with only the stage's own controls editable.
+  // Restore only locks owned by this feature, never unrelated inert state.
+  const controls=host.querySelectorAll("button,input,select,textarea,a,[role=button],[tabindex],label");
+  for(const node of controls){
+    const row=node.closest(".form-row[data-key]");
+    const field=node.dataset.field||row?.dataset.key;
+    const nav=!!node.closest("#trainingModelOpen,#trainingModelClose,#trainingSectionLinks,.collapsible-header,.adv-toggle");
+    const stage=!!node.closest("#resolutionStagePreview");
+    const allowed=stage||editing&&(liveStageField(field)||nav);
+    const lock=!!live&&!allowed;
+    if(lock&&!node.inert){node.inert=true;node.dataset.liveStageLock="1";}
+    else if(!lock&&node.dataset.liveStageLock){node.inert=false;delete node.dataset.liveStageLock;}
+  }
+}
+function cancelLiveStageEdits(){
+  if(!S.liveStageEditor||!liveStageAvailable(S.run))return;
+  liveStageFollow(S.run);
+  stageEditorChanged();
+}
+function tickLiveStageEditor(){
+  const live=S.liveStageEditor;
+  if(!live)return;
+  const run=S.run;
+  if(ctxKind()!=="run"||runKey(run)!==live.key||!jobAlive()||paused()){
+    if(ctxKind()==="run"&&runKey(run)===live.key&&Array.isArray(run.values?.[STAGE_PLAN_KEY])){
+      S.values[STAGE_PLAN_KEY]=liveStageRows(run);
+      S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
+      stageRestore(S.values[STAGE_PLAN_KEY][0]);
+    }
+    S.liveStageEditor=null;
+    lockLiveStageControls();renderStagePreview();
+    return;
+  }
+  if(!liveStageAvailable(run)){
+    live.pending=true;
+    live.message="Waiting for the next training stage…";
+    lockLiveStageControls();renderStagePreview();
+    return;
+  }
+  if(live.submitting)return;
+  if(live.awaiting){
+    if(!run.stage_edit||run.stage_edit.id===live.previousRequest)return;
+    live.awaiting=false;
+  }
+  const active=Number(run.progressive_step.stage);
+  if(live.edit!=null){
+    if(active!==live.active){
+      // A boundary can pass while typing. Never submit a now-started recipe.
+      liveStageFollow(run,"Stage changed while editing; unapplied edits discarded.");
+      stageEditorChanged();
+    }else if(live.pending&&!run.stage_edit?.pending){
+      live.pending=false;live.message="";renderStagePreview();lockLiveStageControls();
+    }
+    return;
+  }
+  const rows=liveStageRows(run), pending=!!run.stage_edit?.pending;
+  const status=liveStageAckText(run.stage_edit);
+  if(active!==live.active||JSON.stringify(rows)!==JSON.stringify(live.rows)||pending!==live.pending){
+    liveStageFollow(run,status);stageEditorChanged();
+  }else{
+    if(status)live.message=status;
+    if($("trainingLeaves")?.dataset.leaf==="settings")renderStagePreview();
+  }
+}
+async function applyLiveStageEdits(){
+  const live=S.liveStageEditor, run=S.run;
+  if(!live||live.edit==null||live.pending||!liveStageAvailable(run)||runKey(run)!==live.key)return;
+  if(Number(run.progressive_step.stage)!==live.active){tickLiveStageEditor();return;}
+  const rows=stageRows(), originals=run.values[STAGE_PLAN_KEY];
+  // Preserve the exact started rows, including legacy optional fields.
+  const next=[...originals.slice(0,live.active).map(r=>({...r})),...rows.slice(live.active)];
+  const total=a=>a.reduce((n,r)=>n+Number(r.epochs),0);
+  if(total(next)!==total(originals)){
+    live.message="Keep the total at "+total(originals)+" epochs.";renderStagePreview();return;
+  }
+  if(next.slice(live.active).some(r=>!Number.isInteger(Number(r.epochs))||Number(r.epochs)<1||
+      !Number.isFinite(Number(r.mp))||Number(r.mp)<.25||Number(r.mp)>Number(next[0].mp)||
+      !Number.isFinite(Number(r.lr))||Number(r.lr)<=0)){
+    live.message="Check resolution, epochs and learning rate.";renderStagePreview();return;
+  }
+  live.pending=true;live.submitting=true;live.previousRequest=run.stage_edit?.id;
+  live.message="Submitting…";renderStagePreview();lockLiveStageControls();
+  try{
+    await api("/api/run/resolution_stages",{history_id:run.history_id,rows:next});
+    if(S.liveStageEditor!==live)return;
+    if(runKey(S.run)!==live.key||!jobAlive()||paused()){tickLiveStageEditor();return;}
+    liveStageFollow(run,"Waiting for next epoch…");
+    live.submitting=false;live.awaiting=true;live.pending=true;stageEditorChanged();pollRun();
+  }catch(e){
+    if(S.liveStageEditor!==live)return;
+    live.submitting=false;live.awaiting=false;live.pending=false;live.message=e.message;renderStagePreview();lockLiveStageControls();
+  }
+}
+async function editFutureStages(run,{highlight=true}={}){
+  if(!liveStageAvailable(run)||S.ctxBusy)return;
+  const key=runKey(run);
+  if(ctxKind()!=="run"||S.ctx?.key!==key)await ctxSwitch({kind:"run"});
+  if(ctxKind()!=="run"||runKey(S.run)!==key||!liveStageAvailable(S.run))return;
+  if(!S.liveStageEditor||S.liveStageEditor.key!==key){
+    S.liveStageEditor={key,rows:[],active:0,edit:null,pending:false,message:""};
+    liveStageFollow(S.run);
+  }
+  ctxLock();stageEditorChanged();
+  if(activeTab()!=="training")showTab("training");
+  trainingLeaf("settings",{restore:!highlight,focus:true});
+  if(highlight)requestAnimationFrame(()=>{
+    const card=$("sec-core-staging");
+    if(card&&!card.hidden)trainingReveal(card,card.querySelector(".resolution-stage-select"));
+  });
+}
+
 // ---- the Training tab's Run summary: time, learning and the run's own setup (its values, not the form's)
 function runSummary() {
   const box = $("runSummary"), r = S.run || {};
@@ -6616,6 +7342,7 @@ function runSummary() {
   }
   if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=true;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
+  const current = (v.FAPS_PROGRESSIVE || v.RESOLUTION_STAGING || v.DETAIL_CROPPING || v.RARE_TARGETING) && r.progressive_step;
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
     return h ? `${h}h ${m}m` : `${m}m ${sec % 60}s`; };
@@ -6625,8 +7352,8 @@ function runSummary() {
   const fam=(S.schema.families.find(f=>f.key===r.family)||{}).display_name||r.family;
   // Use the rendered time strings, not the continuously changing wall clock.
   // Fold/spec changes and every input used by the existing summary invalidate it.
-  const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,
-    live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec]);
+  const signature=JSON.stringify([r.lora,r.family,fam,r.image_folder,live,trainingTime,totalTime,v,p,current,
+    live?s.vram_peak:null,S.likeSummary,S.rsShut,!!S.rsSpec,r.stage_edit,r.stage_eta]);
   if(box._summarySignature===signature && box.firstElementChild){
     box.style.display="";
     trainingMotionWatch(box,"card");
@@ -6651,7 +7378,7 @@ function runSummary() {
       live ? p.eta : (p.total_steps ? `${p.step} of ${p.total_steps}` : "")),
   ]);
   const lk = S.likeSummary;
-  const lrCell = cell("Learning rate", p.lr);
+  const lrCell = cell("Learning rate", current?.lr ?? p.lr);
   if (String(v.OPTIMIZER_TYPE || "").toLowerCase() === "automagic4") lrCell.title = "Automagic v4 sets its own " +
     "rate and slows each weight's step by how sensitive that weight is. This is its working rate: its rate times " +
     "that slowdown on average, so the weights' real movement. The epoch lines in the log give both parts.";
@@ -6666,24 +7393,70 @@ function runSummary() {
   const lokr = /^LoKR/.test(String(v.NETWORK_TYPE || "")) && !yes("FAMILY_SLIDER");
   const net = [lokr ? "LoKR" : "LoRA", lokr ? `factor ${v.LOKR_FACTOR || 8}` : v.NETWORK_DIM ? `rank ${v.NETWORK_DIM}` : "",
     !lokr && v.NETWORK_ALPHA && v.NETWORK_ALPHA !== v.NETWORK_DIM ? `alpha ${v.NETWORK_ALPHA}` : "",
-    yes("MASKED_TRAINING") ? "masked" : "", v.FAMILY_EMA && !/^off/i.test(v.FAMILY_EMA) ? `EMA ${first(v.FAMILY_EMA)}` : "",
+    yes("MASKED_TRAINING") ? "masked" : "", (current?.ema?.[0]||v.FAMILY_EMA) && !/^off/i.test(current?.ema?.[0]||v.FAMILY_EMA) ? `EMA ${first(current?.ema?.[0]||v.FAMILY_EMA)}` : "",
     v.CAPTION_DROPOUT && !/^off/i.test(v.CAPTION_DROPOUT) ? `caption dropout ${first(v.CAPTION_DROPOUT)}` : ""];
   const spec = el("button", {class: "rs-spec", text: S.rsSpec ? "Hide full spec" : "{ } Full spec",
     title: "Every setting this run started with", onclick: () => { S.rsSpec = !S.rsSpec; runSummary(); }});
   const setup = sec("Setup", [
     cell("Model", fam + (v.FAMILY_PRECISION ? ` · ${first(v.FAMILY_PRECISION)}` : "")),
     cell("Dataset", String(r.image_folder || "").split(/[\\/]/).filter(Boolean).pop()),
-    cell("Training", [v.MAX_TRAIN_EPOCHS ? `${v.MAX_TRAIN_EPOCHS} epochs` : "", p.total_steps ? `${p.total_steps} steps` : "",
-      `batch ${v.BATCH_SIZE || 1}`, v.DATASET_MEGAPIXELS ? `${v.DATASET_MEGAPIXELS} MP` : "",
+    cell("Training", [v.MAX_TRAIN_EPOCHS ? `${p.total_epochs || v.MAX_TRAIN_EPOCHS} epochs` : "", p.total_steps ? `${p.total_steps} steps` : "",
+      `batch ${v.BATCH_SIZE || 1}`, current ? `Stage ${current.stage} · ${current.mp} MP` :
+      v.DATASET_MEGAPIXELS ? `${v.DATASET_MEGAPIXELS} MP` : "",
       v.STAGE_MP && v.STAGE_MP !== "Off" ? `${v.STAGE_MP} MP for the first ${v.STAGE_UNTIL || "30%"}` : ""].filter(Boolean).join(" · ")),
-    cell("Optimizer", [yes("FAMILY_FT") ? (v.FAMILY_FT_OPTIMIZER || "Adafactor (recommended)") : v.OPTIMIZER_TYPE,
+    cell("Optimizer", current ? `${current.optimizer} · LR ${current.lr}` : [yes("FAMILY_FT") ? (v.FAMILY_FT_OPTIMIZER || "Adafactor (recommended)") : v.OPTIMIZER_TYPE,
       yes("ADAPTIVE_LR") ? `Adaptive LR from ${v.LEARNING_RATE}` :
       v.LEARNING_RATE ? `from ${v.LEARNING_RATE}` : ""].filter(Boolean).join(" · ")),
     cell("Network", net.filter(Boolean).join(" · ")),
-    cell("Memory", [v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",
+    cell("Memory", [current ? `block swap ${current.swap}` : v.BLOCKS_SWAP ? `block swap ${first(v.BLOCKS_SWAP)}` : "",
       v.GRADIENT_ACCUMULATION && String(v.GRADIENT_ACCUMULATION) !== "1" ? `accumulation ${v.GRADIENT_ACCUMULATION}` : ""]
       .filter(Boolean).join(" · ")),
   ], spec);
+  let stagesSection=null;
+  if(yes("RESOLUTION_STAGING")){
+    const stages=Array.isArray(v[STAGE_PLAN_KEY])?v[STAGE_PLAN_KEY]:stageLegacy(v);
+    const active=Number(current?.stage)||0;
+    const completed=r.state==="completed"&&!r.early_stop;
+    const list=el("div",{class:"resolution-stage-list resolution-run-stages"});
+    let before=0;
+    stages.forEach((stage,i)=>{
+      const n=i+1, end=before+Number(stage.epochs);
+      const done=completed||(active>0&&n<active);
+      const now=live&&active===n;
+      const status=done?"✓":now?"Training":active===n&&r.state==="paused"?"Paused":"Pending";
+      const row=el("div",{class:"resolution-stage-row"+(now?" active":"")},
+        el("div",{class:"resolution-stage-line"},el("strong",{text:"Stage "+n+" · "+stage.mp+" MP"}),
+          el("span",{class:done?"resolution-stage-saving":"",text:status})),
+        el("div",{class:"resolution-stage-line"},el("span",{text:String(stage.optimizer).replace("muon_me","Muon-ME").replace("polaris_me","Polaris-ME")+" · r"+String(stage.rank||v.NETWORK_DIM||32)+" · B"+String(stage.batch||v.BATCH_SIZE||1)+" · EMA "+String(stage.ema||v.FAMILY_EMA||"Off").split(" ")[0]}),
+          el("span",{text:before+1===end?"Epoch "+end:"Epochs "+(before+1)+"–"+end})));
+      if(now){
+        const ep=Number(p.epoch), step=Number(p.step), steps=Number(p.total_steps), epochs=Number(p.total_epochs);
+        // Derive an epoch fraction only from a consistent global step count.
+        let elapsed=Math.max(0,ep-before-1);
+        if(steps>0&&epochs>0&&Number.isFinite(step)){
+          const per=steps/epochs;
+          elapsed=Math.max(0,step/per-before);
+        }
+        const fraction=Math.min(1,elapsed/Math.max(1,Number(stage.epochs)));
+        const bar=el("div",{class:"resolution-stage-track",title:"Current stage progress"});
+        const fill=el("div",{class:"resolution-stage-fill"});
+        fill.style.width=(Number.isFinite(fraction)?fraction*100:0)+"%";bar.append(fill);row.append(bar);
+      }
+      const estimate=r.stage_eta?.stages?.[i];
+      if(live&&!done&&estimate?.epochs>0)
+        row.append(el("span",{class:"resolution-stage-shared",text:estimate.seconds==null?"Timing not measured yet":"~"+dur(estimate.seconds)+" · measured",
+          title:"Whole remaining epochs at this run's measured median; excludes between-epoch previews, saving and cache work."}));
+      list.append(row);before=end;
+    });
+    const editable=liveStageAvailable(r)&&active<stages.length;
+    const editStatus=r.stage_edit;
+    const editButton=editable?el("button",{type:"button",class:"btn btn-sm",text:"Edit upcoming",onclick:()=>editFutureStages(r)}):null;
+    if(editButton)editButton.disabled=!!editStatus?.pending;
+    if(editStatus)list.append(el("span",{class:"resolution-stage-shared",text:liveStageAckText(editStatus)||"Edit rejected"}));
+    if(live&&r.stage_eta?.seconds!=null)list.append(el("span",{class:"resolution-stage-shared",text:"~"+dur(r.stage_eta.seconds)+" training remaining"}));
+    stagesSection=el("div",{class:"rs-section"},
+      el("div",{class:"rs-head"},el("span",{text:"Stages"}),...(editButton?[editButton]:[])),list);
+  }
   const fullText = S.rsSpec ? Object.keys(v).sort()
     .filter((k) => v[k] !== "" && v[k] != null && !k.startsWith("_"))
     .map((k) => `${k} = ${typeof v[k] === "object" ? JSON.stringify(v[k]) : v[k]}`).join("\n") : null;
@@ -6692,15 +7465,19 @@ function runSummary() {
   if (!view || view.runKey !== runKey || !box.contains(view.body)) {
     const heading = el("div", {class: "card-title"}, el("span", {text: `Run summary: ${r.lora}`}));
     const body = el("div", {class: "card-content rs-body"});
-    const liveSections = [time, learning, setup];
+    const liveSections = [time, learning, setup, ...(stagesSection?[stagesSection]:[])];
     body.append(...liveSections);
     box.replaceChildren(heading, body);
     view = box._summaryView = {runKey, body, liveSections, full:null, fullText:null};
   } else {
-    [time, learning, setup].forEach((node, i) => {
-      view.liveSections[i].replaceWith(node);
-      view.liveSections[i] = node;
+    const sections=[time, learning, setup, ...(stagesSection?[stagesSection]:[])];
+    sections.forEach((node, i) => {
+      if(view.liveSections[i])view.liveSections[i].replaceWith(node);
+      else if(view.full)view.body.insertBefore(node,view.full);
+      else view.body.append(node);
     });
+    for(const node of view.liveSections.slice(sections.length))node.remove();
+    view.liveSections=sections;
   }
   // The immutable spec must stay mounted through live progress updates so
   // selections, scroll position and the clipboard button survive polling.
@@ -7157,12 +7934,14 @@ function ctxLock() {
   const on = ctxKind() === "run" && training();
   const parts = [$("trainingForm"), $("datasetsCard"), $("imageFolder").closest(".section-card"),
     ...document.querySelectorAll(".preset-row"), ...[...document.querySelectorAll(".family-pick")].map((x) => x.parentElement)];
-  if(on)$("trainingModelDialog")?.close();
+  if(on&&!S.liveStageEditor)$("trainingModelDialog")?.close();
   if(on)$("trainingDataDialog")?.close();
-  for (const p of parts) if (p) p.inert = on;
+  for (const p of parts) if (p) p.inert = on && !(p===$("trainingForm")&&S.liveStageEditor);
+  lockLiveStageControls();
   if($("prefsModelOutput"))$("prefsModelOutput").inert=ctxKind()==="run";
   $("btnQueue").disabled = on;        // (the Check settings button is gone from the Start tab)
   trainingSettingsLinks(); trainingSearch();
+  lockLiveStageControls();
   document.body.classList.toggle("ctx-view", ctxKind() !== "draft");
 }
 
@@ -7178,6 +7957,8 @@ function ctxRefreshTab() {
 // switch the view: {kind: "draft"}, {kind: "run"} (the run training now) or {kind: "queue", id}
 async function ctxSwitch(to) {
   if (S.ctxBusy) return;
+  S.liveStageEditor=null;
+  lockLiveStageControls();
   S.ctxBusy = true;
   jobPillMenu(false);
   try {
@@ -7268,6 +8049,7 @@ function jobPillShow() {
   const p = $("jobPill");
   if (!p) return;
   ctxTick();
+  tickLiveStageEditor();
   ctxLock();                                   // a run that paused (or resumed) while on show: its form opens (or locks)
   const c = S.ctx, live = jobAlive() && S.run && S.run.lora;
   const items = (S.run && S.run.web_queue && S.run.web_queue.items) || [];
@@ -7304,7 +8086,8 @@ function jobPillShow() {
       " These tabs still show it until you change tab or switch with the pill."
       : paused() ? `Showing the paused run: ${c.lora}. Change here what Resume should take up: the previews, the size, ` +
         "block swap, the save schedule and the learning rate go with the resume."
-      : `Showing the run training now: ${c.lora}. Its training settings can be looked at, not changed; a change on ` +
+      : S.liveStageEditor ? `Showing the run training now: ${c.lora}. Setup follows the active stage; only upcoming stages can be edited.` :
+        `Showing the run training now: ${c.lora}. Its training settings can be looked at, not changed; a change on ` +
         "the Samples tab goes to its next previews.") :
     c.kind === "queue" ? `Showing queued run ${c.n}: ${c.lora}. Changes are kept with Save to queue.` : "";
   for (const t of CTX_TABS) {
@@ -7392,7 +8175,7 @@ function startupOffer() {
   };
   const rows = [];
   if (o.can_continue) rows.push(pick(" main", `Carry on with ${name}`,
-    `From ${o.unit} ${o.done}, with its own settings.` + (n ? " The queue follows after it." : ""), "continue"));
+    `From ${o.unit} ${o.done}, with its own settings.` + (o.stage ? ` Next: Stage ${o.stage} of ${o.stages} · ${o.stage_done}/${o.stage_epochs} epochs complete.` : "") + (n ? " The queue follows after it." : ""), "continue"));
   if (n) rows.push(pick(o.can_continue ? "" : " main", "Start the next in the queue",
     `${name} stays on Runs & outputs, where Continue still carries it on later.`, "queue"));
   rows.push(pick("", n ? "Clear the queue and start fresh" : "Start fresh",
@@ -10119,11 +10902,11 @@ function valScale(trends, valOn, nVal) {
 }
 
 // the validation checks as the line's sections ([[step, epoch, loss, per-t, seg?], ...] -> one array a section)
-function valSections(val) {
+function valSections(val, splitHandoff=true) {
   const parts = [];
   for (const p of val) {
     const seg = p[4] || 0;
-    if (!parts.length || (parts[parts.length - 1][0][4] || 0) !== seg) parts.push([]);
+    if (!parts.length || (parts[parts.length - 1][0][4] || 0) !== seg || (splitHandoff && p[5]==="stage_baseline")) parts.push([]);
     parts[parts.length - 1].push(p);
   }
   return parts;
@@ -10132,24 +10915,25 @@ function valSections(val) {
 // the validation groups' checks (data.val_groups: [[step, epoch, [mean of each group], seg], ...]) as the validation
 // line's sections, each point [step, epoch, mean of group gi, seg] (a group with nothing that check is left out); the
 // checks of a run without groups, or from before it had them, give nothing
+function validationKey(step,seg,phase) {return `${seg||0}:${step}:${phase||""}`;}
 function valGroupParts(val, vgroups, gi) {
-  const by = new Map((vgroups || []).map((g) => [`${g[3] || 0}:${g[0]}`, g[2]]));
+  const by = new Map((vgroups || []).map((g) => [validationKey(g[0],g[3],g[4]), g[2]]));
   return valSections(val).map((part) => part.map((p) => {
-    const g = by.get(`${p[4] || 0}:${p[0]}`);
-    return g && g[gi] != null && isFinite(g[gi]) ? [p[0], p[1], g[gi], p[4] || 0] : null;
+    const g = by.get(validationKey(p[0],p[4],p[5]));
+    return g && g[gi] != null && isFinite(g[gi]) ? [p[0], p[1], g[gi], p[4] || 0, p[5]] : null;
   }).filter(Boolean));
 }
 // offsets that shift each group's values onto the average, so the lines overlay and the scale stays tight.
 // one offset a group a section: mean(val) - mean(group) over the checks in that section that both share
 function vgOverlayOffsets(val, vgroups, nGroups) {
-  const by = new Map((vgroups || []).map((g) => [`${g[3] || 0}:${g[0]}`, g[2]]));
+  const by = new Map((vgroups || []).map((g) => [validationKey(g[0],g[3],g[4]), g[2]]));
   const out = new Map();
-  for (const part of valSections(val)) {
+  for (const part of valSections(val,false)) {
     const seg = (part[0] && part[0][4]) || 0;
     for (let gi = 0; gi < nGroups; gi++) {
       const shared = [];
       for (const p of part) {
-        const g = by.get(`${p[4] || 0}:${p[0]}`);
+        const g = by.get(validationKey(p[0],p[4],p[5]));
         if (g && g[gi] != null && isFinite(g[gi]) && isFinite(p[2])) shared.push([p[2], g[gi]]);
       }
       if (!shared.length) continue;
@@ -10221,7 +11005,7 @@ function trainingStepDetail(data,latestStep) {
 }
 function trainingValidationGroupValues(val,vgRows,nGroups) {
   const v=val[val.length-1];
-  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
+  const group=v&&nGroups>1?vgRows.find(g=>validationKey(g[0],g[3],g[4])===validationKey(v[0],v[4],v[5])):null;
   return group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[];
 }
 function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
@@ -10244,6 +11028,67 @@ function trainingEpochHover(ends, step, enabled) {
   return {step:best[1], epoch:best[0]};
 }
 /* TRAINING_LOSS_UX_END */
+
+// Actual stage starts from the step log, never the editable plan. Older logs have no rank.
+function validationHandoffPairs(val) {
+  const out=[];
+  for(let i=0;i<val.length;i++){
+    const p=val[i],prev=val[i-1];
+    if(p[5]!=="stage_baseline")continue;
+    out.push({point:p,previous:prev&&prev[0]===p[0]&&(prev[4]||0)===(p[4]||0)?prev:null});
+  }
+  return out;
+}
+function renderValidationHandoffs(svg,mk,val,X,Y,diagnostics=[]) {
+  for(const {point:p,previous} of validationHandoffPairs(val)){
+    const x=X(p[0]),y=Y(p[2]);
+    const title=mk("title",{});
+    const scores=diagnostics.filter(d=>d.step===p[0]&&Number.isFinite(d.loss));
+    const post=scores.find(d=>d.phase==="frozen"||d.phase==="post_handoff");
+    const comparable=post?.snapshot?scores.filter(d=>d.snapshot===post.snapshot&&d.seg===post.seg):[];
+    title.textContent="Stage baseline · step "+p[0]+" · "+p[2].toFixed(6)+
+      (previous?" · prior "+previous[2].toFixed(6)+" · Δ "+(p[2]-previous[2]).toFixed(6):"")+
+      (comparable.length?" · same snapshot: "+comparable.map(d=>d.phase+" "+d.loss.toFixed(6)).join(" / "):"");
+    if(previous)svg.append(mk("line",{x1:x,x2:x,y1:Y(previous[2]),y2:y,stroke:"#d6a55a","stroke-dasharray":"2 3","stroke-width":1.5}));
+    const diamond=mk("path",{d:"M"+x+" "+(y-4.5)+" L"+(x+4.5)+" "+y+" L"+x+" "+(y+4.5)+" L"+(x-4.5)+" "+y+" Z",fill:"#d6a55a",stroke:"var(--bg-raised)","stroke-width":.7});
+    diamond.append(title);svg.append(diamond);
+  }
+}
+
+const TRAINING_STAGE_COLORS=["#579bbc","#896bc8","#d6a55a","#579e80","#c36e91","#7b88cf"];
+function trainingGraphStages(records,x1) {
+  const byStep=new Map();
+  for(const row of records||[]){
+    if(!Array.isArray(row)||row[0]==null||!Number.isFinite(Number(row[0]))||Number(row[0])>x1)continue;
+    const label=String(row[1]||"");
+    const number=Number(label.match(/^Stage\s+(\d+)\b/i)?.[1]||0);
+    if(!number)continue;
+    const step=Number(row[0]);
+    byStep.set(step,{step,number,label,optimizer:String(row[2]||""),rank:row[3]??null,
+      color:TRAINING_STAGE_COLORS[(number-1)%TRAINING_STAGE_COLORS.length]});
+  }
+  const stages=[...byStep.values()].sort((a,b)=>a.step-b.step);
+  return stages.some(s=>s.number>1)?stages:[];
+}
+function trainingGraphStageAt(stages,step) {
+  let current=null;
+  for(const stage of stages){if(stage.step>step)break;current=stage;}
+  return current;
+}
+function trainingGraphStageText(stage) {
+  return stage?[stage.label,stage.rank!=null?"Rank "+stage.rank:"",stage.optimizer].filter(Boolean).join(" · "):"";
+}
+function renderTrainingStageBands(svg,mk,stages,x0,x1,X,T,bottom) {
+  if(!stages.length)return;
+  const layer=mk("g",{class:"lg-stage-bands","pointer-events":"none","aria-hidden":"true"});
+  for(let i=0;i<stages.length;i++){
+    const s=stages[i],start=Math.max(x0,s.step),end=Math.min(x1,stages[i+1]?.step??x1);
+    if(end>start)layer.append(mk("rect",{x:X(start),y:T,width:X(end)-X(start),height:bottom-T,fill:s.color,opacity:".085"}));
+    if(s.number>1&&s.step>=x0&&s.step<=x1)layer.append(mk("line",{x1:X(s.step),x2:X(s.step),y1:T,y2:bottom,
+      stroke:s.color,"stroke-width":"1","stroke-dasharray":"5 4",opacity:".75"}));
+  }
+  svg.append(layer);
+}
 
 function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChange = null} = {}) {
   const box = el("div", {class: "loss-graph"});
@@ -10307,7 +11152,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     legend.replaceChildren(...[
     key("lg-sw-raw", "loss at each step"), key("lg-sw-smooth", "smoothed loss"),
     hasLr && set.lr ? key("lg-sw-lr", "learning rate (right-hand scale)") : null,
-    hasPf && pfOn.checked ? key("lg-sw-pf", "PoLoRA factor size (its own right-hand scale, green)") : null,
+    hasPf && pfOn.checked ? key("lg-sw-pf", "LoRA factor scale (own right-hand scale)") : null,
     set.emean && em.length ? key("lg-sw-emean", "average loss of each epoch") : null,
     set.ravg && ra.length ? key("lg-sw-ravg", "running avg (kohya-style: drifts down by itself)") : null,
     set.val && hasVal ? key("lg-sw-val", "fixed validation loss (same images, noise and seed)" +
@@ -10328,10 +11173,10 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       ["Running avg","lg-sw-ravg","Kohya-style running mean, which can drift down without improvement.",raOn,ra.length>0],
       ["Validation","lg-sw-val","Fixed validation loss, using the same images, noise and seed. May have its own teal axis.",valOn,hasVal],
       ["LR","lg-sw-lr","Learning rate on the right-hand scale.",lrOn,hasLr],
-      ["PoLoRA factor","lg-sw-pf","Factor size on its own right-hand scale; also controls its log lines.",pfOn,hasPf],
+      ["Factor scale","lg-sw-pf","Mean estimated spectral norm of the LoRA A and B factors (PoLoRA / Polaris-ME), not the update size. Also controls its log lines.",pfOn,hasPf],
       ["Val. groups","lg-sw-val","Show each validation group's offset trend alongside the validation mean. Exact group values are in the readout.",vgOn,hasGroups]
     ];
-    for(const [label,cls,description,input,available] of definitions)if(available||label!=="PoLoRA factor"){
+    for(const [label,cls,description,input,available] of definitions)if(available||cls!=="lg-sw-pf"){
       const swatch=label==="Val. groups"?vgSwatch(0):el("i",{class:"lg-sw "+cls,"aria-hidden":"true"});
       const b=trainingLossLegendButton(label,swatch,description,input,redraw);
       b.disabled=!available;
@@ -10374,7 +11219,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       svgHost,metrics,el("div",{class:"lg-summary-row"},metadata));
   } else box.append(el("div", {class: "field-row loss-graph-ctl"},
     el("span", {class: "field-label", text: "Smoothing:"}), smooth, ctl("Log scale", log), ctl("Clip outliers", clip),
-    hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("PoLoRA factor size", pfOn), "PoLoRA's factor size, on the graph and in the log (its " +
+    hasLr ? ctl("Learning rate", lrOn) : null, hasPf ? tip(ctl("LoRA factor scale", pfOn), "Mean estimated spectral norm of the LoRA A and B factors (PoLoRA / Polaris-ME); not the update size. Also controls the log (its " +
       "\"[polora] step\" lines): one switch for both") : null),
   el("div", {class: "field-row loss-graph-ctl"}, el("span", {class: "field-label", text: "Trends:"}),
     tip(ctl("Epoch average", emOn), "One point an epoch: the mean loss of all its steps."),
@@ -10445,6 +11290,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     // that epoch's average-loss dot and the usual end-of-epoch validation point. The start of training (step 0)
     // is not labelled. data.epochs is still [[epoch, first step], ...]; the end is the epoch-average's step,
     // or one before the next epoch starts.
+    const graphStages=trainingGraphStages(data.stages,x1);
+    renderTrainingStageBands(svg,mk,graphStages,x0,x1,X,T,H-B);
     const starts = data.epochs || [];
     const emAt = new Map((data.epoch_mean || []).map((p) => [p[1], p[0]]));
     const ends = [];
@@ -10504,7 +11351,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if (set.emean) { line("lg-emean", em, 2); dots("lg-emean-dot", em, 2, (p) => `Epoch ${p[1]} average: ${p[2].toFixed(4)}`); }
     // validation groups: every group's own thin line and marks, shifted onto the average so
     // their shape can be compared; the hover still shows the real loss
-    const gAt = new Map(vgRows.map((g) => [`${g[3] || 0}:${g[0]}`, g[2]]));
+    const gAt = new Map(vgRows.map((g) => [validationKey(g[0],g[3],g[4]), g[2]]));
     if (set.val && hasVal && set.vg && hasGroups) {
       for (let gi = 0; gi < nGroups; gi++) {
         for (const part of valGroupParts(val, vgRows, gi)) {
@@ -10522,9 +11369,10 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if (set.val && hasVal) {
       // one line per section: a resume that changed what's checked starts a new one (p[4]), never joined across
       for (const part of valSections(val)) line("lg-val", part, 2, VY);
-      const gtext = (p) => { const g = set.vg && hasGroups ? gAt.get(`${p[4] || 0}:${p[0]}`) : null;
+      const gtext = (p) => { const g = set.vg && hasGroups ? gAt.get(validationKey(p[0],p[4],p[5])) : null;
         return g ? " · " + g.map((x, i) => `group ${i + 1} ${x == null ? "-" : x.toFixed(4)}`).join(" · ") : ""; };
-      dots("lg-val-dot", val, 2, (p) => `Validation at step ${p[0]} (epoch ${p[1]}): ${p[2].toFixed(4)}` + (gtext(p) ? " (average)" + gtext(p) : ""), VY);
+      dots("lg-val-dot", val.filter(p=>p[5]!=="stage_baseline"), 2, (p) => `Validation at step ${p[0]} (epoch ${p[1]}): ${p[2].toFixed(4)}` + (gtext(p) ? " (average)" + gtext(p) : ""), VY);
+      renderValidationHandoffs(svg,mk,val,X,VY,data.handoff_validation);
     }
     // early stop: a dashed line where the run stopped, and a ring on the check whose LoRA is the final one
     const es = data.stop;
@@ -10564,7 +11412,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       const FY = (v) => T + (H - T - B) * (1 - Math.min(Math.max(v, 0), top) / top);
       const line = mk("polyline", {class: "lg-pf", points: pf.map((p) => `${X(p[0]).toFixed(1)},${FY(p[1]).toFixed(1)}`).join(" ")});
       const lp = pf[pf.length - 1];
-      const ft = mk("title", {}); ft.textContent = `PoLoRA factor size ${lp[1].toFixed(4)} at step ${lp[0]} (magnitude ${lp[2].toFixed(2)})`;
+      const ft = mk("title", {}); ft.textContent = `LoRA factor scale ${lp[1].toFixed(4)} at step ${lp[0]} (magnitude ${lp[2].toFixed(2)})`;
       line.append(ft); svg.append(line);
       const t = mk("text", {x: W - R + 4, y: T + 28, class: "lg-axis lg-pf-axis"}); t.textContent = lp[1].toPrecision(3); svg.append(t);
     }
@@ -10591,11 +11439,14 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     const say = (i) => {
       if(trainingMotion){
         const fields=trainingHoverFields(pts[i]);
+        const stage=trainingGraphStageText(trainingGraphStageAt(graphStages,pts[i][0]));
+        if(stage)fields.push(["Stage",stage]);
         read.replaceChildren(...fields.map(([k,v])=>el("span",{class:"lg-inspector-value"},el("span",{text:k}),el("b",{text:v}))));
         return;
       }
       read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
-      `(smoothed ${sm[i].toFixed(4)})` + (pts[i][3] != null ? ` · LR ${Number(pts[i][3]).toExponential(2)}` : "");
+      `(smoothed ${sm[i].toFixed(4)})` + (pts[i][3] != null ? ` · LR ${Number(pts[i][3]).toExponential(2)}` : "") +
+        (trainingGraphStageAt(graphStages,pts[i][0]) ? " · "+trainingGraphStageText(trainingGraphStageAt(graphStages,pts[i][0])) : "");
     };
     const base = () => {
       if(trainingMotion){
@@ -10605,8 +11456,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       read.textContent = `${data.steps} steps` +
       (bi >= 0 ? ` · lowest epoch loss ${em[bi][2].toFixed(4)} (epoch ${em[bi][1]})` : "") + (data.stride > 1 ? ` · every ${data.stride}th step drawn` : "") +
       (set.val && hasVal ? ` · validation ${val[val.length - 1][2].toFixed(4)} (best ${Math.min(...val.map((p) => p[2])).toFixed(4)})` : "") +
-      (set.val && hasVal && set.vg && hasGroups && gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`)
-        ? ` · groups ${gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`).map((x) => (x == null ? "-" : x.toFixed(4))).join(" / ")}` : "") +
+      (set.val && hasVal && set.vg && hasGroups && gAt.get(validationKey(val.at(-1)[0],val.at(-1)[4],val.at(-1)[5]))
+        ? ` · groups ${gAt.get(validationKey(val.at(-1)[0],val.at(-1)[4],val.at(-1)[5])).map((x) => (x == null ? "-" : x.toFixed(4))).join(" / ")}` : "") +
       (data.stop ? ` · stopped early at step ${data.stop.step}, final LoRA = step ${data.stop.best_step} (epoch ${data.stop.best_epoch})` : "");
     };
     if(trainingMotion){
@@ -10704,6 +11555,33 @@ function updateTrainingGraph(state,data) {
 }
 const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
 
+// Keep stage boundaries and missing observations as explicit gaps.
+function difficultImageParts(records,key) {
+  const parts=[];
+  let part=[],stage=null,epoch=null;
+  for(const r of records||[]){
+    if(r.stage!==stage || (epoch!==null && r.epoch!==epoch+1)){
+      if(part.length)parts.push(part);
+      part=[];
+    }
+    stage=r.stage;epoch=r.epoch;
+    const v=r[key]?.value;
+    if(v==null||!Number.isFinite(v)){
+      if(part.length)parts.push(part);
+      part=[];
+    }else part.push([r.step,v]);
+  }
+  if(part.length)parts.push(part);
+  return parts;
+}
+function difficultImageCoverage(records) {
+  const last=records?.at(-1);
+  if(!last)return "";
+  if(last.baseline_epoch==null)return "Building fixed cohorts · waiting for enough matched image observations";
+  const show=k=>last[k].observed+"/"+last[k].total;
+  return "Difficult "+show("difficult")+" · Easy "+show("easy")+" observed · Cohorts fixed at e"+last.baseline_epoch;
+}
+
 function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   const grid = el("div", {class:"fg-category-grid" + (onlyTitle ? " fg-category-fullscreen" : "")});
   grid._disposeExpanded = () => grid.querySelectorAll(".loss-graph-plot").forEach(p=>p._fgResizeObserver?.disconnect());
@@ -10715,6 +11593,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   const settings = lgSet();
   const x0 = Math.min(pts[0][0], val.length ? val[0][0] : pts[0][0]);
   const x1 = Math.max(pts[pts.length - 1][0], val.length ? val[val.length - 1][0] : x0);
+  const graphStages=trainingGraphStages(data.stages,x1);
   const starts = data.epochs || [], emAt = new Map(em.map(p => [p[1], p[0]]));
   const ends = starts.map((p, i) => [p[0], emAt.get(p[0]) ?? (i + 1 < starts.length ? starts[i + 1][1] - 1 : null)])
     .filter(p => p[1] != null && p[1] >= x0 && p[1] <= x1);
@@ -10739,6 +11618,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     if (!options.externalHeading || onlyTitle)
       panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), ...(onlyTitle ? [] : [fgExpandButton(title,dashboard,data)])));
     panel.append(host, legend, read);
+    if(options.note)panel.append(el("div",{class:"field-hint",text:options.note}));
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
       dashboard.signalStyles ||= trainingSignalStyles();
@@ -10768,6 +11648,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     const X = x => L + (W - L - R) * (x1 === x0 ? .5 : (x - x0) / (x1 - x0));
     const Y = v => T + (H - T - B) * (1 - (tf(v) - lo) / (hi - lo));
     const svg = mk("svg", {viewBox: `0 0 ${W} ${H}`, class: "loss-graph-svg", role: "img", "aria-label": title});
+    renderTrainingStageBands(svg,mk,graphStages,x0,x1,X,T,H-B);
     const addText = (x, y, label, anchor = "end") => {
       const n = mk("text", {x, y, class: "lg-axis", "text-anchor": anchor});
       n.textContent = label; svg.append(n);
@@ -10806,6 +11687,11 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
           dot.append(t); plot.append(dot);
         }
       }
+    }
+    if(options.handoffs){
+      renderValidationHandoffs(plot,mk,options.handoffs,X,Y,data.handoff_validation);
+      if(validationHandoffPairs(options.handoffs).length)
+        legend.append(el("span",{class:"lg-key",title:"Pre-update stage baseline, not an optimizer step"},el("span",{text:"◆",style:"color:#d6a55a"}),"Stage baseline"));
     }
     if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
     if (options.best) {
@@ -10857,6 +11743,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
       const samples = entries.map(([s,a])=>({name:s.name,point:nearest(a, step)}));
       const labels = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate));
       read.textContent = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate)+" (step "+point[0]+")").join(" · ");
+      const stage=trainingGraphStageText(trainingGraphStageAt(graphStages,step));
+      if(stage)read.textContent+=" · "+stage;
       // The cursor can still snap to epochs, but the badge describes the
       // data on this particular chart, even with snapping disabled.
       hoverLabel.style.display = hoverRows.length ? "" : "none";
@@ -10939,7 +11827,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     if (persist) dashboard.seen.add("Validation loss");
     validationBody.replaceChildren();
     chart("Validation loss", lines, {log: settings.log, minFrac: .01,
-      best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      best: next === "groups" ? null : lowest(valSections(val,false).at(-1) || []),
+      handoffs: next === "groups" ? null : val,
       groupValues:trainingValidationGroupValues(val,vgRows,nGroups),
       empty: "No validation checks recorded yet.", modeChange:persist, externalHeading:!onlyTitle}, validationBody);
     if(onlyTitle && persist) dashboard.refreshCategories?.();
@@ -10955,7 +11844,16 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     {fit: em.map(p => p[2]).concat(raFit(ra, starts).map(p => p[1])), log: settings.log, best: lowest(em), savedEpoch: data.best_checkpoint ? em.find(p => Number(p[1]) === data.best_checkpoint.epoch) : null, empty: "Waiting for epoch averages.", stepDetail:trainingStepDetail(data,pts[pts.length-1][0])});
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
-  if (pf.length) chart("PoLoRA factor size", [series("Factor size", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  if (pf.length) chart("LoRA factor scale", [series("Factor scale", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  const difficulty=data.difficult_images;
+  if(Array.isArray(difficulty)&&difficulty.length){
+    const lines=[["Difficult images","lg-difficult","difficult"],["Average","lg-difficulty-average","average"],["Easy images","lg-easy","easy"]]
+      .map(([name,cls,key])=>series(name,cls,[],1,true,difficultImageParts(difficulty,key)));
+    chart("Difficult image loss",lines,{empty:"Waiting for enough matched image observations.",
+      fit:[1,...lines.flatMap(s=>s.parts.flatMap(p=>p.map(q=>q[1])))],
+      stepDetail:difficultImageCoverage(difficulty),
+      note:"Relative raw loss · 1 = matched peer median · rolling 4 completed epochs · compare within each stage"});
+  }
   return grid;
 }
 
@@ -11373,6 +12271,7 @@ async function loadPrep() {
   $("prepFolder").textContent = (S.imageFolder ? `Folder: ${S.imageFolder}  (set on the Start tab)` :
     "Choose the training folder on the Start tab first.") + subfoldersHint();
   await prepSummary();
+  void prepTrainingCropsStatus();
   pollPrep();
   lookPoll();
   maskInfo();
@@ -13627,7 +14526,7 @@ async function pollPrep() {
     }
     if (r.log) { $("prepLog").textContent += r.log; $("prepLog").scrollTop = $("prepLog").scrollHeight; }
     if (r.kind === "mask") { S.prep.masking = true; $("maskLog").style.display = ""; }
-    else if (r.kind === "prep") { S.prep.masking = false; $("maskLog").style.display = "none"; }
+    else if (r.kind === "prep" || r.kind === "training_crops") { S.prep.masking = false; $("maskLog").style.display = "none"; }
     if (r.log && S.prep.masking) { $("maskLog").textContent += r.log; $("maskLog").scrollTop = $("maskLog").scrollHeight; }
     S.prep.logSize = r.size;
     const was = S.prep.running;
@@ -13653,6 +14552,9 @@ async function pollPrep() {
       $("maskStop").style.display = S.prep.running ? "" : "none";
       if (!S.prep.running) maskStopReset();
     }
+    $("prepTrainGenerate").disabled = S.prep.running || S.family!=="krea2";
+    if (S.prep.running) $("prepTrainReview").disabled=true;
+    if (was && !S.prep.running && r.kind==="training_crops") { void prepTrainingCropsStatus(); void refreshState(); }
     if (was && !S.prep.running) { if (S.prep.masking && S.me) S.me.wantList = true; prepSummary(); loadDatasets(); maskInfo(); S.prep.masking = false; }
   }
   if (S.prep.running) S.prep.timer = setTimeout(pollPrep, 1000);
@@ -14123,7 +15025,52 @@ function presetSaveOpen() {
   name.focus();
 }
 
+async function prepTrainingCropsStatus() {
+  const folder=S.imageFolder;
+  const host=$("prepTrainStatus");
+  if(!folder){host.textContent="Choose a training folder first."; $("prepTrainReview").disabled=true;return;}
+  const data=await api("/api/prep/training_crops?folder="+encodeURIComponent(folder)).catch(()=>null);
+  if(folder!==S.imageFolder)return;
+  S.prep.trainingCrops=data?.prepared?{...data,source:folder}:null;
+  $("prepTrainReview").disabled=!data?.prepared||S.prep.running;
+  $("prepTrainGenerate").disabled=!!S.prep.running||S.family!=="krea2";
+  host.textContent=S.family!=="krea2"?"Training crops currently support Krea 2.":
+    data?.prepared?data.count+" prepared crops · Setup uses the reviewed files.":
+      "No prepared training crops. Setup can still generate them automatically.";
+  if(data?.prepared && S.prep.trainingCropRevision!==data.revision){
+    const v=data.settings; S.prep.trainingCropRevision=data.revision;
+    $("prepTrainDetail").checked=v.detail; $("prepTrainRare").checked=v.rare;
+    $("prepTrainVerify").checked=v.verify; $("prepTrainLevel").value=String(v.level);
+    $("prepTrainMp").value=String(v.mp);
+  }
+}
+async function prepTrainingCropsGenerate(){
+  if(S.prep.running||!S.imageFolder||S.family!=="krea2")return;
+  if(S.prep.trainingCrops&&!window.confirm("Generate a new prepared revision? Your previous edits remain on disk, but Setup will use the new revision."))return;
+  const btn=$("prepTrainGenerate"), folder=S.imageFolder;
+  btn.disabled=true;
+  try{
+    await api("/api/prep/training_crops",{folder,detail:$("prepTrainDetail").checked,
+      rare:$("prepTrainRare").checked,verify:$("prepTrainVerify").checked,level:Number($("prepTrainLevel").value),
+      mp:Number($("prepTrainMp").value),base_mp:Number(S.values.DATASET_MEGAPIXELS||1),
+      ext:S.values.DATASET_CAPTION_EXT||".txt",trigger:S.values.CAPTION_TRIGGER_WORD||""});
+    S.prep.running=true; $("prepTrainReview").disabled=true;
+    $("prepTrainStatus").textContent="Generating training crops…";
+    $("prepOutputDetails").open=true; pollPrep();
+  }catch(e){$("prepTrainStatus").textContent=e.message;btn.disabled=false;}
+}
+async function prepTrainingCropsReview(){
+  await prepTrainingCropsStatus();
+  const data=S.prep.trainingCrops;
+  if(!data||S.prep.running)return;
+  S.cap.lossReview=null; S.cap.preparedCrops=data;
+  $("capView").value="studio"; $("capSearch").value=""; $("capFilter").value="all";
+  S.cap.studioQuery=""; S.cap.page=0;
+  showTab("captions");
+}
 function wirePrep() {
+  $("prepTrainGenerate").addEventListener("click",prepTrainingCropsGenerate);
+  $("prepTrainReview").addEventListener("click",prepTrainingCropsReview);
   $("prepNav").querySelectorAll("[data-prep-jump]").forEach((button) => button.addEventListener("click", () => {
     const target = $(button.dataset.prepJump);
     if (!target) return;
@@ -16757,11 +17704,12 @@ let CAP_PAGE = 12;                         // Per page (the desktop's sizes), re
 S.cap = {page: 0, items: [], opts: null, lastState: "", tagMin: {}, tagChar: {}};
 
 // the folder the Captions tab works on (its tools take the folder's largest detail crops in too, server side)
+function capPrepared() { return S.cap.preparedCrops?.source===S.imageFolder ? S.cap.preparedCrops : null; }
 function capFolder() {
-  return S.cap.lossReview?.browseFolder || S.imageFolder;
+  return S.cap.lossReview?.browseFolder || capPrepared()?.folder || S.imageFolder;
 }
 const capFamily=()=>S.cap.lossReview?.family||S.family;
-const capWorkspaceExt=()=>S.cap.lossReview?.ext||capExt();
+const capWorkspaceExt=()=>S.cap.lossReview?.ext||capPrepared()?.settings?.ext||capExt();
 const captionMapKey=(ext=capWorkspaceExt())=>String(capFolder()||"")+"|"+ext+(S.cap.lossReview?.id?"|run:"+S.cap.lossReview.id:"");
 
 async function openCaptionLossReview(runId,status="all",focus="") {
@@ -16782,6 +17730,7 @@ async function openCaptionLossReview(runId,status="all",focus="") {
     // Only a path returned for this run may select that image's folder.
     const browseFolder=match&&!CaptionStudioLearning.pathKey(match.path).startsWith(root+"/")
       ? match.path.replace(/[^/\\]+$/,"") : review.folder;
+    S.cap.preparedCrops=null;
     S.cap.lossReview={...review,browseFolder,ext:/^\.[A-Za-z0-9_]{1,12}$/.test(ext)?ext:".txt"};
     S.cap.studioReviewFocus=match?.path||"";
     S.cap.studioReviewHint=focus&&!match?"This image is no longer in the reviewed run’s dataset.":"";
@@ -17462,8 +18411,10 @@ async function loadCaptions() {
     `&ext=${encodeURIComponent(capWorkspaceExt())}&t=${encodeURIComponent(TOKEN)}`;
   $("dsZip").href = zipUrl(false); $("dsZipCaps").href = zipUrl(true);
   for (const id of ["dsZip", "dsZipCaps"]) $(id).style.display = capFolder() ? "" : "none";
-  $("capFolder").textContent = (capFolder() ? `Folder: ${capFolder()}${S.cap.lossReview?" (reviewed run)":"  (set on the Start tab)"}` :
-    "Choose the training folder on the Start tab first.") + (S.cap.lossReview?"":subfoldersHint());
+  $("capPreparedExit").hidden = !capPrepared();
+  $("captionExt").disabled = !!capPrepared();
+  $("capFolder").textContent = (capPrepared() ? "Prepared training crops · "+capPrepared().folder : (capFolder() ? `Folder: ${capFolder()}${S.cap.lossReview?" (reviewed run)":"  (set on the Start tab)"}` :
+    "Choose the training folder on the Start tab first.") + (S.cap.lossReview?"":subfoldersHint()));
   if (!capFolder()) {
     S.cap.items=[];
     S.cap.studioStageDispose?.();
@@ -20016,7 +20967,8 @@ function renderCaptionStudio(host,items,ext){
   const naturalModes=S.cap.studioNaturalModes||
     (S.cap.studioNaturalModes=new Map());
   const naturalMode=naturalModes.has(current.path)?
-    naturalModes.get(current.path):(captionMode==="prose");
+    naturalModes.get(current.path):(captionMode==="prose"||CaptionStudioTags.format(ta.value,
+      S.cap.studioModes?.get(current.path)||"auto",S.cap.studioDelimiter||",")==="hybrid");
   const naturalCheckbox=el("input",{type:"checkbox",class:"studio-natural-check",
     "aria-label":"Show natural-language caption"});
   naturalCheckbox.checked=naturalMode;
@@ -22616,6 +23568,11 @@ function wireCaptions() {
   S.cap.studioStatusClose=closeStar;
   $("captionInitialRetry").addEventListener("click",()=>void loadCaptions().catch(console.warn));
   $("captionsReload").addEventListener("click", loadCaptions);
+  $("capPreparedExit").addEventListener("click",async()=>{
+    if(S.cap.imageEditing&&!(await captionImageClose()))return;
+    S.cap.preparedCrops=null;
+    await loadCaptions();
+  });
   $("captionLossReviewExit").addEventListener("click",async()=>{
     if(S.cap.imageEditing&&!(await captionImageClose()))return;
     S.cap.lossReviewRequest=null;
@@ -22627,6 +23584,7 @@ function wireCaptions() {
   });
   // the box is the Training tab's Caption Extension (one setting, as in the desktop app): a change here is that
   $("captionExt").addEventListener("change", () => {
+    if(capPrepared()){ $("captionExt").value=capWorkspaceExt(); return; }
     S.values.DATASET_CAPTION_EXT = $("captionExt").value.trim() || ".txt";
     syncInputs(["DATASET_CAPTION_EXT"]); saveStateSoon(); loadCaptions();
   });
@@ -25141,6 +26099,28 @@ function wire() {
   $("outFrom").addEventListener("change", renderOutputs);
   $("outTo").addEventListener("change", renderOutputs);
   $("btnStart").addEventListener("click", () => start("/api/start"));
+  for (const button of [$("btnFaps"), $("btnFapsReview"), $("btnFapsRatios"), $("btnStages"), $("btnRetention"), $("btnReinforce"), $("btnCombined"), $("btnSwapProbe")]) button.addEventListener("click", async () => {
+    if (S.starting) return;
+    const label = button.textContent;
+    S.starting = true;
+    button.disabled = true;
+    button.textContent = "Queuing FaPS…";
+    try {
+      const r = await api("/api/queue/faps", {...runBody(), review:button.id === "btnFapsReview", ratios:button.id === "btnFapsRatios", staged:button.id === "btnStages", retention:button.id === "btnRetention", reinforcement:button.id === "btnReinforce", combined:button.id === "btnCombined", swap_benchmark:button.id === "btnSwapProbe"});
+      showProblems(r.problems || (r.error ? [r.error] : []));
+      if (r.ok) {
+        if (S.viewJob) viewJob(null);
+        trainingLeaf("training", {restore:false});
+        S.logFollowing = true;
+        trainingOpenLog(true);
+      }
+    } catch (e) { showProblems([e.message]); }
+    finally {
+      S.starting = false;
+      button.textContent = label;
+      await pollRun();
+    }
+  });
   $("galleryRun").addEventListener("change", () => { S.galleryRun = $("galleryRun").value; loadGallery(); });
   LIK_TITLE = $("likBtn").title;
   $("likBtn").addEventListener("click", () => likenessPicker());

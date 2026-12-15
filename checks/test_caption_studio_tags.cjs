@@ -2,12 +2,10 @@ const assert = require("node:assert/strict");
 const T = require("../src/fizgig/web/static/caption_studio_tags.js");
 
 assert.equal(T.kind("ohwx, portrait, long hair"), "tags");
-// Only multiple sentences auto-select natural language. A lone period in a
-// caption must not turn a list of tags into prose.
-assert.equal(T.kind("A curious lion poses for a photograph at sunset."), "tags");
-assert.equal(T.kind("A very long sentence without punctuation that describes a complex scene"), "tags");
-assert.deepEqual(T.tags("A person smiles, while sitting in a café."),
-  ["A person smiles", "while sitting in a café."]);
+// Single sentences can be prose, even without punctuation.
+assert.equal(T.kind("A curious lion poses for a photograph at sunset."), "prose");
+assert.equal(T.kind("A very long sentence without punctuation that describes a complex scene"), "prose");
+assert.deepEqual(T.tags("A person smiles, while sitting in a café."), []);
 assert.equal(T.kind("A curious lion poses for a photograph at sunset.","prose"), "prose");
 assert.equal(T.kind("The bird rests in a tree. Then it flies into the garden."), "prose");
 assert.equal(T.kind("The bird rests in a tree.\nThen it flies into the garden."), "prose");
@@ -229,4 +227,11 @@ console.log("Background dataset index uses exact existing tag parsing and per-im
   assert.equal(S.cap.studioAllTagScroll.row,0);
   assert(source.includes("S.cap.studioStageDispose=()=>{\\n    rememberTagScroll();".replace("\\n","\n")));
   assert(source.includes("rememberTagScroll();\n    rememberConstellation();"));
+}
+
+// Shared Python/JavaScript classification contract and verbatim hybrid suffix.
+for(const [raw,mode,delimiter,format,tags] of require("./annotation_format_cases.json")){
+  assert.equal(T.format(raw,mode,delimiter),format,raw);
+  assert.deepEqual(T.tags(raw,mode,delimiter),tags,raw);
+  if(format==="hybrid")assert.equal(T.compose(raw,["new"],mode,delimiter),"new"+raw.match(/\r?\n[\s\S]*$/)[0]);
 }

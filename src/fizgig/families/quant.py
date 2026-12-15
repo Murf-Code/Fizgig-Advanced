@@ -323,7 +323,7 @@ def small_card_figures(desc) -> bool:
 
 
 def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin_gb=1.5, megapixels=1.0, pictures=1,
-         extra_gb=0.0, adapter_gb=0.0, dit_path=None, retire_krea_nf4=False):
+         extra_gb=0.0, adapter_gb=0.0, dit_path=None, retire_krea_nf4=False, layout_extra_gb=None):
     """Resolve 'auto' precision and/or block swap (-1) from free VRAM and the description's measured training
     memory (desc.train_memory: {precision: (peak GB at no swap, GB saved per swapped block)}).
 
@@ -373,9 +373,16 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
 
     streams = getattr(desc, "streams_blocks", None) or (lambda p: p != "nf4")
 
+    def need_at(p, n):
+        return mem[p][0] - n * mem[p][1] + float((layout_extra_gb or {}).get((p, n), 0.0))
+
     def swap_for(p):
         if p not in mem or not streams(p):
             return 0
+        if layout_extra_gb:
+            legal = range(cap+1)
+            return next((n for n in legal if need_at(p, n) <= budget),
+                        min(legal, key=lambda n: (need_at(p, n), n)))
         need, per_block = mem[p]
         if need <= budget or per_block <= 0 or cap <= 0:
             return 0
@@ -395,7 +402,7 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
             raise BasePrecisionCompatibilityError(
                 f"No compatible base precision with Blocks Swap {n}",
                 f"No compatible base precision with Blocks Swap {n}. Change Blocks Swap or choose a compatible Base precision.")
-        measured = [(p, mem[p][0] - n * mem[p][1]) for p in legal if p in mem]
+        measured = [(p, need_at(p, n)) for p in legal if p in mem]
         for p, need in measured:
             if need <= budget:
                 return p, n, f"{p} with your Blocks Swap {n} fits {free_gb:.1f} GB free"
@@ -413,19 +420,19 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
 
         def swapped_fit(p):
             n = swap_for(p)
-            return n if mem[p][0] - n * mem[p][1] <= budget else None
+            return n if need_at(p, n) <= budget else None
 
         for p in offered:
             if p not in mem:
                 continue
-            if mem[p][0] <= budget:
+            if need_at(p, 0) <= budget:
                 return p, keep(0), f"{p} fits {free_gb:.1f} GB free"
             # INT8 with a few blocks swapped beats dropping to NF4 (better quality, NF4 can't swap at all)
             if p == "int8" and p in swappable and "nf4" in offered[offered.index(p) + 1:]:
                 n = swapped_fit(p)
                 if n is not None and n <= max(1, round(cap * MODEST_SWAP_SHARE)):
                     return p, keep(n), f"{p} + {n} swapped blocks fit {free_gb:.1f} GB (a few, so not nf4)"
-        if getattr(desc, "key", "") != "krea2" and "nf4" in offered and "nf4" in mem and mem["nf4"][0] <= free_gb - TIGHT_MARGIN_GB:
+        if getattr(desc, "key", "") != "krea2" and "nf4" in offered and "nf4" in mem and need_at("nf4", 0) <= free_gb - TIGHT_MARGIN_GB:
             return "nf4", keep(0), (f"nf4 fits {free_gb:.1f} GB free, closely "
                                     "(block swap would be far slower)")
         if swappable:
@@ -438,18 +445,22 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
                 return p, n, f"{p} + {n} swapped blocks fit {free_gb:.1f} GB"
             # nothing fits with the margin: NF4 can't swap, so it only goes first when it needs less than the most
             # swapped base does (an NF4 that doesn't fit runs out of memory with nothing left to give)
-            left = mem[p][0] - cap * mem[p][1]
+            left_n = swap_for(p) if layout_extra_gb else cap
+            left = need_at(p, left_n)
             # a 4-bit base that streams (desc.streams_blocks: MiniMax H3 Image's NF4 ring) counts with its own swap
-            nf4 = (mem["nf4"][0] - swap_for("nf4") * mem["nf4"][1]) if ("nf4" in offered and "nf4" in mem) \
+            nf4 = need_at("nf4", swap_for("nf4")) if ("nf4" in offered and "nf4" in mem) \
                 else float("inf")
             if left < nf4:
-                return p, keep(cap), (f"nothing fits {free_gb:.1f} GB comfortably: {p} with the most blocks swapped "
-                                      f"({cap}) needs the least")
+                if not layout_extra_gb:
+                    return p, keep(cap), (f"nothing fits {free_gb:.1f} GB comfortably: {p} with the most blocks swapped "
+                                          f"({cap}) needs the least")
+                return p, keep(left_n), (f"nothing fits {free_gb:.1f} GB comfortably: {p} with "
+                                         f"{left_n} swapped blocks needs the least")
         p = "nf4" if "nf4" in offered else offered[-1]
         # a 4-bit base that streams (MiniMax H3 Image's NF4 ring) takes the blocks it needs: with none, a 12 GB card
         # planned 12.8 GB, spilled into system memory on Windows and trained at 40 s/step; 16 swapped ran 4.1 (#354)
         n = swap_for(p)
-        if n and mem[p][0] - n * mem[p][1] <= budget:
+        if n and need_at(p, n) <= budget:
             return p, n if blocks_to_swap < 0 else blocks_to_swap, f"{p} + {n} swapped blocks fit {free_gb:.1f} GB"
         return (p, n if blocks_to_swap < 0 else (blocks_to_swap if n else 0),
                 f"nothing fits {free_gb:.1f} GB comfortably: {p}, the smallest base"
@@ -460,7 +471,7 @@ def plan(desc, driver, precision="auto", blocks_to_swap=-1, free_gb=None, margin
         n = swap_for(precision)
         if precision not in mem:
             return precision, n, "No calibrated memory figure; fit unknown"
-        need = mem[precision][0] - n * mem[precision][1]
+        need = need_at(precision, n)
         if need > budget:
             return precision, n, (f"No swap count fits {free_gb:.1f} GB free: "
                                   f"{n} blocks needs ~{need + margin_gb:.1f} GB including margin")
