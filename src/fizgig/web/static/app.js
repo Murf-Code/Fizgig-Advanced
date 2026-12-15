@@ -18376,6 +18376,7 @@ async function loadCaptions() {
   $("dsZip").href = zipUrl(false); $("dsZipCaps").href = zipUrl(true);
   for (const id of ["dsZip", "dsZipCaps"]) $(id).style.display = capFolder() ? "" : "none";
   $("capPreparedExit").hidden = !capPrepared();
+  $("captionExt").disabled = !!capPrepared();
   $("capFolder").textContent = (capPrepared() ? "Prepared training crops · "+capPrepared().folder : (capFolder() ? `Folder: ${capFolder()}${S.cap.lossReview?" (reviewed run)":"  (set on the Start tab)"}` :
     "Choose the training folder on the Start tab first.") + (S.cap.lossReview?"":subfoldersHint()));
   if (!capFolder()) {
@@ -23535,6 +23536,7 @@ function wireCaptions() {
   });
   // the box is the Training tab's Caption Extension (one setting, as in the desktop app): a change here is that
   $("captionExt").addEventListener("change", () => {
+    if(capPrepared()){ $("captionExt").value=capWorkspaceExt(); return; }
     S.values.DATASET_CAPTION_EXT = $("captionExt").value.trim() || ".txt";
     syncInputs(["DATASET_CAPTION_EXT"]); saveStateSoon(); loadCaptions();
   });

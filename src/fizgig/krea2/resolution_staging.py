@@ -378,7 +378,10 @@ def plan_views(desc, inputs, plan, train):
     if not 0 <= reinforce <= 100:
         raise ValueError("Use 0–100% reinforcement.")
     from fizgig.dataset import prepared_crops
-    reviewed = prepared_crops.read(inputs.get("image_folder")) if crops and not legacy else None
+    # A resume (including an on-demand stage handoff) owns its original
+    # prepared revision, even if Image Prep has since published another one.
+    reviewed = (old_recipe.get("prepared_crops") if isinstance(old_recipe, dict)
+                else prepared_crops.read(inputs.get("image_folder"))) if crops and not legacy else None
     prepared_detail, prepared_rare = prepared_crops.covered(reviewed, detail, rare_enabled)
     # A simple fully prepared dataset needs no tagger during training. Subfolder
     # sources and newly enabled crop types can still use the automatic path.

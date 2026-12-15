@@ -2329,6 +2329,8 @@ def _start(family_key, values, image_folder, resume="", ft_continue=None, note="
 
 
 def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry, *, pilot=None):
+    if prep_jobs.busy() and prep_jobs.status().get("kind") == "training_crops":
+        return {"error": "Training crop preparation is running. Finish it before starting training."}
     with _lock:
         if (_run["proc"] is not None and _run["proc"].poll() is None
                 or _run["state"] in ("starting", "running") or _stop_pending(_run)):
@@ -6617,9 +6619,12 @@ class Handler(BaseHTTPRequestHandler):
                     if path == "/api/prep/training_crops":
                         from fizgig.dataset.crop_recaption import select_model
                         with _lock:
-                            running = _run["proc"] is not None and _run["proc"].poll() is None
+                            running = (_run["proc"] is not None and _run["proc"].poll() is None
+                                       or _run["state"] in ("starting", "running", "pausing"))
                         if running:
                             raise ValueError("Finish or stop training before generating reviewed crops.")
+                        if captions.status()["state"] in ("loading", "running", "translating"):
+                            raise ValueError("Finish the active captioning job before preparing crops.")
                         captions.unload()
                         cap = captioner_for(load_prefs())
                         model = select_model(recaption_with(cap if cap and os.path.isfile(cap) else ""), cap)
