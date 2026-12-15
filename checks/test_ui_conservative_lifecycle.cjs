@@ -274,10 +274,10 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(c.some(m=>m.changed),false);
 })();
 
-(()=> {
+(async()=> {
   const S={family:"krea2",state:{kind:"standard"},values:{RESOLUTION_STAGING:true,DATASET_MEGAPIXELS:"1",MAX_TRAIN_EPOCHS:"10",OPTIMIZER_TYPE:"polaris_me",LEARNING_RATE:".02",NETWORK_DIM:"32",NETWORK_ALPHA:"32",BATCH_SIZE:"1",FAMILY_EMA:"0.98 (recommended)"}};
-  let confirmations=0,allow=false;
-  const api=new Function("S","syncInputs","confirm",cut("const STAGE_PLAN_KEY=","function stageLegacy(")+cut("const STAGE_PRESETS=","function renderStagePresets(")+"return {stageSnapshot,stageRows,stageBegin,stageSelected,stageApplyPreset,stagePresetRows,stagePresetMatches,stageLaunchValues};")(S,()=>{},()=>{confirmations++;return allow;});
+  let confirmations=[],allow=false, duringConfirm=null;
+  const api=new Function("S","syncInputs","captionConfirmRemoval",cut("const STAGE_PLAN_KEY=","function stageLegacy(")+cut("const STAGE_PRESETS=","function renderStagePresets(")+"return {stageSnapshot,stageRows,stageBegin,stageSelected,stageApplyPreset,stagePresetRows,stagePresetMatches,stageLaunchValues};")(S,()=>{},async options=>{confirmations.push(options);duringConfirm?.();return allow;});
   const first=api.stageSnapshot();
   for(const [id,expected] of [["gentle",[["0.75","3"],["0.5","3"]]],["balanced",[["0.5","3"],["0.25","3"]]],["fast",[["0.25","6"]]]]){
     const candidate=api.stagePresetRows(first,id);
@@ -285,15 +285,37 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
     assert.deepEqual(candidate.slice(1).map(r=>[r.mp,r.epochs]),expected);
     assert.ok(candidate.every(r=>r.optimizer===first.optimizer&&r.lr===first.lr&&r.rank===first.rank));
   }
-  assert.equal(api.stageApplyPreset("gentle"),true);
-  assert.equal(api.stageApplyPreset("balanced"),true);
-  assert.equal(confirmations,0);
-  assert.equal(api.stageApplyPreset("balanced"),false);
+  const unchanged=JSON.stringify(S.values);
+  assert.equal(await api.stageApplyPreset("gentle"),false);
+  assert.equal(JSON.stringify(S.values),unchanged);
+  assert.equal(confirmations[0].confirmLabel,"Confirm");
+  assert.match(confirmations[0].detail,/Stage 1 will remain unchanged/);
+  allow=true;
+  assert.equal(await api.stageApplyPreset("gentle"),true);
+  allow=false;
+  const gentle=JSON.stringify(S.values);
+  assert.equal(await api.stageApplyPreset("balanced"),false);
+  assert.equal(JSON.stringify(S.values),gentle);
+  assert.match(confirmations.at(-1).detail,/discard their current settings/);
+  allow=true;
+  assert.equal(await api.stageApplyPreset("balanced"),true);
+  assert.equal(confirmations.length,4);
+  assert.equal(await api.stageApplyPreset("balanced"),false);
+  assert.equal(confirmations.length,4);
   assert.equal(api.stageBegin(1),true);S.values.NETWORK_DIM="16";
-  assert.equal(api.stageApplyPreset("fast"),false);
+  allow=false;
+  const customized=JSON.stringify(S.values);
+  assert.equal(await api.stageApplyPreset("fast"),false);
+  assert.equal(JSON.stringify(S.values),customized);
   assert.equal(api.stageRows()[1].rank,"16");
-  allow=true;assert.equal(api.stageApplyPreset("fast"),true);
-  assert.equal(confirmations,2);assert.equal(api.stageSelected(),0);
+  assert.equal(api.stageSelected(),1);
+  allow=true;
+  duringConfirm=()=>{S.values.NETWORK_DIM="24";};
+  assert.equal(await api.stageApplyPreset("fast"),false);
+  assert.equal(api.stageRows()[1].rank,"24");
+  duringConfirm=null;
+  assert.equal(await api.stageApplyPreset("fast"),true);
+  assert.equal(confirmations.length,7);assert.equal(api.stageSelected(),0);
   assert.deepEqual(api.stageLaunchValues().RESOLUTION_STAGE_PLAN[0],first);
   assert.equal(api.stagePresetRows({...first,mp:".25"},"fast"),null);
   assert.equal(api.stagePresetRows({...first,epochs:"10000"},"fast"),null);
@@ -301,7 +323,7 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.deepEqual(floor.slice(1).map(r=>[r.mp,r.epochs]),[["0.25","1"]]);
   const limit=api.stagePresetRows({...first,epochs:"9999"},"gentle");
   assert.deepEqual(limit.slice(1).map(r=>[r.mp,r.epochs]),[["0.5","1"]]);
-})();
+})().catch(e=>{console.error(e);process.exitCode=1;});
 
 
 (()=> {

@@ -1751,11 +1751,21 @@ function stagePresetMatches(rows,candidate){
     return numeric.has(key)&&a!=null&&b!=null&&a!==""&&b!==""?Number(a)===Number(b):String(a??"")===String(b??"");
   }));
 }
-function stageApplyPreset(id){
-  const rows=stageRows(),candidate=stagePresetRows(rows[0],id);
+async function stageApplyPreset(id){
+  if(S.liveStageEditor||!stageEnabled())return false;
+  const values=S.values,selected=stageSelected(),rows=stageRows(),candidate=stagePresetRows(rows[0],id);
   if(!candidate||stagePresetMatches(rows,candidate))return false;
-  const known=STAGE_PRESETS.some(p=>stagePresetMatches(rows,stagePresetRows(rows[0],p.id)));
-  if(rows.length>1&&!known&&!confirm("Replace your additional stages with the "+STAGE_PRESETS.find(p=>p.id===id).label+" preset? Initial training stays unchanged."))return false;
+  const label=STAGE_PRESETS.find(p=>p.id===id).label;
+  const confirmed=await captionConfirmRemoval({
+    title:"Apply "+label+" preset?",
+    detail:rows.length>1
+      ?"This will replace all additional training stages and discard their current settings. Stage 1 will remain unchanged."
+      :"This will create additional training stages using the preset. Stage 1 will remain unchanged.",
+    confirmLabel:"Confirm",compact:true,destructive:rows.length>1
+  });
+  // Never apply a stale confirmation to a different draft or a live run.
+  if(!confirmed||S.values!==values||S.liveStageEditor||!stageEnabled()||
+     stageSelected()!==selected||!stagePresetMatches(stageRows(),rows))return false;
   S.values[STAGE_PLAN_KEY]=candidate;S.values[STAGE_EDIT_KEY]=STAGE_IDLE;
   stageRestore(candidate[0]);
   return true;
@@ -1775,7 +1785,7 @@ function renderStagePresets(rows,readOnly){
   for(const [i,[preset,candidate]] of choices.entries()){
     const title=candidate?candidate.slice(1).map(r=>r.epochs+" ep × "+r.mp+" MP").join(" → ")+"; inherits initial optimizer, LR, rank, EMA and batch.":"Set initial resolution above 0.25 MP and leave room for additional epochs.";
     toolbar.append(el("button",{class:"btn btn-sm",type:"button",disabled:!candidate,"aria-pressed":String(i===selected),"data-stage-preset":preset.id,title,text:preset.label,
-      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:()=>{if(stageApplyPreset(preset.id))stageEditorChanged();}}));
+      onpointerenter:segmentedMoveGlow,onpointermove:segmentedMoveGlow,onclick:async()=>{if(await stageApplyPreset(preset.id))stageEditorChanged();}}));
   }
 }
 // Expected proportions, not fixed quotas: the trainer draws a seeded
