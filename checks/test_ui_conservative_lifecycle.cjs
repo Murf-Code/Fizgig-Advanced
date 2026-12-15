@@ -477,9 +477,9 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id);};
   const requests=[],views=[];
   const api=()=>new Promise(resolve=>requests.push(resolve));
-  const a=app.indexOf("async function prepTrainingCropsStatus("),b=app.indexOf("function wirePrep(",a);
+  const a=src.indexOf("async function prepTrainingCropsStatus("),b=src.indexOf("function wirePrep(",a);
   assert.ok(a>=0&&b>a);
-  const f=new Function("S","$","api","showTab",app.slice(a,b)+"\nreturn {prepTrainingCropsStatus,prepTrainingCropsReview};")(S,$,api,v=>views.push(v));
+  const f=new Function("S","$","api","showTab",src.slice(a,b)+"\nreturn {prepTrainingCropsStatus,prepTrainingCropsReview};")(S,$,api,v=>views.push(v));
   const payload={prepared:true,revision:"r",count:3,folder:"A/crops",settings:{detail:true,rare:true,verify:false,level:4,mp:.5}};
   let p=f.prepTrainingCropsStatus();requests.shift()(payload);await p;
   assert.equal(S.prep.trainingCrops.source,"A");assert.equal($("prepTrainLevel").value,"4");
