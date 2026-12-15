@@ -274,6 +274,16 @@ def validate_rank_changes(inputs, stages):
         raise ValueError("Rank changes require Standard LoRA, constant or Adaptive LR, and an optimizer with ordinary checkpoint state.")
 
 
+def crop_settings(inputs):
+    """Ordinary replacement (0–100%) and additive rare exposures are independent."""
+    enabled = _enabled(inputs.get("DETAIL_CROPPING"))
+    percent = float(inputs.get("DETAIL_PERCENT", 50)) if enabled else 0.
+    if not 0 <= percent <= 100:
+        raise ValueError("Use 0–100% detail crops.")
+    rare = enabled and _enabled(inputs.get("RARE_TARGETING", True))
+    return percent, rare
+
+
 def validate_batch_changes(desc, inputs, stages):
     from fizgig.families import launch as run
     from fizgig.krea2.stage_runtime import batch_recipe
@@ -288,8 +298,11 @@ def validate_batch_changes(desc, inputs, stages):
     # Do not hide incompatible features or relax runtime requirements. Report
     # only the conflicts actually enabled in this recipe, including future stages.
     conflicts = []
-    if inputs.get("DETAIL_CROPPING"):
-        conflicts.append("Detail Cropping (including rare crops, if enabled)")
+    percent, rare = crop_settings(inputs)
+    if percent or rare:
+        per, have, _ = run.lora_reg_budget(desc, inputs)
+        if 0 < per < have:
+            conflicts.append("Capped regularisation with batched crops")
     if float(inputs.get("STAGE_REINFORCE") or 0):
         conflicts.append("High-res rehearsal")
     if "replay" in method:
@@ -337,11 +350,13 @@ def plan_views(desc, inputs, plan, train):
             raise ValueError("Legacy stage recipes require fixed LR. Recreate the schedule in Training stages to use Adaptive LR.")
     if run.multi_person_on(desc, inputs) or run.detail_crops_on(desc, inputs):
         raise ValueError("Turn off LoRA Isolation and Image Prep's separate crop dataset for this run.")
-    crops = bool(inputs.get("DETAIL_CROPPING"))
-    percent = float(inputs.get("DETAIL_PERCENT", 50)) if crops else 0
+    percent, rare_enabled = crop_settings(inputs)
+    crops = bool(percent or rare_enabled)
     reinforce = float(inputs.get("STAGE_REINFORCE") or 0) if len(stages) > 1 else 0
-    if not 0 <= reinforce <= 100 or not 0 <= percent <= 100 or (crops and not percent):
-        raise ValueError("Use 1–100% detail crops and 0–100% reinforcement.")
+    if not 0 <= reinforce <= 100:
+        raise ValueError("Use 0–100% reinforcement.")
+    if not crops and not inputs.get("RESOLUTION_STAGING"):
+        return  # zero ordinary crops + rare targeting off is ordinary training
     if crops and (inputs.get("RARE_TARGETING", True) or inputs.get("VERIFY_CROPS", True)):
         from fizgig.dataset.taggers import research_tagger
         try:
@@ -383,8 +398,13 @@ def plan_views(desc, inputs, plan, train):
         raise ValueError("Per-stage EMA and rank changes require the staged web runner.")
     validate_rank_changes(inputs, stages)
     validate_batch_changes(desc, inputs, stages)
-    if not on_demand and (str(inputs.get("BATCH_SIZE") or "1") != "1" or any("batch" in s for s in stages)):
+    if not on_demand and len(stages) > 1 and (str(inputs.get("BATCH_SIZE") or "1") != "1" or any("batch" in s for s in stages)):
         raise ValueError("Per-stage batching requires the staged web runner.")
+    if not on_demand and len(stages) == 1:
+        from fizgig.krea2.stage_runtime import batch_recipe
+        batch = batch_recipe(inputs.get("BATCH_SIZE") or 1)
+        if batch > 1:
+            cfg.update(initial_batch=batch, active_batch=batch, primary_mp=stages[0]["mp"])
     if on_demand:
         from fizgig.krea2.stage_runtime import ema_recipe, ema_at, rank_recipe, rank_at, batch_recipe, batch_at
         cfg["initial_ema"] = ema_recipe(inputs.get("FAMILY_EMA", "0.98"), inputs.get("FAMILY_EMA_CPU"))
@@ -430,7 +450,10 @@ def plan_views(desc, inputs, plan, train):
                             if "initial_optimizer" in cfg else str(inputs.get("OPTIMIZER_TYPE")).lower())
         if decay != "Off" and active_optimizer != "prodigyplus":
             train.extend(["--ema_decay", decay, "--ema_device", "cpu" if cpu else "gpu"])
-    grids = ([] if cfg.get("primary_mp") is not None else [at_epoch(stages, completed)[1]["mp"]]) if on_demand else list(dict.fromkeys(s["mp"] for s in stages))
+    grids = ([at_epoch(stages, completed)[1]["mp"]]
+             if on_demand else list(dict.fromkeys(s["mp"] for s in stages)))
+    if cfg.get("primary_mp") is not None and not crops:
+        grids = []
     train[train.index("--max_train_epochs")+1] = str(total)
     path = root + "_views.json"
     train.extend(["--resolution_plan", path])
@@ -439,7 +462,7 @@ def plan_views(desc, inputs, plan, train):
         plan.stages.append(run.Stage("Prepare detail crops", [inputs["python"], script, path]))
     for mp in grids:
         for detail in ([False, True] if crops else [False]):
-            if not detail and mp == stages[0]["mp"]:
+            if not detail and (mp == stages[0]["mp"] or cfg.get("primary_mp") is not None):
                 continue
             key = ("crop" if detail else "whole") + f"-{mp:g}"
             file = root + "_" + key + ".toml"
@@ -485,6 +508,100 @@ def index_view(group):
                 continue  # repeated visits to the same cached image are valid
             index[key] = manager, idx
     return index
+
+
+def training_source_keys(group):
+    """All original source identities, including every item of a native batch."""
+    return {str(it.item_key) for ds in group.datasets
+            for items in ds.batch_manager.buckets.values() for it in items
+            if not str(it.item_key).startswith("reg:")}
+
+
+def plan_batched_crop_epoch(group, crop_index, extras, percent, mp, batch_size, epoch, seed):
+    """Plan exposures from cache metadata, then pack by original loader and bucket.
+
+    Original repetitions are preserved. Ordinary non-rare visits can be
+    replaced, whereas rare sources retain every whole-image visit plus each
+    accepted crop once. Separate loaders preserve masks, caption variants,
+    folder weights and cache provenance. No padding or dropped short batches.
+    """
+    import random
+    from copy import copy
+
+    rng = random.Random(f"{seed}:batched-crops-v1:{epoch}")
+    protected = {source for source, _ in extras}
+    groups = {}
+
+    def add(manager, bucket, item, source, crop_key=None):
+        pool = groups.setdefault((id(manager), bucket), (manager, [], []))
+        pool[1].append(item)
+        pool[2].append((str(source), crop_key))
+
+    def crop(source, key):
+        if key not in crop_index:
+            raise ValueError(f"Missing crop cache for {key!r}. Rebuild the crop cache.")
+        manager, idx = crop_index[key]
+        bucket, offset = manager.bucket_batch_indices[idx]
+        if manager.bucket_batch(bucket) != 1:
+            raise ValueError("Crop index must use single-item cache views.")
+        add(manager, bucket, manager.buckets[bucket][offset], source, key)
+
+    for ds in group.datasets:
+        manager = ds.batch_manager
+        if manager.quota is not None or manager.live_pools or manager.balance_buckets:
+            raise ValueError("Batched crops require uncapped, fixed ordinary buckets.")
+        for bucket in sorted(manager.buckets, key=str):
+            items = sorted(manager.buckets[bucket], key=lambda item: (
+                str(item.item_key), str(getattr(item, "latent_cache_path", ""))))
+            for item in items:
+                key = str(item.item_key)
+                if not key.startswith("reg:") and key not in protected and rng.random()*100 < percent:
+                    crop(key, key)
+                else:
+                    add(manager, bucket, item, key)
+    for source, key in sorted(extras):
+        crop(source, key)
+
+    plan = []
+    for (_, bucket), (original, items, identities) in groups.items():
+        order = list(range(len(items)))
+        rng.shuffle(order)
+        # A shallow manager copy reuses its proven cache reader and caption
+        # picker, but owns only this epoch's selected inventory and indices.
+        manager = copy(original)
+        manager.buckets = {bucket: [items[i] for i in order]}
+        manager.batch_size = batch_size
+        manager.quota = None
+        manager.balance_buckets = False
+        manager.live_pools = {}
+        manager.live_capacity = {}
+        manager.timestep_pool = None
+        manager.epoch = epoch + 1
+        manager.reindex()
+        width = manager.bucket_batch(bucket)
+        identities = [identities[i] for i in order]
+        for idx in range(len(manager)):
+            plan.append((manager, idx, identities[idx*width:(idx+1)*width]))
+    rng.shuffle(plan)
+    return plan
+
+
+def read_batched_crop(entry, mp):
+    manager, idx, identities = entry
+    batch = dict(manager[idx])
+    expected = [crop or source for source, crop in identities]
+    if list(map(str, batch["item_keys"])) != expected:
+        raise RuntimeError("Batched crop cache identity mismatch.")
+    batch["item_keys"] = [source for source, _ in identities]
+    views = [(source, "whole" if crop is None else
+              "crop" if crop == source else "crop:" + crop, float(mp))
+             for source, crop in identities]
+    batch["_concept_views"] = views
+    if len(views) == 1:
+        batch["_concept_view"] = views[0]
+    if any(crop is not None for _, crop in identities):
+        batch["_resolution_crop_keys"] = expected
+    return batch
 
 
 def crop_variant_index(records, view_indices):

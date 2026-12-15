@@ -672,7 +672,7 @@ def form(desc):
                  "Add stages after initial training."),
             _row("DETAIL_CROPPING", "Detail Cropping", "check",
                  "Train on closer views as well as whole images. Works without stages. "
-                 "Use batch 1 and ordinary buckets."),
+                 "Standard BF16/INT8 supports compatible crop batches."),
             _row("RARE_TARGETING", "Prioritize rare tags", "check",
                  "Select crops by verified tag rarity. Requires JTP-3 or WD in Crop Tool."),
             _row("RARE_CROP_LEVEL", "Rare crops per image", "choice",
@@ -682,7 +682,7 @@ def form(desc):
                  "Use the Crop Tool tagger to remove low-confidence tags from crop copies. Prose stays unchanged."),
             _row("CONCEPT_LOSS", "Concept Loss (experimental)", "check",
                  "Compare whole images with targeted crops and group loss by rare tag. With Per-image Adaptive LR on, eligible crops receive up to 10% extra weight."),
-            _row("DETAIL_PERCENT", "Detail crops (%)", hint="Share of ordinary steps replaced by crops. Rare crops are additional."),
+            _row("DETAIL_PERCENT", "Detail crops (%)", hint="Share of ordinary image visits replaced by crops. 0% disables ordinary crops; rare crops remain additional."),
             _row("RESOLUTION_STAGES", "Total stages", "choice", choices=["2", "3"])]
         for n in (2, 3):
             params += [

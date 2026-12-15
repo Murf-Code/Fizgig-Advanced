@@ -675,10 +675,59 @@ def test_staged_batch_conflicts_report_enabled_settings_only():
         staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True, VALIDATION_HOLDOUT=True), stages)
     msg = str(exc.value)
     assert "Stage 3 (batch 2)" in msg
-    assert "Detail Cropping" in msg and "Image Validation (hold-out)" in msg
+    assert "Detail Cropping" not in msg and "Image Validation (hold-out)" in msg
     assert "Global Replay" not in msg and "LR warmup" not in msg
     assert "Stage 2" not in msg
-    with pytest.raises(ValueError, match=r"Stage 3 \(batch 2\).*Detail Cropping"):
-        staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True), stages)
+    staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True), stages)
     staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True, VALIDATION_HOLDOUT=True),
                                    [dict(s, batch=1) for s in stages])
+
+
+@pytest.mark.parametrize("percent,rare,has_view", [(0, False, False), (0, True, True), (50, False, True), (50, True, True)])
+def test_batched_crop_plan_independent_percent(tmp_path, monkeypatch, percent, rare, has_view):
+    monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
+    checkpoint = tmp_path / "state"
+    checkpoint.mkdir()
+    (checkpoint / "training_state.json").write_text(json.dumps({"epoch": 2}))
+    rows = [dict(mp=1, epochs=2, optimizer="muon_me", lr=.00045, batch=1),
+            dict(mp=.25, epochs=2, optimizer="muon_me", lr=.00045, batch=2)]
+    _, plan, _, cfg = build(tmp_path, RESOLUTION_STAGE_PLAN=rows,
+        FAMILY_PRECISION=launch.PRECISION_LABELS["int8"], VALIDATION_HOLDOUT=False,
+        RESUME_TRAINING=str(checkpoint), _resolution_on_demand=True,
+        DETAIL_CROPPING=True, DETAIL_PERCENT=str(percent), RARE_TARGETING=rare, VERIFY_CROPS=False)
+    assert cfg["primary_mp"] == .25 and cfg["active_batch"] == 2
+    assert cfg["percent"] == percent
+    assert list(cfg["views"]) == (["crop-0.25"] if has_view else [])
+    assert (cfg.get("rare_crop_policy") == "additive-v1") is rare
+    assert any(s.name == "Prepare detail crops" for s in plan.stages) is has_view
+
+
+def test_batched_crop_epoch_keeps_whole_rare_and_all_extras():
+    from types import SimpleNamespace as NS
+    from collections import Counter
+    from fizgig.dataset.image_dataset import BucketBatchManager
+    def item(key):
+        return NS(item_key=key, latent_cache_path=key)
+    whole = BucketBatchManager({(64, 64): [item("wolf"), item("cat"), item("fox"), item("wolf")],
+                                (48, 80): [item("bird")]}, 2)
+    crop = BucketBatchManager({(64, 64): [item("wolf"), item("fgrare_a"), item("cat")],
+                               (48, 80): [item("fgrare_b"), item("bird"), item("fox")]}, 1)
+    group = NS(datasets=[NS(batch_manager=whole)])
+    index = staging.index_view(NS(datasets=[NS(batch_manager=crop)]))
+    extras = [("wolf", "wolf"), ("wolf", "fgrare_a"), ("wolf", "fgrare_b")]
+    def signature(plan):
+        return [(m.bucket_batch_indices[i][0], ids) for m, i, ids in plan]
+    for percent in (0, 50, 100):
+        plan = staging.plan_batched_crop_epoch(group, index, extras, percent, .25, 2, 3, 42)
+        assert signature(plan) == signature(staging.plan_batched_crop_epoch(group, index, extras, percent, .25, 2, 3, 42))
+        identities = Counter(pair for _, _, ids in plan for pair in ids)
+        assert sum(identities.values()) == 8
+        assert identities["wolf", None] == 2
+        assert all(identities[pair] == 1 for pair in extras)
+        assert all(sum(n for (source, _), n in identities.items() if source == k) == 1 for k in ("cat", "fox", "bird"))
+        if percent == 0:
+            assert all(identities[k, None] == 1 for k in ("cat", "fox", "bird"))
+        if percent == 100:
+            assert all(identities[k, k] == 1 for k in ("cat", "fox", "bird"))
+        assert all(1 <= len(ids) <= 2 for _, _, ids in plan)
+        assert len(whole.buckets[(64,64)]) == 4 and crop.batch_size == 1
