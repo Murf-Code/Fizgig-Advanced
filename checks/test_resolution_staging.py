@@ -661,3 +661,24 @@ def test_additive_rare_crop_plan_without_staging(tmp_path, monkeypatch):
     assert cfg["rare_crop_level"] == 4
     assert len(cfg["stages"]) == 1
     assert list(cfg["views"]) == ["crop-1"]
+
+def test_staged_batch_conflicts_report_enabled_settings_only():
+    stages = [{"mp": 1., "epochs": 12, "batch": 1},
+              {"mp": .5, "epochs": 15},
+              {"mp": .25, "epochs": 15, "batch": 2}]
+    values = dict(form.DEFAULTS, BATCH_SIZE="1", FAMILY_PRECISION=launch.PRECISION_LABELS["int8"],
+                  KREA2_TRAINING_METHOD="Standard", LR_SCHEDULER="constant",
+                  VALIDATION_HOLDOUT=False, VALIDATION_LOSS=False, VALIDATION_EARLY_STOP=False,
+                  DETAIL_CROPPING=False, STAGE_REINFORCE="0", LR_WARMUP_STEPS="0")
+    staging.validate_batch_changes(KREA2, values, stages)
+    with pytest.raises(ValueError) as exc:
+        staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True, VALIDATION_HOLDOUT=True), stages)
+    msg = str(exc.value)
+    assert "Stage 3 (batch 2)" in msg
+    assert "Detail Cropping" in msg and "Image Validation (hold-out)" in msg
+    assert "Global Replay" not in msg and "LR warmup" not in msg
+    assert "Stage 2" not in msg
+    with pytest.raises(ValueError, match=r"Stage 3 \(batch 2\).*Detail Cropping"):
+        staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True), stages)
+    staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True, VALIDATION_HOLDOUT=True),
+                                   [dict(s, batch=1) for s in stages])

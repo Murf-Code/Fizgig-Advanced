@@ -277,19 +277,46 @@ def validate_rank_changes(inputs, stages):
 def validate_batch_changes(desc, inputs, stages):
     from fizgig.families import launch as run
     from fizgig.krea2.stage_runtime import batch_recipe
+    from fizgig.krea2.stage_runtime import batch_at
     initial = batch_recipe(inputs.get("BATCH_SIZE") or 1)
-    if initial == 1 and not any(s.get("batch", 1) > 1 for s in stages):
+    batched = [(i + 1, batch_at(stages, i, initial)) for i in range(len(stages))]
+    batched = [(i, batch) for i, batch in batched if batch > 1]
+    if not batched:
         return
     method = str(inputs.get("KREA2_TRAINING_METHOD") or
                  (inputs.get("FAMILY_OPTIONS") or {}).get("training_method") or "Standard").lower()
-    if (inputs.get("DETAIL_CROPPING") or float(inputs.get("STAGE_REINFORCE") or 0) or
-            "replay" in method or run.precision_key(desc, inputs.get("FAMILY_PRECISION")) not in ("bf16", "int8") or
-            inputs.get("LR_SCHEDULER", "constant") != "constant" or
-            run.holdout_on(inputs) or inputs.get("VALIDATION_LOSS") or inputs.get("VALIDATION_EARLY_STOP") or
-            "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower() or
-            str(inputs.get("LR_WARMUP_STEPS") or "0") not in ("0", "0.0") or
-            run.batch_size(desc, {**inputs, "BATCH_SIZE": "2"}) != 2):
-        raise ValueError("Staged batch >1 requires Standard BF16/INT8 LoRA, constant or Adaptive LR, no warmup, validation off, and no mixed-resolution crops/reinforcement or single-image-only features.")
+    # Do not hide incompatible features or relax runtime requirements. Report
+    # only the conflicts actually enabled in this recipe, including future stages.
+    conflicts = []
+    if inputs.get("DETAIL_CROPPING"):
+        conflicts.append("Detail Cropping (including rare crops, if enabled)")
+    if float(inputs.get("STAGE_REINFORCE") or 0):
+        conflicts.append("High-res rehearsal")
+    if "replay" in method:
+        conflicts.append("Global Replay")
+    if run.precision_key(desc, inputs.get("FAMILY_PRECISION")) not in ("bf16", "int8"):
+        conflicts.append("Base precision (select explicit BF16 or INT8)")
+    if inputs.get("LR_SCHEDULER", "constant") != "constant":
+        conflicts.append("Non-constant LR scheduler")
+    validation = []
+    if run.holdout_on(inputs):
+        validation.append("hold-out")
+    if inputs.get("VALIDATION_LOSS"):
+        validation.append("fixed loss")
+    if inputs.get("VALIDATION_EARLY_STOP"):
+        validation.append("early stopping")
+    if validation:
+        conflicts.append("Image Validation (" + ", ".join(validation) + ")")
+    if "vesper" in str(inputs.get("OPTIMIZER_TYPE", "")).lower():
+        conflicts.append("Vesper")
+    if str(inputs.get("LR_WARMUP_STEPS") or "0") not in ("0", "0.0"):
+        conflicts.append("LR warmup")
+    if run.batch_size(desc, {**inputs, "BATCH_SIZE": "2"}) != 2:
+        conflicts.append("Training mode or single-image-only feature")
+    if conflicts:
+        labels = ", ".join(f"Stage {i} (batch {batch})" for i, batch in batched)
+        raise ValueError(f"{labels} cannot use: " + "; ".join(conflicts) +
+                         ". Set the listed stages to batch 1, or disable the listed conflicting options.")
 
 
 def plan_views(desc, inputs, plan, train):
