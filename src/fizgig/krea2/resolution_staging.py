@@ -314,7 +314,8 @@ def validate_batch_changes(desc, inputs, stages):
     validation = []
     # Held-out validation runs a separate one-image forward on its fixed
     # initial-resolution cache; it is independent of the training batch.
-    if inputs.get("VALIDATION_LOSS") and not run.holdout_on(inputs):
+    if not inputs.get("_holdout_file") and (inputs.get("VALIDATION_LOSS") or
+            inputs.get("BEST_CHECKPOINT_MODE") == "Fixed validation loss"):
         validation.append("fixed training-image loss")
     if inputs.get("VALIDATION_EARLY_STOP"):
         validation.append("early stopping")
