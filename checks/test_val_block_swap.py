@@ -163,7 +163,8 @@ def test_trainer_turns_a_failed_check_off():
     src = open(os.path.join(os.path.dirname(__file__), "..", "src", "fizgig", "families", "train.py"),
                encoding="utf-8").read()
     fn, = (n for n in ast.walk(ast.parse(src))
-           if isinstance(n, ast.FunctionDef) and n.name == "_validate")
+           if isinstance(n, ast.FunctionDef) and n.name == "_validate"
+           and [arg.arg for arg in n.args.args] == ["epoch_no"])
     body = ast.get_source_segment(src, fn)
     assert "nonlocal validator" in body and "run_or_skip(" in body and "swapped=bool(swapped)" in body
     assert "if failed:\n            validator = None" in body

@@ -2659,6 +2659,7 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
                 _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
                 return
             _run["stage"] = stage.name
+            _run["auto_swap_status"] = ""
             activity.reset()
             _run["validation_active"] = False
             _run["activity"] = ""
@@ -2704,6 +2705,9 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
         resolution_handoff = None
         for line in proc.stdout:
             append_log(line)
+            if "Auto VRAM · " in line:
+                with _lock:
+                    _run["auto_swap_status"] = line.split("Auto VRAM · ", 1)[1].strip()[:160]
             if stage.name == "Training" and line.startswith("[resolution-stage] "):
                 try:
                     placement = json.loads(line.split(" ", 1)[1])

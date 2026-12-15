@@ -891,8 +891,11 @@ def form(desc):
     add("memory", "Memory & Precision", "training", [
         _row("BLOCKS_SWAP", "Blocks Swap", "combo",
              ("H2D-only frozen Linear streaming. Choose an explicit count; Auto stays off until GPU memory estimates are validated."
-              if not desc.swap_auto_qualified else "Auto plans the fewest swapped blocks that fit your free VRAM."),
-             (("Auto (detect from GPU)",) + tuple(str(n) for n in range((desc.swap_capacity if desc.swap_capacity is not None else 26) + 1)))
+              if not desc.swap_auto_qualified else
+              "Auto plans from free VRAM. Adaptive also tunes H2D-only streaming during uncompiled Krea 2 LoRA "
+              "updates with INT8 or BF16 and accumulation 1." if desc.key == "krea2" else "Auto plans the fewest swapped blocks that fit your free VRAM."),
+             (("Auto (detect from GPU)",) + ((launch.ADAPTIVE_SWAP,) if desc.key == "krea2" else ())
+              + tuple(str(n) for n in range((desc.swap_capacity if desc.swap_capacity is not None else 26) + 1)))
              if desc.key == "krea2" or desc.swap_capacity is not None else SWAP) if launch.swaps_blocks(desc) else None,
         _row("FAMILY_PRECISION", desc.precision_label or "Base precision", "choice", desc.precision_hint,
              [labels[p] for p in precisions], default=labels["auto"]) if len(desc.precisions) > 1 else None,

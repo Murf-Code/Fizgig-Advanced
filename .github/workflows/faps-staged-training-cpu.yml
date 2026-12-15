@@ -16,6 +16,9 @@ jobs:
       - run: pip install -r checks/requirements.txt
       - name: Stage planning, cache, checkpoint and runtime contracts
         run: python -m pytest -q checks/test_stage_runtime.py checks/test_resolution_staging.py checks/test_patch_queue.py checks/test_krea2_patch_sampling.py checks/test_step_log_read_cache.py checks/test_console_log.py checks/test_concept_loss.py
+      - name: Adaptive block swap and validation regressions
+        if: success() || failure()
+        run: python -m pytest -q checks/test_auto_swap.py checks/test_val_block_swap.py
       - name: Crop annotation and prepared image regression tests
         if: success() || failure()
         run: python -m pytest -q checks/test_annotation_format.py checks/test_crop_recaption.py checks/test_hybrid_crop_annotation.py checks/test_prepared_training_crops.py checks/test_caption_ai_append.py checks/test_captioners.py checks/test_subfolder_own_folders.py

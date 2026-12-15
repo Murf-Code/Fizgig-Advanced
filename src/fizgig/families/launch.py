@@ -1628,6 +1628,8 @@ def train_command(desc, inputs, plan):
             and not slider_on(desc, st)):        # a slider is always a plain LoRA
         cmd += ["--network_type", "lokr", "--lokr_factor", str(st.get("LOKR_FACTOR", 8))]
     swap = swap_blocks(st.get("blocks_swap"))
+    if desc.key == "krea2" and st.get("blocks_swap") == ADAPTIVE_SWAP:
+        cmd.append("--adaptive_swap")
     if swap:
         cmd += ["--blocks_to_swap", str(swap)]       # -1: the trainer sizes it for the precision that runs
     if desc.ema_default and _s(st.get("OPTIMIZER_TYPE")).lower() != "prodigyplus":
@@ -2062,6 +2064,9 @@ def precision_key(desc, label):
         return "refined_int4"
     prec = next((k for k, v in labels.items() if v == str(label or "")), "auto")
     return prec if prec == "auto" or prec in desc.precisions else "auto"
+
+
+ADAPTIVE_SWAP = "Auto (adaptive, experimental)"
 
 
 def swap_blocks(text):

@@ -1704,7 +1704,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                  adaptive_lr_on_val=True,
                  max_grad_norm=1.0, ema_decay=0.0, ema_device=None, optimizer_type=None, optimizer_args="",
                  lr_scheduler="constant", lr_warmup_steps=0, lr_scheduler_num_cycles=1, lr_scheduler_power=1.0,
-                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, network_type="lora", lokr_factor=8,
+                 gradient_accumulation_steps=1, compile_blocks="auto", gradient_checkpointing="auto", blocks_to_swap=0, adaptive_swap=False, network_type="lora", lokr_factor=8,
                  log_per_image_loss=False, per_image_lr=False, auto_recaption=False, warmup_look_outliers=False,
                  validation_loss=False, validation_images=4, validation_timesteps=4, validation_seed=42,
                  validation_every_steps=0, validation_picked=None, validation_holdout=False, validation_groups=1,
@@ -4027,8 +4027,26 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     _history_allocated = [0.0]
     _stage_memory = {}
 
+    auto_swap = None
+    if (adaptive_swap and requested_swap == -1 and desc.key == "krea2" and swapped and precision in ("int8", "bf16")
+            and network_type == "lora" and not (finetune or slider or selective_global_replay or do_compile)
+            and share_worker is None and accum == 1 and torch.device(device).type == "cuda"
+            and getattr(getattr(dit, "offloader", None), "copier", None) is not None):
+        from fizgig.training.auto_swap import AutoSwap
+        recipe = (desc.key, dit_path, precision, global_replay, optimizer_type, network_dim, bsz,
+                  gradient_checkpointing, gc_off_blocks, ema_decay, masked_training, optimizer_args,
+                  ema_device, tuple(stage_frozen_paths))
+        auto_swap = AutoSwap(driver, dit, params, recipe, lambda message: say(logger, message))
+
+    elif adaptive_swap:
+        say(logger, "Auto VRAM · using planner placement. Live tuning requires Auto swap, uncompiled "
+            "CUDA Krea 2 Standard or Global Replay LoRA, INT8 or BF16, H2D-only swap and accumulation 1.")
+
     def _vram_record(completed_epoch=None):
         """What the plan said against what this run held - training's peak and its previews' (vram_plan.record)."""
+        if auto_swap is not None and auto_swap.changed:
+            # A mixed-placement peak cannot train a fixed-placement memory estimate.
+            return
         if (replay_compile_requested and active_block_compile() != "replay"
                 or refined_base is not None and cb == "on" and active_block_compile() != "refined_pointwise"):
             # Do not teach an explicit compile recipe from an eager run.
@@ -4137,6 +4155,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         run and training carries on, as the original Krea 2 trainer did: a picture is never worth the run."""
         if encoded is None or previews_off[0]:
             return
+        if auto_swap is not None:
+            auto_swap.preview()
         return _active_previews(epoch)
 
     @training_activity(logger, "sampling")
@@ -4681,6 +4701,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             step_clock["reclaim_failed"] = True
         else:
             step_clock["reclaim_failed"] = False
+            if auto_swap is not None:
+                auto_swap.reclaimed()
         if vram_watch is not None:
             vram_watch.reclaimed(manual=manual)
         step_clock["dirty"] = True
@@ -5343,6 +5365,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         nonlocal validator, best_path, _meta_best_seg
         if validator is None or not validator.batches or _share_unsettled():
             return
+        if auto_swap is not None:
+            auto_swap.preview()
         _tv = time.time()
         from fizgig.training.val_loss import run_or_skip
         if _memory_cal_run is not None:
@@ -5966,6 +5990,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 _ik = " ".join(str(k) for k in batch.get("item_keys") or [])
                 _lrm *= next((m for pat, m in lr_boost if pat in _ik), 1.0)
             lr_acc.append(_lrm)
+            if auto_swap is not None and pending == 0:
+                auto_swap.begin(batch["latents"].shape)
             _t_step = time.time()
             phase = phase_timing.begin(device, phase_seen < phase_steps) if phase_steps else None
             if phase is not None:
@@ -6161,6 +6187,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             pending += 1
             if pending >= accum:
                 _update()
+                if auto_swap is not None:
+                    auto_swap.finish()
                 if phase is not None:
                     phase.mark("update")
             if _only is None:
@@ -6484,6 +6512,7 @@ def setup_parser():
     p.add_argument("--refined_int4_on_demand", action="store_true", help="Fetch the locked archive only if selected for training")
     p.add_argument("--legacy_krea2_auto_nf4", action="store_true",
                    help="Preserve the historical Krea 2 Auto precision policy for a previously queued job")
+    p.add_argument("--adaptive_swap", action="store_true", help="Tune Auto H2D placement during training")
     p.add_argument("--blocks_to_swap", type=int, default=0,
                    help="blocks streamed between CPU and GPU (not with nf4); -1 = as few as fit free VRAM")
     p.add_argument("--network_dim", type=int, default=32)
@@ -6766,7 +6795,7 @@ def main():
         a.family, a.dit, a.dataset_config, a.output_dir, a.output_name, precision=a.precision,
         refined_int4_archive=a.refined_int4_archive, refined_int4_on_demand=a.refined_int4_on_demand,
         legacy_krea2_auto_nf4=a.legacy_krea2_auto_nf4,
-        blocks_to_swap=a.blocks_to_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
+        blocks_to_swap=a.blocks_to_swap, adaptive_swap=a.adaptive_swap, speed_lora_strength=a.speed_lora_strength, network_type=a.network_type, lokr_factor=a.lokr_factor,
         log_per_image_loss=a.log_per_image_loss, per_image_lr=a.per_image_lr, auto_recaption=a.auto_recaption,
         validation_loss=a.validation_loss, validation_images=a.validation_images,
         validation_timesteps=a.validation_timesteps, validation_seed=a.validation_seed,
