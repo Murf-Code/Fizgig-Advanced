@@ -185,18 +185,13 @@ def prepare(path):
     if holdout_file and not held_paths:
         raise ValueError("The planned validation hold-out list is missing or empty. Restart from Setup.")
     held_count = 0
+    validated_targets = []
     for src in cfg["sources"]:
         held = holdout.held_stems(holdout_file, src["folder"], held_paths)
         target = Path(src["target"])
         if target.resolve() == Path(src["folder"]).resolve():
             raise ValueError("Crop output must not overwrite the source folder.")
-        target.mkdir(parents=True, exist_ok=True)
-        # A previous run may have generated a primary crop of an image now
-        # held out. Remove only its derived files in the crop output folder;
-        # the variant manifest below removes its obsolete extra variants.
-        for stem in held:
-            for suffix in (".png", "-masklabel.png", src["ext"]):
-                (target / (stem + suffix)).unlink(missing_ok=True)
+        validated_targets.append((target, held, src["ext"]))
         for name in sorted(glob_images(src["folder"], caption_extension=src["ext"])):
             pic = Path(name)
             if pic.stem in held:
@@ -213,6 +208,13 @@ def prepare(path):
                 texts[pic] = text
                 counts.update({wd.norm(t) for t in parse_annotation(text).tags})
             jobs.append((pic, src))
+    # All sources and destination identities have now been validated.
+    # Do not create directories or remove stale holdout crops before this point.
+    for target, held, ext in validated_targets:
+        target.mkdir(parents=True, exist_ok=True)
+        for stem in held:
+            for suffix in (".png", "-masklabel.png", ext):
+                (target / (stem + suffix)).unlink(missing_ok=True)
     if held_count:
         print(f"[detail] Excluded {held_count} hold-out source visits before crop selection and tag counting", flush=True)
     reviewed = cfg.get("prepared_crops") if additive else None

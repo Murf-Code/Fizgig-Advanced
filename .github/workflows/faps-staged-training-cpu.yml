@@ -1,7 +1,7 @@
 name: FaPS staged training CPU
 on:
   push:
-    branches: [research/faps-dynamic-patch-sampling]
+    branches: [research/faps-dynamic-patch-sampling, fizgig-wip-v2]
   workflow_dispatch:
 jobs:
   staged-training-cpu:
@@ -16,9 +16,17 @@ jobs:
       - run: pip install -r checks/requirements.txt
       - name: Stage planning, cache, checkpoint and runtime contracts
         run: python -m pytest -q checks/test_stage_runtime.py checks/test_resolution_staging.py checks/test_patch_queue.py checks/test_krea2_patch_sampling.py checks/test_step_log_read_cache.py checks/test_console_log.py checks/test_concept_loss.py
+      - name: Crop annotation and prepared image regression tests
+        if: success() || failure()
+        run: python -m pytest -q checks/test_annotation_format.py checks/test_crop_recaption.py checks/test_hybrid_crop_annotation.py checks/test_prepared_training_crops.py checks/test_caption_ai_append.py checks/test_captioners.py checks/test_subfolder_own_folders.py
       - name: VRAM history and layout regressions
+        if: success() || failure()
         run: python -m pytest -q checks/test_vram_planner.py -k 'history or auto_swap_respects_exact_layout'
       - name: UI syntax
+        if: success() || failure()
         run: node --check src/fizgig/web/static/app.js
       - name: UI lifecycle
-        run: node checks/test_ui_conservative_lifecycle.cjs
+        if: success() || failure()
+        run: |
+          node checks/test_ui_conservative_lifecycle.cjs
+          node checks/test_caption_studio_tags.cjs
