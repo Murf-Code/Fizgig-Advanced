@@ -676,13 +676,13 @@ def form(desc):
             _row("RARE_TARGETING", "Prioritize rare tags", "check",
                  "Select crops by verified tag rarity. Requires JTP-3 or WD in Crop Tool."),
             _row("RARE_CROP_LEVEL", "Rare crop coverage", "choice",
-                 "1 = original five-position, single-crop selection. 2–4 = up to that many distinct crops per image and resolution, using additional grid positions to cover rare tags (up to 25% of sources). More cache preparation, same training steps; variants rotate within Detail crops (%).",
+                 "Up to 1–4 additional verified rare crops per qualifying image every epoch, plus its whole image. Distinct crops only; rare tags appear in up to 25% of sources. Exact extra steps known after crop preparation.",
                  choices=["1", "2", "3", "4"]),
             _row("VERIFY_CROPS", "Verify crop captions", "check",
                  "Use the Crop Tool tagger to remove low-confidence tags from crop copies. Prose stays unchanged."),
             _row("CONCEPT_LOSS", "Concept Loss (experimental)", "check",
                  "Compare whole images with targeted crops and group loss by rare tag. With Per-image Adaptive LR on, eligible crops receive up to 10% extra weight."),
-            _row("DETAIL_PERCENT", "Detail crops (%)", hint="Share of non-reinforcement steps. The rest use whole images."),
+            _row("DETAIL_PERCENT", "Detail crops (%)", hint="Share of ordinary non-reinforcement steps. Rare-targeted images keep their whole image and train all retained rare crops separately."),
             _row("RESOLUTION_STAGES", "Total stages", "choice", choices=["2", "3"])]
         for n in (2, 3):
             params += [
@@ -2121,7 +2121,7 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if not values.get("RARE_TARGETING", True):
             hidden.add("RARE_CROP_LEVEL")
         elif kind == "standard" and values.get("DETAIL_CROPPING"):
-            notes["RARE_CROP_LEVEL"] = "Up to " + str(values.get("RARE_CROP_LEVEL") or "1") + " crops per source/MP · same training steps"
+            notes["RARE_CROP_LEVEL"] = "Up to " + str(values.get("RARE_CROP_LEVEL") or "1") + " extra crops per rare source/MP · whole image retained · exact steps after preparation"
         enabled = kind == "standard" and values.get("RESOLUTION_STAGING")
         if not enabled:
             hidden.update(("RESOLUTION_STAGES", "STAGE_REINFORCE"))

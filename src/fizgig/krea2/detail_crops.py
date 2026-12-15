@@ -192,7 +192,9 @@ def prepare(path):
             tmp.replace(manifest)
         for mp, (sources, extra, tags) in sorted(stats.items()):
             print(f"[detail] {mp:g} MP · {sources} base crops + {extra} rare variants · "
-                  f"{len(tags)} additional tag types · same training steps; extra cache preparation only", flush=True)
+                  f"{len(tags)} additional tag types · "
+                  + ("all verified rare crops are additive training exposures" if cfg.get("rare_crop_policy") == "additive-v1"
+                     else "ordinary detail crop selection"), flush=True)
     finally:
         if tagger is not None:
             tagger.close()

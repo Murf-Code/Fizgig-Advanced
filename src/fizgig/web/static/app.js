@@ -4930,6 +4930,8 @@ function renderFolderTable() {
   const steps = batch <= 1 ? total : Math.ceil(total / batch);
   let line = total ? `${total.toLocaleString()} items an epoch, about ${steps.toLocaleString()} steps/epoch` +
     (batch > 1 ? ` at batch size ${batch}` : "") + "." : "";
+  if (total && S.values.DETAIL_CROPPING && S.values.RARE_TARGETING !== false)
+    line += " Rare crop steps are additional; exact total after crop preparation.";
   if (warns.length) line = (line ? line + " " : "") + warns.join(" ");
   if (note) note.textContent = line;
   if (keep) {

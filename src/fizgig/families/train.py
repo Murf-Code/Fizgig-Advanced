@@ -2501,7 +2501,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if stage_active_optimizer is None and _reg_meta.get("stage_optimizer"):
             optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
             optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
-        view_indices, crop_variants = {}, {}
+        view_indices, crop_variants, rare_exposures = {}, {}, {}
+        additive_rare = resolution.get("rare_crop_policy") == "additive-v1"
         for name, path in resolution["views"].items():
             bp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(path),
                                                                  argparse.Namespace(), architecture=arch)
@@ -2510,12 +2511,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _validate_krea2_cache(alternate)
             view_indices[name] = staging.index_view(alternate)
             logger.info(f"[resolution] {name} ready · {len(view_indices[name])} images")
-        if resolution.get("rare_crop_level", 1) > 1:
+        if additive_rare or resolution.get("rare_crop_level", 1) > 1:
             audit_path = os.path.splitext(resolution_plan)[0] + ".audit.json"
             with open(audit_path, encoding="utf-8") as handle:
-                crop_variants = staging.crop_variant_index(json.load(handle), view_indices)
-            logger.info("[resolution] %d additional rare crop variants · unchanged steps per epoch",
-                        sum(len(keys) - 1 for keys in crop_variants.values()))
+                audit = json.load(handle)
+            if additive_rare:
+                rare_exposures = staging.rare_crop_exposures(audit, view_indices, staging.index_view(group))
+                if _order_contract is not None:
+                    _order_contract["rare_exposures"] = {view: [list(pair) for pair in pairs]
+                                                        for view, pairs in rare_exposures.items()}
+            else:
+                crop_variants = staging.crop_variant_index(audit, view_indices)
     elif _reg_meta.get("resolution_recipe"):
         raise ValueError("Resume with the original resolution and crop options enabled.")
     switched_optimizer = _reg_meta.get("stage_optimizer")
@@ -2569,8 +2575,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         except (StopIteration, TypeError):
             low_iter[0] = iter(low_loader)
             return next(low_iter[0])
-    steps_per_epoch = len(loader)
+    additive_rare = bool(resolution and additive_rare)
+    base_steps_per_epoch = len(loader)
+    rare_counts = ({float(name.split("-", 1)[1]): len(rare_exposures.get(name, ()))
+                    for name in view_indices if name.startswith("crop-")} if additive_rare else {})
+    active_epoch = int(_reg_meta.get("epoch", 0))
+    active_mp = (staging.at_epoch(resolution["stages"], min(active_epoch, max_train_epochs - 1))[1]["mp"]
+                 if additive_rare else None)
+    steps_per_epoch = base_steps_per_epoch + rare_counts.get(active_mp, 0)
+    if additive_rare:
+        logger.info("[resolution] %d base + %d rare crops = %d steps/epoch",
+                    base_steps_per_epoch, steps_per_epoch - base_steps_per_epoch, steps_per_epoch)
+        if any(float(row["mp"]) not in rare_counts for row in resolution["stages"]):
+            logger.info("[resolution] Future uncached stage crop counts are provisional until prepared.")
     _reg_mid = _reg_meta.get("mid_epoch") or {}
+    if additive_rare and _reg_mid and int(_reg_mid.get("steps_per_epoch", steps_per_epoch)) != steps_per_epoch:
+        raise RuntimeError("[resume] rare crop exposure count changed; restore the original crop cache/settings.")
     if (_reg_capped and _reg_mid and int(_reg_meta.get("batch_size", 1)) == bsz
             and _reg_mid.get("steps_per_epoch") is not None
             and int(_reg_mid["steps_per_epoch"]) != steps_per_epoch):
@@ -2582,7 +2602,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 f"{steps_per_epoch} steps/epoch")
     _launch = uuid.uuid4().hex[:12]      # this launch: a re-run of the same name is a new training share
     # what keeps this run on one GPU (the share's half would train without it), for the Helpers tab to say so
-    _share_off = ("a fine-tune" if finetune else
+    _share_off = ("additive rare crop training" if additive_rare else
+                  "a fine-tune" if finetune else
                   "Balance Buckets rotation" if balance_bucket_mode else
                   "a regularisation dataset" if any(getattr(ds, "is_reg", False) for ds in group.datasets) else
                   "Start at a smaller size" if low_loader is not None else
@@ -3488,7 +3509,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
 
     start_epoch = global_step = 0
     stage_clock_offset = 0
-    staged_clock = bool(resolution and resolution.get("on_demand") and "initial_batch" in resolution)
+    staged_clock = bool(additive_rare or (resolution and resolution.get("on_demand") and "initial_batch" in resolution))
     resume_mid = None                # a Save & stop restore point: where inside its epoch the run stopped
     resume_es = None                 # the early stop's count, from the resumed state
     resume_es_embedded = False
@@ -3653,6 +3674,18 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # optimizer steps every N and at every epoch end (a partial group is flushed), so updates per epoch are
     # ceil(steps / N) and the schedule runs in those updates. Sliders already backpropagate two poles per step: 1.
     updates_per_epoch = math.ceil(steps_per_epoch / accum)
+    total_steps = stage_clock_offset + steps_per_epoch * max_train_epochs
+    total_updates = updates_per_epoch * max_train_epochs
+    if additive_rare:
+        remaining_steps, remaining_updates = staging.exposure_budget(
+            resolution["stages"], base_steps_per_epoch, rare_counts, start=start_epoch,
+            fallback=steps_per_epoch - base_steps_per_epoch, accumulation=accum)
+        mid_steps = int((resume_mid or {}).get("steps") or 0)
+        total_steps = global_step - mid_steps + remaining_steps
+        completed_updates = int(meta.get("scheduler_steps") or 0) if resume_state_dir else 0
+        if resume_state_dir and meta.get("scheduler_steps") is None:
+            completed_updates = math.ceil(global_step / accum)
+        total_updates = completed_updates - math.ceil(mid_steps / accum) + remaining_updates
     if accum > 1:
         logger.info(f"[grad_accum] {accum} micro-batches per optimizer step (effective batch {accum}); "
                     f"{updates_per_epoch} updates/epoch")
@@ -3661,9 +3694,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     scheduler = None
     scheduler_recipe = None
     if ftr is None and not adaptive and not owns_its_rate(optimizer):
-        scheduler_recipe = [lr_scheduler, lr_warmup_steps, updates_per_epoch * max_train_epochs,
+        scheduler_recipe = [lr_scheduler, lr_warmup_steps, total_updates,
                             lr_scheduler_num_cycles, lr_scheduler_power]
-        scheduler = _step_scheduler(optimizer, lr_scheduler, lr_warmup_steps, updates_per_epoch * max_train_epochs,
+        scheduler = _step_scheduler(optimizer, lr_scheduler, lr_warmup_steps, total_updates,
                                     lr_scheduler_num_cycles, lr_scheduler_power)
         import warnings
         with warnings.catch_warnings():
@@ -3899,7 +3932,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             for k, v in training_metadata(
                     seed=seed, batch_size=bsz, grad_accum=accum, epochs=max_train_epochs, epoch=epoch,
                     steps=_steps, steps_per_epoch=steps_per_epoch,
-                    max_steps=stage_clock_offset + steps_per_epoch * max_train_epochs, num_images=group.num_train_items,
+                    max_steps=total_steps if additive_rare else stage_clock_offset + steps_per_epoch * max_train_epochs, num_images=group.num_train_items,
                     scheduler=_sched, warmup_steps=lr_warmup_steps, resolution=_res,
                     buckets=_buckets, mixed_precision="bf16", base_precision=precision,
                     base_model=dit_path, datasets=group.datasets,
@@ -4608,7 +4641,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # a test setting, ignored unless set: FIZGIG_TEST_VRAM_CAP_GB caps this process's VRAM (a real CUDA out-of-memory
     # where Windows would otherwise spill into shared memory), from step FIZGIG_TEST_VRAM_CAP_AT_STEP (default 0)
     test_cap = _test_vram_cap(device)
-    progress = tqdm(total=step_off + stage_clock_offset + steps_per_epoch * max_train_epochs, initial=step_off + global_step,
+    progress = tqdm(total=step_off + (total_steps if additive_rare else stage_clock_offset + steps_per_epoch * max_train_epochs), initial=step_off + global_step,
                     desc="steps", smoothing=0)
     between = [None]          # when the last epoch's steps ended: the time until the next epoch's is left out of s/it
     dit.train()
@@ -5380,6 +5413,42 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if _low_order_gen is not None:
             _epoch_order.start_low_epoch(_low_order_gen, seed, epoch)
             low_iter[0] = None  # each versioned stage epoch begins its own reproducible low stream
+        if additive_rare:
+            crop_view = f"crop-{current_stage['mp']:g}"
+            extras = rare_exposures.get(crop_view, ())
+            protected = {source for source, _ in extras}
+            slots = staging.interleave_rare_crops(base_steps_per_epoch, extras, epoch, seed)
+            base_iter = iter(loader)
+            base_i = 0
+            for i, slot in enumerate(slots):
+                if slot is not None:
+                    key, crop_key = slot
+                    manager, index = view_indices[crop_view][crop_key]
+                    manager.epoch = epoch + 1
+                    batch = dict(manager[index], item_keys=[key], _resolution_crop_key=crop_key)
+                    if concept_watch is not None:
+                        kind = "crop" if crop_key == key else "crop:" + crop_key
+                        batch["_concept_view"] = (str(key), kind, float(current_stage["mp"]))
+                else:
+                    batch = next(base_iter)
+                    key = batch["item_keys"][0]
+                    view = staging.select_view(resolution, current_stage, epoch, base_i, seed)
+                    base_i += 1
+                    if key in protected and view and view.startswith("crop-"):
+                        view = (f"whole-{current_stage['mp']:g}"
+                                if current_stage["mp"] != resolution["stages"][0]["mp"] else None)
+                    if not key.startswith("reg:"):
+                        if view:
+                            if key not in view_indices[view]:
+                                raise ValueError(f"Missing {view} cache for {key}. Rebuild the dataset cache.")
+                            manager, index = view_indices[view][key]
+                            manager.epoch = epoch + 1
+                            batch = manager[index]
+                        if concept_watch is not None:
+                            kind, mp = (view or f"whole-{resolution['stages'][0]['mp']:g}").split("-", 1)
+                            batch = dict(batch, _concept_view=(str(key), kind, float(mp)))
+                yield i, batch, None
+            return
         for i, batch in enumerate(loader):
             # the step's size from the epoch and the step, so a resumed run draws the same
             if low and random.Random((epoch + 1) * 100003 + i).random() < low:
@@ -5461,7 +5530,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             return False
         # gradient_checkpointing off (or partly): a big card planned this run without it, and a helper trains with it - the halves
         # would differ, so no share (set a helper to share before the run starts and it keeps checkpointing)
-        return (background_kept >= 1 and not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
+        return (not additive_rare and background_kept >= 1 and not (slider or ftr is not None or dop_cond or balance_bucket_mode) and watch.watch is None and optimizer is not None
                 and gradient_checkpointing and not gc_off_blocks)
 
     def _worker_epochs():
@@ -5650,10 +5719,22 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     optimizer.log_norms_every = optimizer.record_every = POLORA_FACTOR_EVERY
                 switched_optimizer = [want, learning_rate, optimizer_args]
                 logger.info(f"[resolution] Kept LoRA weights · fresh {want} optimizer · LR {learning_rate:g}")
+            if additive_rare:
+                steps_per_epoch = base_steps_per_epoch + rare_counts.get(float(current_stage["mp"]), 0)
+                updates_per_epoch = math.ceil(steps_per_epoch / accum)
+                mid_steps = int((resume_mid or {}).get("steps") or 0) if epoch == start_epoch else 0
+                stage_clock_offset = global_step - mid_steps - epoch * steps_per_epoch
+                remaining_steps, _ = staging.exposure_budget(
+                    resolution["stages"], base_steps_per_epoch, rare_counts, start=epoch,
+                    fallback=steps_per_epoch - base_steps_per_epoch, accumulation=accum)
+                total_steps = global_step - mid_steps + remaining_steps
+                progress.total = step_off + total_steps
             print("[resolution-stage] " + json.dumps(dict(stage=number+1, mp=current_stage["mp"],
                   optimizer=optimizer_type, lr=optimizer_lr(optimizer), swap=int(swapped or 0),
                   epoch=epoch+1, available=list(view_indices), ema=stage_ema_recipe, rank=stage_rank_recipe, batch=bsz,
-                  on_demand=bool(resolution.get("on_demand")))), flush=True)
+                  on_demand=bool(resolution.get("on_demand")),
+                  rare_crop_steps=steps_per_epoch - base_steps_per_epoch if additive_rare else 0,
+                  steps_per_epoch=steps_per_epoch)), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
                         f"{resolution['percent']:g}% detail crops")
@@ -5677,7 +5758,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _epoch_off = ftr.epochs_done if ftr is not None else 0
             _done_at_start = max(0, min(steps_per_epoch, global_step - stage_clock_offset - epoch * steps_per_epoch))
             logger.info(f"[training-progress] epoch {epoch + 1 + _epoch_off}/{max_train_epochs + _epoch_off} "
-                        f"start step {step_off + global_step}/{step_off + stage_clock_offset + steps_per_epoch * max_train_epochs}, "
+                        f"start step {step_off + global_step}/{step_off + (total_steps if additive_rare else stage_clock_offset + steps_per_epoch * max_train_epochs)}, "
                         f"{_done_at_start}/{steps_per_epoch} in epoch")
         if share_worker and epoch + 1 == int(share_now[0]["epoch"]):   # a round's first epoch: the lead's LoRA
             _sj = share_now[0]

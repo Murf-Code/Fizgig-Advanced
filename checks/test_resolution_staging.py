@@ -623,3 +623,41 @@ def test_rare_crop_coverage_plan(tmp_path, monkeypatch):
     _, _, _, cfg = build(tmp_path, DETAIL_CROPPING=True, RARE_CROP_LEVEL="4")
     assert cfg["rare_crop_level"] == 4
     assert len(cfg["views"]) == 3
+
+
+
+def test_additive_rare_crop_exposures_include_primary_and_variants():
+    records = [
+        dict(source="wolf.png", mp=.5, source_count=20, visible={"book": .9},
+             tag_counts={"book": 2}, variants=[{"key": "fgrare_a"}, {"key": "fgrare_b"}]),
+        dict(source="cat.png", mp=.5, source_count=20, visible={"fur": .9},
+             tag_counts={"fur": 20}),
+        dict(source="held.png", mp=.5, source_count=20, visible={"book": .9},
+             tag_counts={"book": 2}),
+        dict(source="fox.png", mp=.5, source_count=20, visible={"book": .9},
+             tag_counts={"book": 2}),
+    ]
+    indexes = {"crop-0.5": dict(wolf=1, fgrare_a=2, fgrare_b=3, cat=4, held=5, fox=6)}
+    extras = staging.rare_crop_exposures(records, indexes, {"wolf", "cat", "fox"})["crop-0.5"]
+    assert set(extras) == {("wolf", "wolf"), ("wolf", "fgrare_a"), ("wolf", "fgrare_b"), ("fox", "fox")}
+    for epoch in range(5):
+        slots = staging.interleave_rare_crops(3, extras, epoch, 42)
+        assert slots.count(None) == 3
+        assert sorted(x for x in slots if x is not None) == sorted(extras)
+        assert slots == staging.interleave_rare_crops(3, extras, epoch, 42)
+
+
+def test_additive_crop_budget_for_single_and_multiple_resolutions():
+    stages = [{"mp": 1., "epochs": 2}, {"mp": .5, "epochs": 3}]
+    assert staging.exposure_budget(stages[:1], 100, {1.: 40}) == (280, 280)
+    assert staging.exposure_budget(stages, 100, {1.: 40, .5: 20}, accumulation=3) == (640, 214)
+    assert staging.exposure_budget(stages, 100, {1.: 40}, start=2, fallback=40) == (420, 420)
+
+
+def test_additive_rare_crop_plan_without_staging(tmp_path, monkeypatch):
+    monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
+    _, _, _, cfg = build(tmp_path, RESOLUTION_STAGING=False, DETAIL_CROPPING=True, RARE_CROP_LEVEL="4")
+    assert cfg["rare_crop_policy"] == "additive-v1"
+    assert cfg["rare_crop_level"] == 4
+    assert len(cfg["stages"]) == 1
+    assert list(cfg["views"]) == ["crop-1"]

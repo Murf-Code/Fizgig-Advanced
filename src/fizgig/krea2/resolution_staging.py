@@ -329,9 +329,9 @@ def plan_views(desc, inputs, plan, train):
         level = int(inputs.get("RARE_CROP_LEVEL") or 1)
         if not 1 <= level <= 4:
             raise ValueError("Rare crop coverage must be between 1 and 4.")
-        if level > 1:
-            # The absent field is the exact legacy level-1 recipe, including old resumes.
-            cfg["rare_crop_level"] = level
+        cfg["rare_crop_level"] = level
+        # Changed sampler contract: never silently resume a rotating checkpoint.
+        cfg["rare_crop_policy"] = "additive-v1"
     total = sum(s["epochs"] for s in stages)
     # Only the web process runner understands a staged cache handoff. Existing
     # direct/desktop launches keep their eager-cache behavior.
@@ -477,6 +477,50 @@ def crop_variant_index(records, view_indices):
             raise ValueError(f"Ambiguous rare crop source {original!r}. Use unique stems.")
         result[view, original] = keys
     return result
+
+
+def rare_crop_exposures(records, view_indices, source_keys):
+    """All verified rare crops, once per epoch, restricted to training sources."""
+    from pathlib import Path
+    variants = crop_variant_index(records, view_indices)
+    source_keys = set(source_keys)
+    out = {}
+    for row in records:
+        view = f"crop-{float(row['mp']):g}"
+        source = Path(row["source"]).stem
+        if source not in source_keys or row.get("fallback"):
+            continue
+        limit = max(1, int(row["source_count"] * .25))
+        eligible = any(1 <= row.get("tag_counts", {}).get(tag, 0) <= limit
+                       for tag in row.get("visible", {}))
+        if not (eligible or row.get("variants")):
+            continue
+        if (view, source) not in variants:
+            if view in view_indices:
+                raise ValueError(f"Missing rare crop cache for {source!r}. Rebuild the crop cache.")
+            continue
+        out.setdefault(view, []).extend((source, key) for key in variants[view, source])
+    return {view: sorted(entries) for view, entries in out.items()}
+
+
+def interleave_rare_crops(base_count, extras, epoch, seed):
+    """Shuffle descriptors, not image tensors; preserve deterministic base order."""
+    import random
+    slots = [None] * base_count + list(extras)
+    random.Random(f"{seed}:rare-additive:{epoch}").shuffle(slots)
+    return slots
+
+
+def exposure_budget(stages, base_count, counts, *, start=0, fallback=0, accumulation=1):
+    """Remaining microbatches and optimizer updates; uncached MPs use a projection."""
+    steps = updates = 0
+    for stage in stages:
+        epochs = max(0, int(stage["epochs"]) - start)
+        start = max(0, start - int(stage["epochs"]))
+        size = base_count + counts.get(float(stage["mp"]), fallback)
+        steps += epochs * size
+        updates += epochs * math.ceil(size / accumulation)
+    return steps, updates
 
 
 def rotated_crop_key(variants, view, source, epoch, seed):
