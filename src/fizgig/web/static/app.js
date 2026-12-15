@@ -1798,15 +1798,18 @@ function stageWorkloadEstimate(rows,rehearsal){
   const total=rows.reduce((sum,s)=>sum+Number(s.epochs),0);
   const baseline=total*first; // same epochs, initial MP, batch 1
   if(!Number.isFinite(baseline)||baseline<=0)return null;
-  let pixels=0,time=0;
+  let pixels=0,time=0,hasBatchGain=false,previousBatch=1;
   for(const s of rows){
     const factor=stageBatchThroughput(s.batch);
     const work=Number(s.epochs)*stageExpectedMP(Number(s.mp),first,rehearsal);
     if(factor===null||!Number.isFinite(work)||work<=0)return null;
+    const batch=Number(s.batch??1);
+    hasBatchGain ||= batch>previousBatch;
+    previousBatch=batch;
     pixels+=work;
     time+=work/factor;
   }
-  return {savedPixels:Math.round(100*(1-pixels/baseline)),savedTime:Math.round(100*(1-time/baseline))};
+  return {savedPixels:Math.round(100*(1-pixels/baseline)),savedTime:Math.round(100*(1-time/baseline)),hasBatchGain};
 }
 function renderStageRehearsal(rows,mix){
   const host=$("stageRehearsalMix"), slider=$("stageRehearsalSlider");
@@ -1856,7 +1859,7 @@ function renderStagePreview() {
   if(reinforceSlot)reinforceSlot.hidden=!stageRehearsalEnabled()||!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
   const mix=stageRehearsalMix(stageRehearsalValue(S.values,S.set,!!(readOnly||live)),!!S.values.DETAIL_CROPPING,S.values.DETAIL_PERCENT);
   renderStageRehearsal(rows,mix);
-  const sig=JSON.stringify([rows,edit,readOnly,mix,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,
+  const sig=JSON.stringify([rows,edit,readOnly,mix,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,S.values.RARE_TARGETING,
     live&&[live.active,live.edit,live.pending,live.message,live.edit==null?liveStageProgress(rows,live.active):null]]);
   if(host.dataset.signature===sig)return;
   host.dataset.signature=sig;host.replaceChildren();
@@ -1931,12 +1934,12 @@ function renderStagePreview() {
     const estimate=stageWorkloadEstimate(rows,mix.rehearsal);
     const savings=el("div",{class:"resolution-stage-line"});
     if(estimate){
-      const {savedPixels,savedTime}=estimate;
+      const {savedPixels,savedTime,hasBatchGain}=estimate;
       const rareExtra=S.values.DETAIL_CROPPING&&S.values.RARE_TARGETING!==false;
       savings.append(el("span",{class:"resolution-stage-saving",
         text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; independent of batch size. Excludes additional rare crops."}),
         el("span",{class:"resolution-stage-saving",
-        text:savedTime>0?"↓ ~"+savedTime+"% "+(rareExtra?"base training time":"training time"):"",
+        text:hasBatchGain&&savedTime>0?"↓ ~"+savedTime+"% "+(rareExtra?"base training time":"training time"):"",
         title:"Approximate time saving vs all epochs at Stage 1 MP, batch 1. Batch 2 assumes +15% image throughput; diminishing bonuses cap at +55%. Assumes adequate VRAM; excludes optimizer, fixed overhead, bucket underfill and additional rare crops. Not a measured runtime."}));
     }
     host.append(el("div",{class:"resolution-stage-line resolution-stage-total"},
