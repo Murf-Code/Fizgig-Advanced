@@ -11,7 +11,7 @@ if __name__ == "__main__":
 from PIL import Image, ImageOps
 from fizgig.dataset import masks, taggers, wd_tagger as wd
 from fizgig.dataset.image_dataset import glob_images
-from fizgig.dataset.tag_variants import split_tags
+from fizgig.dataset.annotation_format import parse_annotation
 from fizgig.krea2.combined_crops import judge
 
 
@@ -25,7 +25,7 @@ def choose(image, mask, ratio, caption, counts, total, tagger, threshold, rare, 
         if mask is not None and not mask.crop(box).getbbox():
             continue
         result = dict(caption=caption, score=0, dropped=[], visible={})
-        if tagger is not None and split_tags(caption):
+        if tagger is not None and parse_annotation(caption).tags:
             result = judge(tagger, threshold, caption, image.crop(box), counts, total)
             if not verify:
                 result.update(caption=caption, dropped=[])
@@ -189,7 +189,7 @@ def prepare(path):
             if pic not in texts:
                 text = pic.with_suffix(src["ext"]).read_text(encoding="utf-8-sig").strip()
                 texts[pic] = text
-                counts.update({wd.norm(t) for t in split_tags(text) or []})
+                counts.update({wd.norm(t) for t in parse_annotation(text).tags})
             jobs.append((pic, src))
     if held_count:
         print(f"[detail] Excluded {held_count} hold-out source visits before crop selection and tag counting", flush=True)

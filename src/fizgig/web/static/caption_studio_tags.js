@@ -4,22 +4,34 @@
 const CaptionStudioTags = (() => {
   const firstLine = text => String(text || "").split(/\r?\n/, 1)[0].trim();
 
+  // Mirrors dataset/annotation_format.py; shared fixtures check parity.
+  const verb = /\b(?:am|is|are|was|were|has|have|had|does|do|did|can|could|will|would|should|must|stands?|sits?|looks?|wears?|holds?|walks?|runs?|poses?|smiles?|rests?|lies?|flies|shows?|depicts?|features?|contains?|appears?|faces?|moves?|turns?|stares?|seems?|leans?|reaches?|hangs?|fills?|covers?)\b/i;
+  const subject = /^(?:a|an|the|this|that|these|those|he|she|it|they|we|i|there)\s+/i;
+  const boundary = /[.!?]+["'”’)]*\s+\S/;
+  const end = /[.!?]+["'”’)]*$/;
+  const words = p => p.split(/\s+/).length;
+  const sentence = p => (subject.test(p) && verb.test(p)) ||
+    (verb.test(p) && words(p) >= 4 && end.test(p));
+  function tagLine(line, delimiter) {
+    const parts = line.split(delimiter).map(x => x.trim()).filter(Boolean);
+    if (!parts.length) return true;
+    const short = parts.filter(p => words(p) <= 3).length;
+    if (parts.length >= 3 && short * 5 >= parts.length * 4) return true;
+    if (parts.some(p => boundary.test(p) || sentence(p))) return false;
+    if (parts.length === 1) return words(parts[0]) <= 8 && !(end.test(parts[0]) && words(parts[0]) > 4);
+    return parts.reduce((n,p) => n + words(p),0) <= 4 * parts.length;
+  }
+  function format(text, override = "auto", delimiter = ",") {
+    const raw = String(text || "");
+    const line = firstLine(raw);
+    const tail = raw.match(/\r?\n[\s\S]*$/)?.[0] || "";
+    if (override === "prose" || (override !== "tags" && !tagLine(line, delimiter || ","))) return "prose";
+    if (!line && tail.trim() && override !== "tags") return "prose";
+    return tail.trim() ? "hybrid" : "tags";
+  }
+  // A hybrid retains editable tags in the existing binary editor contract.
   function kind(text, override = "auto", delimiter = ",") {
-    if (override === "tags" || override === "prose") return override;
-    const line = firstLine(text);
-    if (!line) return "tags";
-    // Auto-detect prose only when the caption has multiple complete
-    // sentences. One trailing period is common in comma-separated tag lists
-    // and must never switch an image to Natural Language automatically.
-    // The manual Natural Language toggle still allows single-sentence prose.
-    const bits = line.split(delimiter).map(x => x.trim()).filter(Boolean);
-    const shortTags = bits.filter(x => x.split(/\s+/).length <= 3).length;
-    if (bits.length >= 3 && shortTags >= Math.ceil(bits.length * 0.8)) return "tags";
-    // Hybrid captions also support a first line with just one or two short tags.
-    if (/\r?\n/.test(String(text || "")) && bits.length && shortTags === bits.length &&
-        !/[.!?]["\u201d\u2019)]*$/.test(line)) return "tags";
-    const sentenceEnds = (String(text || "").match(/[.!?]+(?:["'”’)]*)(?=\s|$)/g) || []).length;
-    return sentenceEnds >= 2 ? "prose" : "tags";
+    return format(text, override, delimiter) === "prose" ? "prose" : "tags";
   }
 
   function tags(text, mode = "auto", delimiter = ",") {
@@ -261,7 +273,7 @@ const CaptionStudioTags = (() => {
     };
   }
 
-  return Object.freeze({datasetIndex, kind, tags, compose, unique, search, compileSearch, addFilter, searchParts, naturalSearch, displaySearch,
+  return Object.freeze({datasetIndex, format, kind, tags, compose, unique, search, compileSearch, addFilter, searchParts, naturalSearch, displaySearch,
     order, captionWildcards, wildcards, findTagMatches, tagSelectionScope, scopeTagSelections});
 })();
 if(typeof self!=="undefined"&&typeof document==="undefined")self.CaptionStudioTags=CaptionStudioTags;

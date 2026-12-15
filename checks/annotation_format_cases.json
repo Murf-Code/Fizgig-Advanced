@@ -1,0 +1,156 @@
+[
+  [
+    "wolf",
+    "auto",
+    ",",
+    "tags",
+    [
+      "wolf"
+    ]
+  ],
+  [
+    "blue eyes",
+    "auto",
+    ",",
+    "tags",
+    [
+      "blue eyes"
+    ]
+  ],
+  [
+    "full body view in forest",
+    "auto",
+    ",",
+    "tags",
+    [
+      "full body view in forest"
+    ]
+  ],
+  [
+    "long flowing hair with red highlights",
+    "auto",
+    ",",
+    "tags",
+    [
+      "long flowing hair with red highlights"
+    ]
+  ],
+  [
+    "standing with hands behind back",
+    "auto",
+    ",",
+    "tags",
+    [
+      "standing with hands behind back"
+    ]
+  ],
+  [
+    "A wolf has blue eyes.",
+    "auto",
+    ",",
+    "prose",
+    []
+  ],
+  [
+    "A wolf has blue eyes",
+    "auto",
+    ",",
+    "prose",
+    []
+  ],
+  [
+    "A gray wolf with blue eyes wearing a brown leather jacket stands in a forest.",
+    "auto",
+    ",",
+    "prose",
+    []
+  ],
+  [
+    "wolf, blue eyes, gray fur, leather jacket, forest, full body view in forest\n\nA gray wolf with blue eyes wearing a brown leather jacket stands in a forest.",
+    "auto",
+    ",",
+    "hybrid",
+    [
+      "wolf",
+      "blue eyes",
+      "gray fur",
+      "leather jacket",
+      "forest",
+      "full body view in forest"
+    ]
+  ],
+  [
+    "blue eyes\r\nA wolf looks left.\r\nA forest surrounds it.",
+    "auto",
+    ",",
+    "hybrid",
+    [
+      "blue eyes"
+    ]
+  ],
+  [
+    "A cat sits. It looks left.",
+    "auto",
+    ",",
+    "prose",
+    []
+  ],
+  [
+    "A cat sits.\nIt looks left.",
+    "auto",
+    ",",
+    "prose",
+    []
+  ],
+  [
+    "wolf; blue eyes\nA wolf looks left.",
+    "auto",
+    ";",
+    "hybrid",
+    [
+      "wolf",
+      "blue eyes"
+    ]
+  ],
+  [
+    "A wolf has blue eyes.",
+    "tags",
+    ",",
+    "tags",
+    [
+      "A wolf has blue eyes."
+    ]
+  ],
+  [
+    "blue eyes",
+    "prose",
+    ",",
+    "prose",
+    []
+  ],
+  [
+    "\nA cat sits.",
+    "auto",
+    ",",
+    "prose",
+    []
+  ],
+  [
+    "wolf, blue eyes, gray fur.",
+    "auto",
+    ",",
+    "tags",
+    [
+      "wolf",
+      "blue eyes",
+      "gray fur."
+    ]
+  ],
+  [
+    "ohwx, A cat sits.",
+    "auto",
+    ",",
+    "prose",
+    []
+  ]
+]

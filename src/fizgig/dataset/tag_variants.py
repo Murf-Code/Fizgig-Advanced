@@ -40,7 +40,7 @@ TE_SUFFIX = "_te.safetensors"
 MAX_VARIANTS = 32
 DEFAULT_CAP = 8              # the most encodings cached per picture (its variants plus the empty caption)
 TRIES = 4                    # a caption's variant indices tried per distinct variant wanted (few tags: few orders)
-AVG_WORDS_PROSE = 4.0        # comma-separated parts longer than this on average read as sentences, not tags
+from fizgig.dataset.annotation_format import parse_annotation
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ class TagSettings:
         if not self.varies:
             return ""
         kw = ",".join(sorted(w.lower() for w in self.keep_words))
-        return f"s{int(self.shuffle)}|k{self.keep_first}|d{self.tag_dropout:.4f}|w{kw}"
+        return f"annotation-v2|s{int(self.shuffle)}|k{self.keep_first}|d{self.tag_dropout:.4f}|w{kw}"
 
     def describe(self) -> str:
         bits = []
@@ -108,19 +108,10 @@ def settings_of(ds) -> Optional[TagSettings]:
 
 
 # ---- captions --------------------------------------------------------------------------------------------------
-_SENTENCE = re.compile(r"[.!?]\s+\S")
-
-
 def split_tags(caption: str) -> Optional[list]:
-    """A tag caption's tags in order, or None for natural language (left as written)."""
-    parts = [p.strip() for p in (caption or "").split(",")]
-    parts = [p for p in parts if p]
-    if len(parts) < 2:
-        return None
-    words = [len(p.split()) for p in parts]
-    if sum(words) / len(words) > AVG_WORDS_PROSE or any(_SENTENCE.search(p) for p in parts):
-        return None
-    return parts
+    """Pure tags only: legacy callers that reconstruct text must not discard hybrid prose."""
+    annotation = parse_annotation(caption)
+    return list(annotation.tags) if annotation.kind == "tags" and annotation.tags else None
 
 
 def _rng(*parts) -> random.Random:
@@ -131,8 +122,9 @@ def _rng(*parts) -> random.Random:
 def make_variant(caption: str, s: TagSettings, index: int, seed: int = 0) -> str:
     """Variant `index` of a caption: the kept head (trigger words first, then the first N tags) as written, the rest
     with each tag dropped at tag_dropout and the survivors shuffled. Natural language comes back unchanged."""
-    tags = split_tags(caption)
-    if tags is None or not s.varies:
+    annotation = parse_annotation(caption)
+    tags = list(annotation.tags)
+    if not tags or not s.varies:
         return caption
     kw = {w.lower() for w in s.keep_words}
     trig = [t for t in tags if t.lower() in kw]
@@ -143,14 +135,14 @@ def make_variant(caption: str, s: TagSettings, index: int, seed: int = 0) -> str
         tail = [t for t in tail if r.random() >= s.tag_dropout]
     if s.shuffle:
         r.shuffle(tail)
-    return ", ".join(head + tail)
+    return annotation.with_tags(head + tail)
 
 
 def variant_captions(caption: str, s: TagSettings, seed: int = 0) -> list:
     """The caption's DIFFERENT variants, up to s.wanted of them (a caption with few tags has only a few orders, so
     fewer), [] when it gets none (natural language, or no shuffle/dropout). One may read exactly as the caption: it
     is kept (it is as likely as any other order) but never stored twice - it trains on the item's own cache."""
-    if not s.varies or split_tags(caption) is None:
+    if not s.varies or not parse_annotation(caption).tags:
         return []
     out = {}
     for i in range(s.wanted * TRIES):
@@ -293,7 +285,7 @@ def build_for_datasets(datasets, encode: Callable[[list], list], *, arch: str = 
         prose = 0
         for it in items:
             te = it.text_encoder_output_cache_path
-            if not s.varies or split_tags(it.caption) is None:
+            if not s.varies or not parse_annotation(it.caption).tags:
                 prose += bool(s.varies and it.caption.strip())
             pending.append((te, it.caption, _needed(te, it.caption, s)))
             if sum(len(n) for _, _, n in pending) >= batch * 4:
@@ -439,7 +431,7 @@ def summary(datasets) -> list:
             empty += e
             if vp.s.varies and not n:
                 cap = te_caption(te)
-                prose += cap is not None and split_tags(cap) is None
+                prose += cap is not None and not parse_annotation(cap).tags
         lines.append(f"[tags] dataset [{i}]: {vp.s.describe()} (seed {vp.seed})")
         if vp.s.varies:
             missing = len(items) - ok - prose

@@ -12,6 +12,7 @@ import torch
 
 from fizgig.dataset import taggers, wd_tagger as wd
 from fizgig.krea2.patch_tags import image_tags, without_style_trigger
+from fizgig.dataset.annotation_format import parse_annotation
 from fizgig.dataset.tag_variants import split_tags
 from fizgig.krea2.patch_experiment import read, save
 from fizgig.krea2.patch_ratios import checksum
@@ -42,7 +43,7 @@ def judge(tagger, threshold, text, pixels, counts, total):
                                stand_ins=getattr(tagger, "stand_ins", None), renames=getattr(tagger, "renames", None),
                                prefixes=getattr(tagger, "prefixes", ()))
     visible = {}
-    for tag in split_tags(caption) or []:
+    for tag in parse_annotation(caption).tags:
         key = wd.norm(tag)
         category = tagger.categories.get(key)
         if 0 < counts[key] < total and category in (wd.GENERAL, *who):

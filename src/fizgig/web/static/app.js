@@ -20890,7 +20890,8 @@ function renderCaptionStudio(host,items,ext){
   const naturalModes=S.cap.studioNaturalModes||
     (S.cap.studioNaturalModes=new Map());
   const naturalMode=naturalModes.has(current.path)?
-    naturalModes.get(current.path):(captionMode==="prose");
+    naturalModes.get(current.path):(captionMode==="prose"||CaptionStudioTags.format(ta.value,
+      S.cap.studioModes?.get(current.path)||"auto",S.cap.studioDelimiter||",")==="hybrid");
   const naturalCheckbox=el("input",{type:"checkbox",class:"studio-natural-check",
     "aria-label":"Show natural-language caption"});
   naturalCheckbox.checked=naturalMode;
