@@ -11532,7 +11532,6 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   function chart(title, lines, options = {}, target = grid) {
     if (onlyTitle && title !== onlyTitle) return;
     const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
-    if(options.fullWidth)panel.classList.add("fg-difficult-image-card");
     if (!onlyTitle && options.externalHeading) panel.classList.add("fg-category-no-heading");
     const legend = el("div", {class: "lg-legend"});
     const read = el("div", {class: "field-hint loss-graph-read"});
@@ -11771,7 +11770,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   if(Array.isArray(difficulty)&&difficulty.length){
     const lines=[["Difficult images","lg-difficult","difficult"],["Average","lg-difficulty-average","average"],["Easy images","lg-easy","easy"]]
       .map(([name,cls,key])=>series(name,cls,[],1,true,difficultImageParts(difficulty,key)));
-    chart("Difficult image loss",lines,{fullWidth:true,empty:"Waiting for enough matched image observations.",
+    chart("Difficult image loss",lines,{empty:"Waiting for enough matched image observations.",
       fit:[1,...lines.flatMap(s=>s.parts.flatMap(p=>p.map(q=>q[1])))],
       stepDetail:difficultImageCoverage(difficulty),
       note:"Relative raw loss · 1 = matched peer median · rolling 4 completed epochs · compare within each stage"});
