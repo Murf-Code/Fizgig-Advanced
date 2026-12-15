@@ -225,6 +225,7 @@ def prepare(path):
     if not 1 <= level <= 4:
         raise ValueError("Rare crop coverage must be between 1 and 4.")
     generated = defaultdict(set)
+    crop_index = defaultdict(list)
     used = set(destinations)
     stats = defaultdict(lambda: [0, 0, set()])
     # Geometry and vision-tag scoring finish before any language model is loaded.
@@ -296,6 +297,9 @@ def prepare(path):
                 else:
                     out.unlink(missing_ok=True)
                 (target / (stem + src["ext"])).write_text(pick["caption"], encoding="utf-8")
+                crop_index[target].append(dict(image=stem + ".png", caption=stem + src["ext"],
+                                               source=pic.name, kind=pick.get("kind", "detail" if not number else "rare"),
+                                               box=pick["box"], rare_tags=pick.get("added_tags", [])))
             if additive:
                 audit.append(dict(source=str(pic), source_key=src.get("item_prefix", "") + pic.stem,
                                   mp=src["mp"], source_count=len(texts), exposures=variants))
@@ -334,6 +338,11 @@ def prepare(path):
             tmp = manifest.with_suffix(".tmp")
             tmp.write_text(json.dumps(sorted(current)), encoding="utf-8")
             tmp.replace(manifest)
+            index = target / "crop-index.json"
+            tmp = index.with_suffix(".tmp")
+            tmp.write_text(json.dumps(crop_index[target], indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(index)
+            print(f"[detail] Crop images and captions: {target}", flush=True)
         for mp, (sources, extra, tags) in sorted(stats.items()):
             if additive:
                 print(f"[detail] {mp:g} MP · {sources} detail + {extra} rare crops · all additional each epoch", flush=True)

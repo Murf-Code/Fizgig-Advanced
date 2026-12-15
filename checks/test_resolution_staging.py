@@ -71,6 +71,9 @@ def test_crop_only(tmp_path):
     key = entries[0]["key"]
     assert Image.open(out / (key + ".png")).size == (453, 453)
     assert (out / (key + ".txt")).read_text() == "wolf, white fur"
+    assert out.is_relative_to(tmp_path / "photos" / "fizgig_training_crops")
+    assert json.loads((out / "crop-index.json").read_text())[0]["kind"] == "detail"
+    assert launch.subfolders(str(tmp_path / "photos")) == []
     assert Image.open(tmp_path / "photos/wolf.png").size == (640, 640)
     assert staging.select_view(cfg, cfg["stages"][0], 0, 0, 42) is None
 
