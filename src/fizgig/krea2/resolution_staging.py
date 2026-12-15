@@ -340,7 +340,6 @@ def plan_views(desc, inputs, plan, train):
     import json
     import os
     import re
-    from hashlib import sha256
     from fizgig.families import launch as run
 
     detail, rare_enabled = crop_settings(inputs)
@@ -385,10 +384,6 @@ def plan_views(desc, inputs, plan, train):
         except ValueError as exc:
             raise ValueError("Install JTP-3 or WD EVA02 in Crop Tool, or disable both crop tag options.") from exc
     root = os.path.splitext(inputs["DATASET_CONFIG"])[0]
-    # Run-specific namespace prevents separate LoRAs using the same dataset from
-    # overwriting each other. On-demand stages share this namespace.
-    label = re.sub(r"[^a-zA-Z0-9_.-]+", "_", os.path.basename(root)).strip("._")[:64] or "training"
-    run_key = label + "-" + sha256(os.path.normcase(os.path.abspath(root)).encode("utf-8")).hexdigest()[:10]
     cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=rare_enabled,
                verify=_enabled(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
     if legacy:
@@ -400,6 +395,8 @@ def plan_views(desc, inputs, plan, train):
                 cfg[key] = old_recipe[key]
     elif crops:
         cfg.update(detail=detail, rare_crop_policy="additive-v2")
+    if crops:
+        cfg["crop_audit"] = os.path.join(str(inputs["image_folder"]), "fizgig_crop_audit.json")
     if crops and not legacy:
         # Do not add crop settings to the UI; use the Captions tab selection.
         from fizgig.dataset.crop_recaption import select_model
@@ -530,17 +527,9 @@ def plan_views(desc, inputs, plan, train):
                     # must not move this stage's crops to another cache identity.
                     slot = sum(1 for source in cfg["sources"] if source["mp"] == mp)
                     directory = "_crops_additive_v2/" if cfg.get("rare_crop_policy") == "additive-v2" else "_crops/"
-                    old_target = root + directory + key + "/" + str(slot)
-                    # Already-prepared legacy/resumed runs keep their source paths.
-                    # New additive views are the real crop files inside the dataset,
-                    # not a second copy of them. The ordinary walker excludes them.
-                    if legacy or (inputs.get("RESUME_TRAINING") and os.path.isdir(old_target)):
-                        target = old_target
-                    else:
-                        target = os.path.join(block["image_directory"], "fizgig_training_crops", run_key, key)
-                        if any(os.path.normcase(os.path.abspath(src["target"])) ==
-                               os.path.normcase(os.path.abspath(target)) for src in cfg["sources"]):
-                            target = os.path.join(target, "source-" + str(slot))
+                    # Keep the original run-local crop cache layout. The source
+                    # dataset receives only an audit report, not generated images.
+                    target = root + directory + key + "/" + str(slot)
                     cfg["sources"].append(dict(folder=block["image_directory"], target=target, mp=mp,
                                                item_prefix=block.get("item_prefix", ""),
                                                ext=inputs.get("caption_ext") or ".txt",

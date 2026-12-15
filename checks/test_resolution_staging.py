@@ -71,7 +71,11 @@ def test_crop_only(tmp_path):
     key = entries[0]["key"]
     assert Image.open(out / (key + ".png")).size == (453, 453)
     assert (out / (key + ".txt")).read_text() == "wolf, white fur"
-    assert out.is_relative_to(tmp_path / "photos" / "fizgig_training_crops")
+    assert not out.is_relative_to(tmp_path / "photos")
+    assert not (tmp_path / "photos" / "fizgig_training_crops").exists()
+    report = json.loads((tmp_path / "photos" / "fizgig_crop_audit.json").read_text())
+    assert report["records"] == json.loads(path.with_suffix(".audit.json").read_text())
+    assert report["views"][0]["crop_folder"] == str(out)
     assert json.loads((out / "crop-index.json").read_text())[0]["kind"] == "detail"
     assert launch.subfolders(str(tmp_path / "photos")) == []
     assert Image.open(tmp_path / "photos/wolf.png").size == (640, 640)

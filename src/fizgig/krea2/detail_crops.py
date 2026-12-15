@@ -357,6 +357,32 @@ def prepare(path):
             print(f"[detail] Crop captions: {captioner.generated} generated, {captioner.reused} cached, "
                   f"{skipped} skipped", flush=True)
     path.with_suffix(".audit.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
+    if cfg.get("crop_audit"):
+        # Keep a readable latest-preparation report in the source dataset.
+        # The original run audit and cache remain authoritative for training.
+        import tempfile
+        report = Path(cfg["crop_audit"])
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=report.parent,
+                                             prefix=".fizgig-crop-audit-", suffix=".tmp",
+                                             delete=False) as f:
+                tmp = Path(f.name)
+                json.dump({
+                    "run": path.name,
+                    "views": [{"source_folder": src["folder"], "mp": src["mp"],
+                               "crop_folder": src["target"]} for src in cfg["sources"]],
+                    "caption_model": (recaption or {}).get("model"),
+                    "captions_skipped": skipped,
+                    "records": audit,
+                }, f, indent=2, ensure_ascii=False)
+            tmp.replace(report)
+            print(f"[detail] Crop audit: {report}", flush=True)
+        except OSError as exc:
+            print(f"[detail] Could not write dataset crop audit ({exc}); run audit is available.", flush=True)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
