@@ -397,7 +397,17 @@ def _open_run_log(lora):
             os.makedirs(LOGS_DIR, exist_ok=True)
             name = re.sub(r"[^\w.-]+", "_", lora or "run")[:80]
             path = os.path.join(LOGS_DIR, f"{datetime.datetime.now():%Y-%m-%d_%H%M%S}_{name}.log")
-            _run_log.update(file=open(path, "w", encoding="utf-8"), path=path)
+            # Rapid retries of the same name must never overwrite the previous diagnostic log.
+            stem = path[:-4]
+            suffix = 0
+            while True:
+                try:
+                    handle = open(path, "x", encoding="utf-8")
+                    break
+                except FileExistsError:
+                    suffix += 1
+                    path = f"{stem}_{suffix}.log"
+            _run_log.update(file=handle, path=path)
         except OSError:
             return
     for p in sorted((p for p in os.listdir(LOGS_DIR) if p.endswith(".log")), reverse=True)[LOGS_KEPT:]:
@@ -2400,7 +2410,8 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
         _run.update(state="starting", stage="", progressive_step=None, stage_edit=None, stage_timings=[], patch_pilot=bool(pilot), lora=inputs["LORA_NAME"], output_dir=out_dir, family=family_key,
                     values=dict(values), image_folder=image_folder, pause=False, save_stop=False, save_stop_note="", early_stop="",
                     resume="", resume_mode="", recaching=recaching, pending_pause_marker=pause_marker,
-                    training_accepted=False, first_stage_pending=True, stop_before_spawn=False)
+                    training_accepted=False, first_stage_pending=True, stop_before_spawn=False,
+                    fresh_attempt=not resuming and not pilot, completed_training_steps=0, retry_setup=False)
     if not pilot:
         save_state({"last_run": {"family": family_key, "values": values, "image_folder": image_folder}})
     if _startup["offer"] or load_state().get("interrupted"):
@@ -2614,6 +2625,40 @@ def _resolution_handoff_plan(out_dir, epoch, models):
     return plan
 
 
+def _finish_stopped_attempt(out_dir, *, lock_held=False):
+    """Acknowledge Stop only after the old watcher records its terminal result.
+    Empty fresh attempts have no output ownership: remove only their history
+    entry, never caches, logs, configuration files or trained outputs.
+    """
+    with nullcontext() if lock_held else _lock:
+        run = _run
+        hid, name = run.get("history_id"), run.get("lora")
+        progress = run.get("progress")
+        empty = False
+        if (run.get("fresh_attempt") and hid and name and out_dir
+                and not run.get("completed_training_steps")
+                and not (progress or {}).get("step")):
+            try:
+                # Fail closed when we cannot inspect the output directory.
+                with os.scandir(out_dir):
+                    pass
+                sample_dir = os.path.join(out_dir, "sample")
+                if os.path.exists(sample_dir):
+                    with os.scandir(sample_dir):
+                        pass
+                found = run_outputs(out_dir, name)
+                empty = not any(found[k] for k in ("checkpoints", "states", "previews"))
+            except OSError:
+                pass
+        history.end(hid, "stopped", progress)
+        if empty:
+            # Otherwise an old empty card could later claim a same-name retry's files.
+            history.remove(hid)
+        webqueue.on_run_ended("stopped", name, _queue_starter)
+        run.update(proc=None, first_stage_pending=False, stop_before_spawn=False,
+                   stage="", resume="", resume_mode="", retry_setup=empty)
+
+
 def _run_stages(stages, out_dir, *, handoff_models=None):
     from fizgig.training.progress import TrainingProgressTracker, TrainingActivity
     activity = TrainingActivity()
@@ -2641,11 +2686,8 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
         _stats["shared_gpu_peak_bytes"] = None
     if stopped_before_start:
         _consume_resumed_pause(out_dir)
-        history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-        webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
-        with _lock:
-            _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
         append_log("\n■ Stopped before the first stage started.\n")
+        _finish_stopped_attempt(out_dir)
         return
     push_notifications.emit("started", _run.get("lora"))
     for stage_index, stage in enumerate(stages, 1):
@@ -2654,9 +2696,7 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
                 # The watcher still owns the old, exited process until the
                 # stopped history and queue transition have been recorded.
                 _consume_resumed_pause(out_dir, lock_held=True)
-                history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-                webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
-                _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False, stage="")
+                _finish_stopped_attempt(out_dir, lock_held=True)
                 return
             _run["stage"] = stage.name
             _run["auto_swap_status"] = ""
@@ -2696,10 +2736,7 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
         if skipped:
             _consume_resumed_pause(out_dir)
             append_log(f"\n■ Stopped before starting {stage.name}.\n")
-            history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-            webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
-            with _lock:
-                _run.update(proc=None, first_stage_pending=False, stop_before_spawn=False)
+            _finish_stopped_attempt(out_dir)
             return
         mem = oom.Watch()                       # GPU / system-RAM messages, and the Auto plan the trainer chose
         resolution_handoff = None
@@ -2782,6 +2819,9 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
                 if upd.get("kind") == "preview" and upd.get("phase") == "complete":
                     push_notifications.emit("preview", _run.get("lora"))
                 with _lock:
+                    if upd.get("kind") in ("training", "epoch_start"):
+                        _run["completed_training_steps"] = max(
+                            int(_run.get("completed_training_steps") or 0), int(upd.get("step") or 0))
                     if upd.get("kind") == "cache":      # a cache stage's count: its own bar and line
                         n, total = upd["n"], upd["total"]
                         _run["progress"] = {**_progress_dict({}), "percent": 100.0 * n / total if total else 0.0,
@@ -2813,11 +2853,8 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
             stopped = _run["state"] == "stopped"
         if stopped:
             _consume_resumed_pause(out_dir)
-            with _lock:
-                _run["proc"] = None              # gone: a stop-and-wait sees it at once
             append_log(f"\n■ Stopped during {stage.name}.\n")
-            history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-            webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
+            _finish_stopped_attempt(out_dir)
             return
         if ret != 0:
             kind = oom.classify(ret, mem)
@@ -2880,7 +2917,7 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
         stopped = _run["state"] == "stopped"
         if stopped:
             _run.update(proc=None, stage="", resume="", resume_mode="",
-                        first_stage_pending=False, stop_before_spawn=False)
+                        first_stage_pending=False, stop_before_spawn=True)
         else:
             if pilot_run and not paused:
                 _run["progress"] = {**(_run.get("progress") or _progress_dict({})), "percent": 100.0, "note": ""}
@@ -2895,9 +2932,8 @@ def _run_stages(stages, out_dir, *, handoff_models=None):
             os.remove(os.path.join(out_dir, PAUSED_FILE))
         except OSError:
             pass
-        history.end(_run.get("history_id"), "stopped", _run.get("progress"))
-        webqueue.on_run_ended("stopped", _run.get("lora"), _queue_starter)
         append_log("\n■ Stopped at the end of the final stage.\n")
+        _finish_stopped_attempt(out_dir)
         return
     history.end(_run.get("history_id"), "paused" if paused else "finished", _run.get("progress"))
     push_notifications.emit("paused" if paused else "finished", _run.get("lora"))
@@ -3073,7 +3109,7 @@ def _stop_paused():
         if _run["state"] != "paused" or _run["proc"] is not None or not _run.get("resume"):
             return False
         lora, out_dir = _run.get("lora") or "", _run.get("output_dir") or ""
-        _run.update(state="stopped", resume="", resume_mode="", ended_at=time.time())
+        _run.update(state="stopped", resume="", resume_mode="", ended_at=time.time(), retry_setup=False)
     try:
         os.remove(os.path.join(out_dir, PAUSED_FILE))
     except OSError:

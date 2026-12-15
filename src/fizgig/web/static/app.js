@@ -6520,6 +6520,26 @@ function responseOrder() {
 }
 const runResponse = responseOrder(), statsResponse = responseOrder();
 
+// Only the confirmed, empty attempt being viewed returns to Setup. Do not
+// replace a different draft or interrupt a queued job's editor.
+async function returnEmptyRunToSetup(run) {
+  if(!run.retry_setup||run.state!=="stopped"||run.running||run.stopping||S.ctxBusy)return false;
+  const key=runKey(run),c=S.ctx||{kind:"draft"};
+  if(!key||S.retrySetupSeen===key)return false;
+  const sameDraft=c.kind==="draft"&&((c.key===key)||
+    (S.family===run.family&&S.imageFolder===run.image_folder&&S.values?.LORA_NAME===run.lora));
+  if(!sameDraft&&!(c.kind==="run"&&c.key===key))return false;
+  S.retrySetupSeen=key;
+  if(c.kind==="run")await ctxSwitch({kind:"draft"});
+  S.ctx={kind:"draft"};
+  S.liveStageEditor=null;
+  S.trainingLeafAwaitStart=false;
+  ctxLock();
+  if(activeTab()==="training")trainingLeaf("settings");
+  saveStateSoon();
+  return true;
+}
+
 async function pollRun(signal) {
   const accept = runResponse();
   let next;
@@ -6534,6 +6554,7 @@ async function pollRun(signal) {
     }
   }
   S.run=next;
+  const retrySetup=await returnEmptyRunToSetup(next);
   trainingLiveIndicator();
   startupOffer();
   resumeMarks();
@@ -6567,7 +6588,8 @@ async function pollRun(signal) {
   showProgress(r.progress, r.state, r.lora, r.stage);
   runPerf(r.perf, !!r.running);
   const moveBusy = !!(r.move && ["moving", "back", "moved"].includes(r.move.state));
-  $("btnStart").disabled = live || moveBusy || !!S.starting || ctxKind() === "run";
+  $("btnStart").disabled = live || moveBusy || !!S.starting || !!S.ctxBusy || ctxKind() === "run";
+  if(retrySetup)showProblems([],"Stopped before training. Edit your settings or Start again.");
   // Research launchers remain available to developer tests, not the finished Setup UI.
   $("btnFaps").style.display = "none";
   $("btnProgressive").style.display = $("btnRetention").style.display = $("btnReinforce").style.display = $("btnCombined").style.display = $("btnSwapProbe").style.display = $("btnStages").style.display = $("btnFapsRatios").style.display = $("btnFapsReview").style.display = $("btnFaps").style.display;

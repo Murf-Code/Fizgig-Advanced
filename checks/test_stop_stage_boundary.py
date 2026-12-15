@@ -140,3 +140,61 @@ def test_stop_during_first_stage_announcement_before_spawn(tmp_path, monkeypatch
     assert ended == ["stopped", "queue:stopped"]
     assert run["state"] == "stopped" and run["proc"] is None
     assert not server._stop_pending(run) and not run["first_stage_pending"]
+
+
+def test_empty_attempt_releases_name_only_after_stop_ack(tmp_path, monkeypatch):
+    run = dict(server._run, state="stopped", proc=Exited(), fresh_attempt=True,
+               completed_training_steps=0, retry_setup=False, progress={"step": 0},
+               lora="test", history_id="empty", stop_before_spawn=False)
+    monkeypatch.setattr(server, "_run", run)
+    calls = []
+    def ended(rid, result, progress):
+        assert server._stop_pending(run)
+        calls.append((rid, result))
+    def removed(rid):
+        assert server._stop_pending(run)
+        calls.append(("remove", rid))
+    monkeypatch.setattr(server.history, "end", ended)
+    monkeypatch.setattr(server.history, "remove", removed)
+    monkeypatch.setattr(server.webqueue, "on_run_ended",
+                        lambda result, *_: calls.append(("queue", result)))
+    (tmp_path / "dataset.toml").write_text("keep")
+    server._finish_stopped_attempt(str(tmp_path))
+    assert calls == [("empty", "stopped"), ("remove", "empty"), ("queue", "stopped")]
+    assert run["retry_setup"] and not server._stop_pending(run)
+    assert (tmp_path / "dataset.toml").read_text() == "keep"
+    assert not server.name_taken({}, {"LORA_OUTPUT_DIR": str(tmp_path), "LORA_NAME": "test"})
+
+
+def test_stopped_attempt_keeps_trained_or_saved_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(server.history, "end", lambda *_: None)
+    monkeypatch.setattr(server.webqueue, "on_run_ended", lambda *_: None)
+    removed = []
+    monkeypatch.setattr(server.history, "remove", removed.append)
+    for fresh, steps, saved in [(True, 1, False), (False, 0, False), (True, 0, True)]:
+        run = dict(server._run, state="stopped", proc=Exited(), fresh_attempt=fresh,
+                   completed_training_steps=steps, retry_setup=False, progress={"step": 0},
+                   lora="test", history_id="keep")
+        monkeypatch.setattr(server, "_run", run)
+        if saved:
+            (tmp_path / "test.safetensors").write_bytes(b"checkpoint")
+        server._finish_stopped_attempt(str(tmp_path))
+        assert not run["retry_setup"] and not server._stop_pending(run)
+    assert removed == []
+    assert (tmp_path / "test.safetensors").read_bytes() == b"checkpoint"
+
+
+def test_rapid_same_name_retry_keeps_both_logs(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "LOGS_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "_run_log", {"file": None, "path": "", "bar_at": 0})
+    try:
+        server._open_run_log("test")
+        first = server._run_log["path"]
+        server._run_log["file"].write("first attempt")
+        server._open_run_log("test")
+        assert server._run_log["path"] != first
+        from pathlib import Path
+        assert Path(first).read_text() == "first attempt"
+    finally:
+        if server._run_log["file"]:
+            server._run_log["file"].close()

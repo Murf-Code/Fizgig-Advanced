@@ -161,6 +161,26 @@ async function main(){
   }
   progress(null,"completed","test");
   assert.equal(progressNode("runBar").style.width,"100.0%");
-  console.log("Poll cancellation/recovery, stale ordering, view deadlines, checkpoint and gallery identity, hidden sparkline, and partial progress passed.");
+  // The real retry transition preserves the editable draft and doesn't touch another job.
+  const r=fixture(), transitions=[];
+  r.S.family="krea2";r.S.imageFolder="A";r.S.values={LORA_NAME:"test",NETWORK_DIM:"48"};
+  r.S.ctx={kind:"draft",key:"one"};
+  const retry=new Function("S","runKey","ctxSwitch","ctxLock","activeTab","trainingLeaf","saveStateSoon",
+    extract("async function returnEmptyRunToSetup(","async function pollRun(")+"return returnEmptyRunToSetup;")(
+      r.S,x=>x.history_id,async x=>{r.S.ctx=x;transitions.push("switch");},()=>transitions.push("unlock"),
+      ()=>"training",x=>transitions.push(x),()=>transitions.push("save"));
+  const stopped={retry_setup:true,state:"stopped",history_id:"one",family:"krea2",image_folder:"A",lora:"test"};
+  assert.equal(await retry({...stopped,stopping:true}),false);
+  assert.equal(await retry({...stopped,retry_setup:false}),false);
+  assert.equal(await retry(stopped),true);
+  assert.deepEqual(r.S.values,{LORA_NAME:"test",NETWORK_DIM:"48"});
+  assert.deepEqual(transitions,["unlock","settings","save"]);
+  assert.equal(await retry(stopped),false);
+  r.S.ctx={kind:"queue",id:"other"};
+  assert.equal(await retry({...stopped,history_id:"two"}),false);
+  r.S.ctx={kind:"run",key:"two"};
+  assert.equal(await retry({...stopped,history_id:"two"}),true);
+  assert.deepEqual(transitions.slice(3),["switch","unlock","settings","save"]);
+  console.log("Poll cancellation/recovery, stale ordering, view deadlines, checkpoint and gallery identity, hidden sparkline, partial progress, and empty run retry passed.");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
