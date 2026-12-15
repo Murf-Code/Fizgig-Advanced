@@ -1583,7 +1583,7 @@ def _groups_text(validator):
             + "]  ") if gs else ""
 
 
-def _baseline(validator, adaptive, datasets, steplog, step, epoch, run):
+def _baseline(validator, adaptive, datasets, steplog, step, epoch, run, *, stage_baseline=False, report=None):
     """The step-0 validation baseline (see train_family): -> True when it ran. run() -> (result, failed) as
     val_loss.run_or_skip. A failed check is never fatal: the run goes on, the per-epoch checks as before."""
     if not validator.prefill(datasets):
@@ -1594,8 +1594,14 @@ def _baseline(validator, adaptive, datasets, steplog, step, epoch, run):
         return False
     v, per_t, sec = r
     require_finite_score(v, "baseline validation loss")
-    steplog.add_validation(step, epoch, v, per_t, sec, seg=validator.seg, groups=getattr(validator, "last_groups", None))
-    logger.info(f"[validation] step {step} (baseline): loss {v:.5f}  "
+    groups = getattr(validator, "last_groups", None)
+    if stage_baseline:
+        steplog.add_validation(step, epoch, v, per_t, sec, seg=validator.seg, groups=groups, phase="stage_baseline")
+    else:
+        steplog.add_validation(step, epoch, v, per_t, sec, seg=validator.seg, groups=groups)
+    if report is not None:
+        report(r, groups)
+    logger.info(f"[validation] step {step} ({'stage baseline' if stage_baseline else 'baseline'}): loss {v:.5f}  "
                 f"[{', '.join(f't{t:.2f} {x:.4f}' for t, x in zip(validator.ts, per_t))}]  "
                 f"{_groups_text(validator)}{len(validator.batches)} image(s), {sec:.1f}s")
     if adaptive is not None:
@@ -5180,6 +5186,37 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             slow_watch.set_pass(out[0][2], len(validator.batches) * len(validator.ts))
         return out
 
+    def _handoff_report(phase, stage, result, groups):
+        v, per_t, seconds = result
+        require_finite_score(v, "stage handoff validation " + phase)
+        steplog.add_handoff_validation(step_off + global_step, stage, phase, v, per_t, groups,
+                                      snapshot=validation_snapshot_token, seg=validator.seg)
+        logger.info("[validation-handoff] stage %d %s · step %d · loss %.6f · snapshot %s · segment %d",
+                    stage, phase, step_off + global_step, v, validation_snapshot_token, validator.seg)
+
+    def _handoff_probe(phase, stage, weights=None):
+        # Diagnostic only: no Adaptive LR, early stop, best checkpoint or image loss updates.
+        if validator is None or not validator.ready or not validation_snapshot_token or _share_unsettled():
+            return
+        from fizgig.training.epoch_safety import restore_all
+        old_groups = validator.last_groups
+        try:
+            if weights is not None:
+                weights.swap_in()
+            try:
+                result = validator.run(driver, dit, device, net, swapped=bool(swapped))
+                if result is not None:
+                    _handoff_report(phase, stage, result, validator.last_groups)
+            finally:
+                if weights is not None:
+                    restore_all([("handoff evaluation weights", weights.swap_out)])
+        except NumericalError:
+            raise
+        except Exception:
+            logger.warning("[validation-handoff] optional %s probe unavailable", phase, exc_info=True)
+        finally:
+            validator.last_groups = old_groups
+
     def _save_best_auto(score, epoch_no, *, seg=None):
         """Save at *current* optimizer weights, never an earlier step reconstructed later."""
         nonlocal best_auto_previous
@@ -5457,10 +5494,17 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             time.sleep(2)
     # the step-0 baseline: the untrained LoRA on the validation images, the line's first point and Adaptive LR's
     # first best (epoch 1 is judged against it). Not on a resume that already has a best.
+    handoff_stage = (next((i + 1 for i in range(1, len(resolution["stages"]))
+                           if start_epoch == sum(s["epochs"] for s in resolution["stages"][:i])), None)
+                     if resolution and resume_state_dir and not resume_mid else None)
+    post_phase = "frozen" if stage_rank_transition else "post_handoff"
     if validator is not None and not share_worker and (not resume_state_dir or (adaptive and adaptive.best_val is None)):
-        from fizgig.training.val_loss import run_or_skip
-        _baseline(validator, adaptive if adaptive_lr_on_val else None, getattr(group, "datasets", []), steplog, step_off + global_step, start_epoch,
-                  _val_run)
+        _baseline(validator, adaptive if adaptive_lr_on_val else None, getattr(group, "datasets", []), steplog,
+                  step_off + global_step, start_epoch, _val_run, stage_baseline=handoff_stage is not None,
+                  report=(lambda result, groups: _handoff_report(post_phase, handoff_stage, result, groups))
+                  if handoff_stage is not None else None)
+    elif handoff_stage is not None:
+        _handoff_probe(post_phase, handoff_stage, sf_weights)
     prior = _MaskPrior(driver, dit, net, mask_prior, swapped) if mask_prior else None
     # the CPU / GPU / disk readout (training/perf_watch.py): sampled on its own thread from here; train_family ends it
     from fizgig.training import perf_watch as _perf_watch
@@ -5557,6 +5601,11 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                         (epoch == start_epoch and (resume_mid or not edit_accepted))):
                     raise RuntimeError("Stage transition plan incomplete: " +
                                        (", ".join(sorted(missing)) if missing else "optimizer/EMA/rank/batch recipe"))
+                if number > 0 and epoch == sum(s["epochs"] for s in resolution["stages"][:number]):
+                    _handoff_probe("raw", number + 1)
+                    if export_weights is not None:
+                        _handoff_probe("ema" if ema is not None and sf_weights is None else "schedule_free",
+                                       number + 1, export_weights)
                 if not state(epoch, required=True):
                     raise RuntimeError("Cannot save the resolution handoff checkpoint.")
                 progress.close()

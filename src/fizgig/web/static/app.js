@@ -10823,11 +10823,11 @@ function valScale(trends, valOn, nVal) {
 }
 
 // the validation checks as the line's sections ([[step, epoch, loss, per-t, seg?], ...] -> one array a section)
-function valSections(val) {
+function valSections(val, splitHandoff=true) {
   const parts = [];
   for (const p of val) {
     const seg = p[4] || 0;
-    if (!parts.length || (parts[parts.length - 1][0][4] || 0) !== seg) parts.push([]);
+    if (!parts.length || (parts[parts.length - 1][0][4] || 0) !== seg || (splitHandoff && p[5]==="stage_baseline")) parts.push([]);
     parts[parts.length - 1].push(p);
   }
   return parts;
@@ -10836,24 +10836,25 @@ function valSections(val) {
 // the validation groups' checks (data.val_groups: [[step, epoch, [mean of each group], seg], ...]) as the validation
 // line's sections, each point [step, epoch, mean of group gi, seg] (a group with nothing that check is left out); the
 // checks of a run without groups, or from before it had them, give nothing
+function validationKey(step,seg,phase) {return `${seg||0}:${step}:${phase||""}`;}
 function valGroupParts(val, vgroups, gi) {
-  const by = new Map((vgroups || []).map((g) => [`${g[3] || 0}:${g[0]}`, g[2]]));
+  const by = new Map((vgroups || []).map((g) => [validationKey(g[0],g[3],g[4]), g[2]]));
   return valSections(val).map((part) => part.map((p) => {
-    const g = by.get(`${p[4] || 0}:${p[0]}`);
-    return g && g[gi] != null && isFinite(g[gi]) ? [p[0], p[1], g[gi], p[4] || 0] : null;
+    const g = by.get(validationKey(p[0],p[4],p[5]));
+    return g && g[gi] != null && isFinite(g[gi]) ? [p[0], p[1], g[gi], p[4] || 0, p[5]] : null;
   }).filter(Boolean));
 }
 // offsets that shift each group's values onto the average, so the lines overlay and the scale stays tight.
 // one offset a group a section: mean(val) - mean(group) over the checks in that section that both share
 function vgOverlayOffsets(val, vgroups, nGroups) {
-  const by = new Map((vgroups || []).map((g) => [`${g[3] || 0}:${g[0]}`, g[2]]));
+  const by = new Map((vgroups || []).map((g) => [validationKey(g[0],g[3],g[4]), g[2]]));
   const out = new Map();
-  for (const part of valSections(val)) {
+  for (const part of valSections(val,false)) {
     const seg = (part[0] && part[0][4]) || 0;
     for (let gi = 0; gi < nGroups; gi++) {
       const shared = [];
       for (const p of part) {
-        const g = by.get(`${p[4] || 0}:${p[0]}`);
+        const g = by.get(validationKey(p[0],p[4],p[5]));
         if (g && g[gi] != null && isFinite(g[gi]) && isFinite(p[2])) shared.push([p[2], g[gi]]);
       }
       if (!shared.length) continue;
@@ -10925,7 +10926,7 @@ function trainingStepDetail(data,latestStep) {
 }
 function trainingValidationGroupValues(val,vgRows,nGroups) {
   const v=val[val.length-1];
-  const group=v&&nGroups>1?vgRows.find(g=>(g[3]||0)===(v[4]||0)&&g[0]===v[0]):null;
+  const group=v&&nGroups>1?vgRows.find(g=>validationKey(g[0],g[3],g[4])===validationKey(v[0],v[4],v[5])):null;
   return group?group[2].map((x,i)=>["Group "+(i+1),x==null?"—":Number(x).toFixed(4)]):[];
 }
 function trainingLossStats(data,pts,sm,em,val,vgRows,nGroups) {
@@ -10950,6 +10951,31 @@ function trainingEpochHover(ends, step, enabled) {
 /* TRAINING_LOSS_UX_END */
 
 // Actual stage starts from the step log, never the editable plan. Older logs have no rank.
+function validationHandoffPairs(val) {
+  const out=[];
+  for(let i=0;i<val.length;i++){
+    const p=val[i],prev=val[i-1];
+    if(p[5]!=="stage_baseline")continue;
+    out.push({point:p,previous:prev&&prev[0]===p[0]&&(prev[4]||0)===(p[4]||0)?prev:null});
+  }
+  return out;
+}
+function renderValidationHandoffs(svg,mk,val,X,Y,diagnostics=[]) {
+  for(const {point:p,previous} of validationHandoffPairs(val)){
+    const x=X(p[0]),y=Y(p[2]);
+    const title=mk("title",{});
+    const scores=diagnostics.filter(d=>d.step===p[0]&&Number.isFinite(d.loss));
+    const post=scores.find(d=>d.phase==="frozen"||d.phase==="post_handoff");
+    const comparable=post?.snapshot?scores.filter(d=>d.snapshot===post.snapshot&&d.seg===post.seg):[];
+    title.textContent="Stage baseline · step "+p[0]+" · "+p[2].toFixed(6)+
+      (previous?" · prior "+previous[2].toFixed(6)+" · Δ "+(p[2]-previous[2]).toFixed(6):"")+
+      (comparable.length?" · same snapshot: "+comparable.map(d=>d.phase+" "+d.loss.toFixed(6)).join(" / "):"");
+    if(previous)svg.append(mk("line",{x1:x,x2:x,y1:Y(previous[2]),y2:y,stroke:"#d6a55a","stroke-dasharray":"2 3","stroke-width":1.5}));
+    const diamond=mk("path",{d:"M"+x+" "+(y-4.5)+" L"+(x+4.5)+" "+y+" L"+x+" "+(y+4.5)+" L"+(x-4.5)+" "+y+" Z",fill:"#d6a55a",stroke:"var(--bg-raised)","stroke-width":.7});
+    diamond.append(title);svg.append(diamond);
+  }
+}
+
 const TRAINING_STAGE_COLORS=["#579bbc","#896bc8","#d6a55a","#579e80","#c36e91","#7b88cf"];
 function trainingGraphStages(records,x1) {
   const byStep=new Map();
@@ -11246,7 +11272,7 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if (set.emean) { line("lg-emean", em, 2); dots("lg-emean-dot", em, 2, (p) => `Epoch ${p[1]} average: ${p[2].toFixed(4)}`); }
     // validation groups: every group's own thin line and marks, shifted onto the average so
     // their shape can be compared; the hover still shows the real loss
-    const gAt = new Map(vgRows.map((g) => [`${g[3] || 0}:${g[0]}`, g[2]]));
+    const gAt = new Map(vgRows.map((g) => [validationKey(g[0],g[3],g[4]), g[2]]));
     if (set.val && hasVal && set.vg && hasGroups) {
       for (let gi = 0; gi < nGroups; gi++) {
         for (const part of valGroupParts(val, vgRows, gi)) {
@@ -11264,9 +11290,10 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     if (set.val && hasVal) {
       // one line per section: a resume that changed what's checked starts a new one (p[4]), never joined across
       for (const part of valSections(val)) line("lg-val", part, 2, VY);
-      const gtext = (p) => { const g = set.vg && hasGroups ? gAt.get(`${p[4] || 0}:${p[0]}`) : null;
+      const gtext = (p) => { const g = set.vg && hasGroups ? gAt.get(validationKey(p[0],p[4],p[5])) : null;
         return g ? " · " + g.map((x, i) => `group ${i + 1} ${x == null ? "-" : x.toFixed(4)}`).join(" · ") : ""; };
-      dots("lg-val-dot", val, 2, (p) => `Validation at step ${p[0]} (epoch ${p[1]}): ${p[2].toFixed(4)}` + (gtext(p) ? " (average)" + gtext(p) : ""), VY);
+      dots("lg-val-dot", val.filter(p=>p[5]!=="stage_baseline"), 2, (p) => `Validation at step ${p[0]} (epoch ${p[1]}): ${p[2].toFixed(4)}` + (gtext(p) ? " (average)" + gtext(p) : ""), VY);
+      renderValidationHandoffs(svg,mk,val,X,VY,data.handoff_validation);
     }
     // early stop: a dashed line where the run stopped, and a ring on the check whose LoRA is the final one
     const es = data.stop;
@@ -11350,8 +11377,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
       read.textContent = `${data.steps} steps` +
       (bi >= 0 ? ` · lowest epoch loss ${em[bi][2].toFixed(4)} (epoch ${em[bi][1]})` : "") + (data.stride > 1 ? ` · every ${data.stride}th step drawn` : "") +
       (set.val && hasVal ? ` · validation ${val[val.length - 1][2].toFixed(4)} (best ${Math.min(...val.map((p) => p[2])).toFixed(4)})` : "") +
-      (set.val && hasVal && set.vg && hasGroups && gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`)
-        ? ` · groups ${gAt.get(`${val[val.length - 1][4] || 0}:${val[val.length - 1][0]}`).map((x) => (x == null ? "-" : x.toFixed(4))).join(" / ")}` : "") +
+      (set.val && hasVal && set.vg && hasGroups && gAt.get(validationKey(val.at(-1)[0],val.at(-1)[4],val.at(-1)[5]))
+        ? ` · groups ${gAt.get(validationKey(val.at(-1)[0],val.at(-1)[4],val.at(-1)[5])).map((x) => (x == null ? "-" : x.toFixed(4))).join(" / ")}` : "") +
       (data.stop ? ` · stopped early at step ${data.stop.step}, final LoRA = step ${data.stop.best_step} (epoch ${data.stop.best_epoch})` : "");
     };
     if(trainingMotion){
@@ -11554,6 +11581,11 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
         }
       }
     }
+    if(options.handoffs){
+      renderValidationHandoffs(plot,mk,options.handoffs,X,Y,data.handoff_validation);
+      if(validationHandoffPairs(options.handoffs).length)
+        legend.append(el("span",{class:"lg-key",title:"Pre-update stage baseline, not an optimizer step"},el("span",{text:"◆",style:"color:#d6a55a"}),"Stage baseline"));
+    }
     if(options.stepDetail)legend.append(el("span",{class:"lg-step-detail",text:options.stepDetail}));
     if (options.best) {
       const p = options.best;
@@ -11688,7 +11720,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     if (persist) dashboard.seen.add("Validation loss");
     validationBody.replaceChildren();
     chart("Validation loss", lines, {log: settings.log, minFrac: .01,
-      best: next === "groups" ? null : lowest(sections[sections.length - 1] || []),
+      best: next === "groups" ? null : lowest(valSections(val,false).at(-1) || []),
+      handoffs: next === "groups" ? null : val,
       groupValues:trainingValidationGroupValues(val,vgRows,nGroups),
       empty: "No validation checks recorded yet.", modeChange:persist, externalHeading:!onlyTitle}, validationBody);
     if(onlyTitle && persist) dashboard.refreshCategories?.();

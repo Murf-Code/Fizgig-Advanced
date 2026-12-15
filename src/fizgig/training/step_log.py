@@ -78,7 +78,7 @@ class StepLog:
         self.buf.append(json.dumps({"k": "pf", "s": int(step), "f": float(f"{factor_size:.6g}"),
                                     "m": float(f"{magnitude:.6g}")}) + "\n")
 
-    def add_validation(self, step, epoch, loss, per_t=None, seconds=None, seg=0, groups=None):
+    def add_validation(self, step, epoch, loss, per_t=None, seconds=None, seg=0, groups=None, phase=None):
         """A fixed validation check: {"k": "val", "s", "e", "v": mean, "vt": [per timestep], "vg": [per group],
         "sec"}. It has no "l", so anything reading only step lines skips it. "vg" is there only with 2 or 3
         validation groups (a group with nothing to score is null). Written straight away (one a check)."""
@@ -93,6 +93,18 @@ class StepLog:
             rec["sec"] = round(float(seconds), 1)
         if seg:                      # a new section of the validation line (what's checked changed on a resume)
             rec["seg"] = int(seg)
+        if phase == "stage_baseline":
+            rec["phase"] = phase
+        self.buf.append(json.dumps(rec) + "\n")
+        self.flush()
+
+    def add_handoff_validation(self, step, stage, phase, loss, per_t, groups, *, snapshot, seg=0):
+        """Diagnostic only: separate from ordinary validation and decisions."""
+        if self.path is None:
+            return
+        rec = dict(k="handoff_validation", s=int(step), stage=int(stage), phase=phase,
+                   v=round(float(loss), 9), vt=list(per_t or []), vg=list(groups or []),
+                   snapshot=snapshot, seg=int(seg))
         self.buf.append(json.dumps(rec) + "\n")
         self.flush()
 
@@ -180,7 +192,7 @@ def _read_uncached(path, max_points=4000):
     with 2 or 3 validation groups: [[step, epoch, [mean of each group], seg], ...], [] otherwise - the "val" rows
     keep their shape), and "stop": where an early stop finished the run ({step, epoch, best_step, best_epoch,
     best}) or None}."""
-    stages = []
+    stages, handoff = [], []
     rows, val, stop, pf, vgroups = [], [], None, [], []
     progressive = os.path.basename(path) == "steps.jsonl"
     default_lr = None
@@ -213,19 +225,41 @@ def _read_uncached(path, max_points=4000):
                     if d.get("k") == "pf":
                         pf.append([int(d["s"]), float(d["f"]), float(d["m"])])
                         continue
+                    if d.get("k") == "handoff_validation":
+                        handoff.append(dict(step=int(d["s"]), stage=int(d["stage"]), phase=str(d["phase"]),
+                                            loss=float(d["v"]), per_t=d.get("vt") or [], groups=d.get("vg") or [],
+                                            snapshot=d.get("snapshot"), seg=int(d.get("seg") or 0)))
+                        continue
                     if d.get("k") == "val":
+                        phase = d.get("phase")
+                        seg = int(d.get("seg") or 0)
                         val.append([int(d["s"]), int(d["e"]), float(d["v"]), d.get("vt") or []]
-                                   + ([int(d["seg"])] if d.get("seg") else []))   # [.., seg] from a new section
+                                   + ([seg, phase] if phase == "stage_baseline" else [seg] if seg else []))
                         if d.get("vg"):
                             vgroups.append([int(d["s"]), int(d["e"]),
                                             [None if x is None else float(x) for x in d["vg"]],
-                                            int(d.get("seg") or 0)])
+                                            seg] + ([phase] if phase == "stage_baseline" else []))
                         continue
                     rows.append([int(d["s"]), int(d["e"]), float(d["l"]), d.get("lr")])
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
     except OSError:
         return None
+    # Historical runs: infer only the unambiguous duplicate directly before
+    # an actual later-stage start, never across different validation snapshots.
+    starts = {s[0] - 1 for s in stages if s[1].startswith("Stage ") and not s[1].startswith("Stage 1 ·")}
+    for step in starts:
+        pair = [p for p in val if p[0] == step]
+        if len(pair) != 2 or pair[0][1] != pair[1][1] or len(pair[1]) > 5:
+            continue
+        if (pair[0][4] if len(pair[0]) > 4 else 0) != (pair[1][4] if len(pair[1]) > 4 else 0):
+            continue
+        if len(pair[1]) == 4:
+            pair[1].append(0)
+        pair[1].append("stage_baseline")
+        groups = [g for g in vgroups if g[0] == step and g[1] == pair[1][1]]
+        if len(groups) == 2 and len(groups[1]) == 4:
+            groups[1].append("stage_baseline")
     epochs, last = [], None
     for r in rows:
         if r[1] != last:
@@ -239,7 +273,8 @@ def _read_uncached(path, max_points=4000):
         pts.append(rows[-1])
     return {"points": pts, "epochs": epochs, "steps": len(rows), "stride": k, "epoch_mean": epoch_means(rows),
             "running_avg": _thin(running_avg(rows), max_points), "val": val, "val_groups": vgroups, "stop": stop,
-            "polora": _thin(pf, max_points), **({"stages": stages} if stages else {})}
+            "polora": _thin(pf, max_points), **({"stages": stages} if stages else {}),
+            **({"handoff_validation": handoff} if handoff else {})}
 
 _READ_CACHE_MAX = 4
 _READ_CACHE_MAX_BYTES = 16 * 2**20

@@ -443,3 +443,19 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.deepEqual(clipped.children[0].children.map(n=>[n.tag,n.attrs.x,n.attrs.width]),[["rect",120,80]]);
   console.log("Actual stage bands, hover metadata, legacy logs and clipping passed.");
 })();
+
+(()=>{
+  const api=new Function(cut("function valSections(","// each group's mark")+cut("function validationHandoffPairs(","const TRAINING_STAGE_COLORS=")+"return {valSections,valGroupParts,validationHandoffPairs,renderValidationHandoffs};")();
+  const val=[[432,9,.151265,[]],[480,10,.151701,[]],[480,10,.151098,[],0,"stage_baseline"],[528,11,.15109,[]]];
+  assert.deepEqual(api.valSections(val).map(p=>p.length),[2,2]);
+  assert.equal(api.valSections(val,false).length,1);
+  assert.equal(api.validationHandoffPairs(val)[0].previous[2],.151701);
+  assert.equal(api.validationHandoffPairs([[480,10,.151701,[],1],[480,10,.151098,[],2,"stage_baseline"]])[0].previous,null);
+  const groups=[[480,10,[.149514],0],[480,10,[.149069],0,"stage_baseline"]];
+  assert.deepEqual(api.valGroupParts(val,groups,0).map(p=>p[0][2]),[.149514,.149069]);
+  const mk=(tag,attrs)=>({tag,attrs,children:[],append(...v){this.children.push(...v);}});
+  const svg=mk("svg",{});
+  api.renderValidationHandoffs(svg,mk,val,x=>x,y=>y);
+  assert.deepEqual(svg.children.map(n=>n.tag),["line","path"]);
+  console.log("Handoff validation split, groups, marker and snapshot separation passed.");
+})();
