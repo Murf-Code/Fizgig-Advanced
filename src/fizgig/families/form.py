@@ -183,7 +183,7 @@ DEFAULTS = {
     "FAMILY_MP_MANUAL": False, "FAMILY_MP_FACECROPS_FIRST": True, "FAMILY_SUBJECT_KIND": "From its captions", "FAMILY_SUBJECT_KIND2": "From its captions",
     "FAMILY_SUBJECT_KIND3": "From its captions", "FAMILY_SUBJECT_KIND4": "From its captions",
     "RESOLUTION_STAGING": False, "RESOLUTION_STAGES": "2", "STAGE_REINFORCE": "0",
-    "DETAIL_CROPPING": False, "DETAIL_PERCENT": "50", "RARE_TARGETING": True, "RARE_CROP_LEVEL": "1", "VERIFY_CROPS": True, "CONCEPT_LOSS": False,
+    "DETAIL_CROPPING": False, "RARE_TARGETING": False, "RARE_CROP_LEVEL": "1", "VERIFY_CROPS": True, "CONCEPT_LOSS": False,
     "STAGE2_OPTIMIZER": "Inherit", "STAGE3_OPTIMIZER": "Inherit",
     "STAGE2_MP": "", "STAGE3_MP": "", "STAGE2_EPOCHS": "", "STAGE3_EPOCHS": "",
     "SAVE_STATE_ON_TRAIN_END": True, "KEEP_LAST_N_STATES": "2", "KREA2_LOSS_WATCH": False,
@@ -671,10 +671,9 @@ def form(desc):
             _row("RESOLUTION_STAGING", "Training stages", "check",
                  "Add stages after initial training."),
             _row("DETAIL_CROPPING", "Detail Cropping", "check",
-                 "Train on closer views as well as whole images. Works without stages. "
-                 "Standard BF16/INT8 supports compatible crop batches."),
-            _row("RARE_TARGETING", "Prioritize rare tags", "check",
-                 "Select crops by verified tag rarity. Requires JTP-3 or WD in Crop Tool."),
+                 "Add one general close-up per eligible training image each epoch. Whole images always train."),
+            _row("RARE_TARGETING", "Rare Tag Cropping", "check",
+                 "Add distinct close-ups of verified rare tags each epoch. Whole images always train. Requires JTP-3 or WD."),
             _row("RARE_CROP_LEVEL", "Rare crops per image", "choice",
                  "Up to 1–4 extra crops per qualifying image each epoch. The whole image is retained. Actual count depends on verified rare-tag coverage.",
                  choices=["1", "2", "3", "4"]),
@@ -682,7 +681,6 @@ def form(desc):
                  "Use the Crop Tool tagger to remove low-confidence tags from crop copies. Prose stays unchanged."),
             _row("CONCEPT_LOSS", "Concept Loss (experimental)", "check",
                  "Compare whole images with targeted crops and group loss by rare tag. With Per-image Adaptive LR on, eligible crops receive up to 10% extra weight."),
-            _row("DETAIL_PERCENT", "Detail crops (%)", hint="Share of ordinary image visits replaced by crops. 0% disables ordinary crops; rare crops remain additional."),
             _row("RESOLUTION_STAGES", "Total stages", "choice", choices=["2", "3"])]
         for n in (2, 3):
             params += [
@@ -699,7 +697,7 @@ def form(desc):
     TILES = ("KREA2_LOSS_WATCH", "RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "VERIFY_CROPS", "CONCEPT_LOSS", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")
     UNDER = ("RESOLUTION_STAGES", "STAGE2_MP", "STAGE2_EPOCHS", "STAGE2_OPTIMIZER", "STAGE3_MP",
-             "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE", "DETAIL_PERCENT", "RARE_CROP_LEVEL", "RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
+             "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE", "RARE_CROP_LEVEL", "RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
     params = ([r for r in params if not (r and r["key"] in TILES + UNDER)] + [r for r in params if r and r["key"] in TILES]
               + [r for r in params if r and r["key"] in UNDER])
     add("params", "Training Parameters", "training", params)
@@ -1199,6 +1197,17 @@ def normalize_bucket_values(values):
 def migrate_values(desc, values):
     """A saved form's values with an old Timestep focus name ("Default", "detail") as the dropdown's label; one that
     isn't a preset any more is dropped, so the box shows its default. Other values as they are. Changes values."""
+    if getattr(desc, "key", None) == "krea2" and isinstance(values, dict) and "DETAIL_PERCENT" in values:
+        # The former child toggle defaulted to True even when cropping was off.
+        # Preserve whether it was actually active, not the dormant default.
+        old = values.pop("DETAIL_PERCENT")
+        from fizgig.krea2.resolution_staging import _enabled
+        parent = _enabled(values.get("DETAIL_CROPPING"))
+        values["RARE_TARGETING"] = parent and _enabled(values.get("RARE_TARGETING", True))
+        try:
+            values["DETAIL_CROPPING"] = parent and float(old) > 0
+        except (ValueError, TypeError):
+            values["DETAIL_CROPPING"] = parent
     if desc is not None and getattr(desc, "timestep_spread", None) and isinstance(values, dict) \
             and "TIMESTEP_SPREAD" in values:
         try:
@@ -1269,7 +1278,7 @@ def apply_preset(desc, values, preset, whole=False):
     mapped first, the kind of training from its switches, a model-card option never taken from a preset, nor the
     Samples tab or a resume path (whole: a run's own record, Samples included), a strict box only given a value it
     offers, and a Model Area's own timesteps unless the preset has some."""
-    p = dict(preset)
+    p = migrate_values(desc, dict(preset))
     for new, old in dict(getattr(desc, "settings_aliases", None) or ()).items():    # {current key: old key}
         if old in p and new not in p:
             p[new] = p.pop(old)
@@ -2112,13 +2121,15 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         from fizgig.krea2.resolution_staging import schedule
         if launch.obsolete_krea2_method(desc, values):
             notes["KREA2_TRAINING_METHOD"] = launch.OBSOLETE_KREA2_METHOD_NOTE
+        detail = bool(values.get("DETAIL_CROPPING"))
+        rare = bool(values.get("RARE_TARGETING"))
         if kind != "standard":
-            hidden.update(("RESOLUTION_STAGING", "DETAIL_CROPPING"))
-        if kind != "standard" or not values.get("DETAIL_CROPPING"):
-            hidden.update(("DETAIL_PERCENT", "VERIFY_CROPS", "RARE_TARGETING", "RARE_CROP_LEVEL", "CONCEPT_LOSS"))
-        elif not (values.get("RARE_TARGETING", True) or values.get("VERIFY_CROPS", True)):
+            hidden.update(("RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "RARE_CROP_LEVEL"))
+        if kind != "standard" or not (detail or rare):
+            hidden.update(("VERIFY_CROPS", "CONCEPT_LOSS"))
+        elif not (rare or values.get("VERIFY_CROPS", True)):
             hidden.add("CONCEPT_LOSS")
-        if not values.get("RARE_TARGETING", True):
+        if not rare:
             hidden.add("RARE_CROP_LEVEL")
         enabled = kind == "standard" and values.get("RESOLUTION_STAGING")
         if not enabled:
@@ -2353,6 +2364,7 @@ def _option_values(desc, values):
 def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, samples_dir, inference_int8=False,
            captioner="", caption_overrides=None, vram_reclaim=None, recaption_with=None, caption_concept=""):
     """The launch plan's inputs from the form's values, as the desktop's _family_launch_inputs builds them."""
+    values = migrate_values(desc, dict(values))
     v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **values}
     kind = _kind(desc, v)
     b = lambda k: bool(v.get(k))
@@ -2360,7 +2372,7 @@ def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, 
     d = {k: val for k, val in v.items() if not k.startswith("_") and k not in ("FAMILY_KIND",)
          and k not in launch.LEGACY_RECLAIM_KEYS and k not in ("ADAPTIVE_LR_MIN", "ADAPTIVE_LR_MAX")}
     if kind != "standard":
-        d.update(RESOLUTION_STAGING=False, DETAIL_CROPPING=False)
+        d.update(RESOLUTION_STAGING=False, DETAIL_CROPPING=False, RARE_TARGETING=False)
     # Start's own conversions (lora_trainer_gui._start_training_launch); text that does not convert stays text, so
     # the plan reports it as a problem
     for key, cast in (("LEARNING_RATE", float), ("LORA_LR_RATIO", int), ("NETWORK_DIM", int),

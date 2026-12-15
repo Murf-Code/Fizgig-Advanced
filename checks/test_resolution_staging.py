@@ -15,12 +15,14 @@ BASE = dict(DATASET_MEGAPIXELS="1", MAX_TRAIN_EPOCHS="10", RESOLUTION_STAGING=Tr
 
 def test_normal_form():
     rows = {r["key"]: r for s in form.form(KREA2)["sections"] if s["id"] == "params" for r in s["rows"]}
-    assert rows["RARE_TARGETING"]["default"] is True
+    assert rows["RARE_TARGETING"]["default"] is False
+    assert "DETAIL_PERCENT" not in rows
     assert not rows["DETAIL_CROPPING"]["default"]
     assert not rows["CONCEPT_LOSS"]["default"]
     assert not rows["RESOLUTION_STAGING"]["default"]
     default = form.state(KREA2, form.DEFAULTS)["hidden"]
-    assert "RARE_TARGETING" in default and "STAGE2_MP" in default
+    assert "RARE_TARGETING" not in default and "STAGE2_MP" in default
+    assert "RARE_CROP_LEVEL" in default
     assert "CONCEPT_LOSS" in default
     on = form.state(KREA2, {**form.DEFAULTS, **BASE, "DETAIL_CROPPING": True})
     assert "RARE_TARGETING" not in on["hidden"]
@@ -59,15 +61,18 @@ def build(tmp_path, **values):
 
 def test_crop_only(tmp_path):
     args, plan, path, cfg = build(tmp_path, RESOLUTION_STAGING=False, DETAIL_CROPPING=True,
-                                  RARE_TARGETING=False, VERIFY_CROPS=False, DETAIL_PERCENT="100")
+                                  RARE_TARGETING=False, VERIFY_CROPS=False)
     assert args[1] == "10" and list(cfg["views"]) == ["crop-1"]
     assert plan.stages[0].name == "Prepare detail crops"
     crops.prepare(path)
     out = Path(cfg["sources"][0]["target"])
-    assert Image.open(out / "wolf.png").size == (453, 453)
-    assert (out / "wolf.txt").read_text() == "wolf, white fur"
+    entries = json.loads(path.with_suffix(".audit.json").read_text())[0]["exposures"]
+    assert len(entries) == 1 and entries[0]["kind"] == "detail"
+    key = entries[0]["key"]
+    assert Image.open(out / (key + ".png")).size == (453, 453)
+    assert (out / (key + ".txt")).read_text() == "wolf, white fur"
     assert Image.open(tmp_path / "photos/wolf.png").size == (640, 640)
-    assert staging.select_view(cfg, cfg["stages"][0], 0, 0, 42) == "crop-1"
+    assert staging.select_view(cfg, cfg["stages"][0], 0, 0, 42) is None
 
 
 def test_concept_toggle_launch(tmp_path, monkeypatch):
@@ -126,18 +131,19 @@ def test_alternate_cache_roundtrip(tmp_path):
         raw = config.load_user_config(toml)
         directory = Path(raw["datasets"][0]["cache_directory"])
         directory.mkdir(parents=True)
-        pic = Image.open(Path(raw["datasets"][0]["image_directory"]) / "wolf.png")
+        key = next(Path(raw["datasets"][0]["image_directory"]).glob("*.png")).stem if view.startswith("crop-") else "wolf"
+        pic = Image.open(Path(raw["datasets"][0]["image_directory"]) / (key + ".png"))
         w, h = pic.size
         side = min(raw["general"]["resolution"][0], round(w/16)*16)//8
         save_file({f"latent_{side}x{side}": torch.zeros(16, side, side)},
-                  str(directory / f"wolf_{w:04}x{h:04}_krea2drv.safetensors"), metadata={"vae_encoder":"sha256:test"})
+                  str(directory / f"{key}_{w:04}x{h:04}_krea2drv.safetensors"), metadata={"vae_encoder":"sha256:test"})
         save_file({"cond__hidden_states":torch.zeros(1, 12, 2560), "cond__attention_mask":torch.ones(1, dtype=torch.bool)},
-                  str(directory / "wolf_krea2drv_te.safetensors"), metadata={"text_encoder":"sha256:test"})
+                  str(directory / f"{key}_krea2drv_te.safetensors"), metadata={"text_encoder":"sha256:test"})
         bp = config.BlueprintGenerator(config.ConfigSanitizer()).generate(raw, argparse.Namespace(), architecture="krea2drv")
         group = config.generate_dataset_group_by_blueprint(bp.dataset_group, training=True)
-        manager, idx = staging.index_view(group)["wolf"]
+        manager, idx = staging.index_view(group)[key]
         batch = manager[idx]
-        assert batch["item_keys"] == ["wolf"]
+        assert batch["item_keys"] == [key]
         assert batch["latents"].shape[-1] == side
 
 
@@ -620,7 +626,7 @@ def test_variant_rotation_and_source_identity():
 
 def test_rare_crop_coverage_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
-    _, _, _, cfg = build(tmp_path, DETAIL_CROPPING=True, RARE_CROP_LEVEL="4")
+    _, _, _, cfg = build(tmp_path, DETAIL_CROPPING=True, RARE_TARGETING=True, RARE_CROP_LEVEL="4")
     assert cfg["rare_crop_level"] == 4
     assert len(cfg["views"]) == 3
 
@@ -656,8 +662,8 @@ def test_additive_crop_budget_for_single_and_multiple_resolutions():
 
 def test_additive_rare_crop_plan_without_staging(tmp_path, monkeypatch):
     monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
-    _, _, _, cfg = build(tmp_path, RESOLUTION_STAGING=False, DETAIL_CROPPING=True, RARE_CROP_LEVEL="4")
-    assert cfg["rare_crop_policy"] == "additive-v1"
+    _, _, _, cfg = build(tmp_path, RESOLUTION_STAGING=False, DETAIL_CROPPING=False, RARE_TARGETING=True, RARE_CROP_LEVEL="4")
+    assert cfg["rare_crop_policy"] == "additive-v2"
     assert cfg["rare_crop_level"] == 4
     assert len(cfg["stages"]) == 1
     assert list(cfg["views"]) == ["crop-1"]
@@ -684,8 +690,8 @@ def test_staged_batch_conflicts_report_enabled_settings_only():
                                    [dict(s, batch=1) for s in stages])
 
 
-@pytest.mark.parametrize("percent,rare,has_view", [(0, False, False), (0, True, True), (50, False, True), (50, True, True)])
-def test_batched_crop_plan_independent_percent(tmp_path, monkeypatch, percent, rare, has_view):
+@pytest.mark.parametrize("detail,rare,has_view", [(False, False, False), (False, True, True), (True, False, True), (True, True, True)])
+def test_batched_crop_plan_independent_toggles(tmp_path, monkeypatch, detail, rare, has_view):
     monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
     checkpoint = tmp_path / "state"
     checkpoint.mkdir()
@@ -695,11 +701,12 @@ def test_batched_crop_plan_independent_percent(tmp_path, monkeypatch, percent, r
     _, plan, _, cfg = build(tmp_path, RESOLUTION_STAGE_PLAN=rows,
         FAMILY_PRECISION=launch.PRECISION_LABELS["int8"], VALIDATION_HOLDOUT=False,
         RESUME_TRAINING=str(checkpoint), _resolution_on_demand=True,
-        DETAIL_CROPPING=True, DETAIL_PERCENT=str(percent), RARE_TARGETING=rare, VERIFY_CROPS=False)
+        DETAIL_CROPPING=detail, RARE_TARGETING=rare, VERIFY_CROPS=False)
     assert cfg["primary_mp"] == .25 and cfg["active_batch"] == 2
-    assert cfg["percent"] == percent
+    assert cfg["percent"] == 0
+    assert bool(cfg.get("detail")) is detail and cfg["rare"] is rare
     assert list(cfg["views"]) == (["crop-0.25"] if has_view else [])
-    assert (cfg.get("rare_crop_policy") == "additive-v1") is rare
+    assert (cfg.get("rare_crop_policy") == "additive-v2") is has_view
     assert any(s.name == "Prepare detail crops" for s in plan.stages) is has_view
 
 
@@ -737,7 +744,7 @@ def test_batched_crop_epoch_keeps_whole_rare_and_all_extras():
 def test_zero_crop_noop_needs_no_cache_or_tagger():
     plan = launch.LaunchPlan()
     train = ["--max_train_epochs", "10"]
-    staging.plan_views(KREA2, dict(DETAIL_CROPPING=True, DETAIL_PERCENT="0",
+    staging.plan_views(KREA2, dict(DETAIL_CROPPING=False,
                                    RARE_TARGETING=False, VERIFY_CROPS=True), plan, train)
     assert train == ["--max_train_epochs", "10"]
     assert not plan.files and not plan.stages
@@ -747,9 +754,9 @@ def test_single_resolution_batch_rare_only(tmp_path, monkeypatch):
     monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
     _, plan, _, cfg = build(tmp_path, RESOLUTION_STAGING=False, BATCH_SIZE="2",
         FAMILY_PRECISION=launch.PRECISION_LABELS["int8"], VALIDATION_HOLDOUT=False,
-        DETAIL_CROPPING=True, DETAIL_PERCENT="0", RARE_TARGETING=True, RARE_CROP_LEVEL="4")
+        DETAIL_CROPPING=False, RARE_TARGETING=True, RARE_CROP_LEVEL="4")
     assert len(cfg["stages"]) == 1 and cfg["primary_mp"] == 1.
-    assert cfg["active_batch"] == 2 and cfg["rare_crop_policy"] == "additive-v1"
+    assert cfg["active_batch"] == 2 and cfg["rare_crop_policy"] == "additive-v2"
     assert list(cfg["views"]) == ["crop-1"]
 
 
@@ -902,3 +909,41 @@ def test_batched_stage_validation_stays_at_initial_resolution(tmp_path):
     assert cfg["holdout_file"] == str(hfile)
     assert toml.loads(files[active])["general"]["holdout_file"] == hfile.as_posix()
     assert cfg["primary_mp"] == .25 and cfg["active_batch"] == 2
+
+
+@pytest.mark.parametrize("detail,rare,expected", [(False,False,0),(True,False,1),(False,True,4),(True,True,5)])
+def test_independent_additive_crop_selection(monkeypatch, detail, rare, expected):
+    def judge(tagger, threshold, caption, pixels, counts, total):
+        colors = set(pixels.getdata())
+        visible = {tag: .9 for tag, color in zip(counts, colors_by_tag) if color in colors}
+        return dict(caption=caption, dropped=[], visible=visible, score=sum(visible.values()))
+    colors_by_tag = [(255,0,0),(0,255,0),(0,0,255),(255,255,0)]
+    counts = dict(book=1, stripe=1, eye=1, hat=1)
+    image = Image.new("RGB",(100,100))
+    for pos,color in zip(((0,0),(99,0),(0,99),(99,99)),colors_by_tag):
+        image.putpixel(pos,color)
+    monkeypatch.setattr(crops,"judge",judge)
+    picks = crops.choose_additive(image,None,.25,"book, stripe, eye, hat",counts,16,object(),.4,
+                                  detail,rare,True,4)
+    assert len(picks) == expected
+    assert len({tuple(p["box"]) for p in picks}) == len(picks)
+    assert sum(p["kind"] == "detail" for p in picks) == int(detail)
+    assert sum(p["kind"] == "rare" for p in picks) == (4 if rare else 0)
+
+
+def test_additive_v2_audit_preserves_whole_sources():
+    records = [dict(source="wolf.png",mp=.5,source_count=20,exposures=[
+        dict(key="detail",kind="detail"), *(dict(key=f"rare{i}",kind="rare") for i in range(4))]),
+        dict(source="held.png",mp=.5,exposures=[dict(key="heldcrop",kind="detail")])]
+    indexes = {"crop-0.5":dict(detail=1,heldcrop=9,**{f"rare{i}":i+2 for i in range(4)})}
+    extras = staging.additive_crop_exposures(records,indexes,{"wolf","cat"})["crop-0.5"]
+    assert len(extras) == 5 and all(source == "wolf" for source,_ in extras)
+    assert staging.interleave_rare_crops(2,extras,0,42).count(None) == 2
+    assert staging.exposure_budget([dict(mp=.5,epochs=3)],2,{.5:len(extras)}) == (21,21)
+
+
+def test_migrate_dormant_rare_toggle():
+    assert form.migrate_values(KREA2,dict(DETAIL_CROPPING=False,DETAIL_PERCENT="50",RARE_TARGETING=True)) == {
+        "DETAIL_CROPPING":False,"RARE_TARGETING":False}
+    assert form.migrate_values(KREA2,dict(DETAIL_CROPPING=True,DETAIL_PERCENT="0",RARE_TARGETING=True)) == {
+        "DETAIL_CROPPING":False,"RARE_TARGETING":True}

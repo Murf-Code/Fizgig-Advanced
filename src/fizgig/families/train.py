@@ -5777,7 +5777,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   rare_crop_steps=steps_per_epoch - base_steps_per_epoch if crop_clock else 0,
                   steps_per_epoch=steps_per_epoch)), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
-            logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
+            logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · " +
                         (f"{len(rare_exposures.get('crop-' + format(current_stage['mp'], 'g'), ()))} additional crop exposures/epoch"
                          if resolution.get("rare_crop_policy") == "additive-v2" else
                          f"{resolution['percent']:g}% detail crops"))

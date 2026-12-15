@@ -1857,9 +1857,9 @@ function renderStagePreview() {
   const saved=live?rows:S.values[STAGE_PLAN_KEY];
   const reinforceSlot=$("f_STAGE_REINFORCE")?.closest(".training-core-slot");
   if(reinforceSlot)reinforceSlot.hidden=!stageRehearsalEnabled()||!rows.slice(1).some(s=>Number(s.mp)<Number(rows[0].mp));
-  const mix=stageRehearsalMix(stageRehearsalValue(S.values,S.set,!!(readOnly||live)),!!S.values.DETAIL_CROPPING,S.values.DETAIL_PERCENT);
+  const mix=stageRehearsalMix(stageRehearsalValue(S.values,S.set,!!(readOnly||live)),false,0);
   renderStageRehearsal(rows,mix);
-  const sig=JSON.stringify([rows,edit,readOnly,mix,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,S.values.RARE_TARGETING,
+  const sig=JSON.stringify([rows,edit,readOnly,mix,S.values.NETWORK_DIM,S.values.FAMILY_EMA,S.values.BATCH_SIZE,S.values.DETAIL_CROPPING,S.values.RARE_TARGETING,S.values.RARE_CROP_LEVEL,
     live&&[live.active,live.edit,live.pending,live.message,live.edit==null?liveStageProgress(rows,live.active):null]]);
   if(host.dataset.signature===sig)return;
   host.dataset.signature=sig;host.replaceChildren();
@@ -1935,12 +1935,12 @@ function renderStagePreview() {
     const savings=el("div",{class:"resolution-stage-line"});
     if(estimate){
       const {savedPixels,savedTime,hasBatchGain}=estimate;
-      const rareExtra=S.values.DETAIL_CROPPING&&S.values.RARE_TARGETING!==false;
+      const rareExtra=!!(S.values.DETAIL_CROPPING||S.values.RARE_TARGETING);
       savings.append(el("span",{class:"resolution-stage-saving",
-        text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; independent of batch size. Excludes additional rare crops."}),
+        text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; independent of batch size. Excludes additional detail and rare crops."}),
         el("span",{class:"resolution-stage-saving",
         text:hasBatchGain&&savedTime>0?"↓ ~"+savedTime+"% "+(rareExtra?"base training time":"training time"):"",
-        title:"Approximate time saving vs all epochs at Stage 1 MP, batch 1. Batch 2 assumes +15% image throughput; diminishing bonuses cap at +55%. Assumes adequate VRAM; excludes optimizer, fixed overhead, bucket underfill and additional rare crops. Not a measured runtime."}));
+        title:"Approximate time saving vs all epochs at Stage 1 MP, batch 1. Batch 2 assumes +15% image throughput; diminishing bonuses cap at +55%. Assumes adequate VRAM; excludes optimizer, fixed overhead, bucket underfill and additional detail and rare crops. Not a measured runtime."}));
     }
     host.append(el("div",{class:"resolution-stage-line resolution-stage-total"},
       el("strong",{text:total+" epochs · "+rows.length+" stages"}),savings));
@@ -2021,7 +2021,7 @@ function trainingCoreSync(host=$("trainingForm")) {
 // Move the original controls into the switch tiles that own them. The schema
 // still controls visibility, disabled state, persistence and search by key.
 function groupDetailCropControls(body){
-  for(const [ownerKey,fieldKey] of [["DETAIL_CROPPING","DETAIL_PERCENT"],["RARE_TARGETING","RARE_CROP_LEVEL"]]){
+  for(const [ownerKey,fieldKey] of [["RARE_TARGETING","RARE_CROP_LEVEL"]]){
     const owner=body.querySelector('.form-row[data-key="'+ownerKey+'"]');
     const field=body.querySelector('.form-row[data-key="'+fieldKey+'"]');
     if(!owner||!field||owner.contains(field))continue;
@@ -4978,8 +4978,8 @@ function renderFolderTable() {
   const steps = batch <= 1 ? total : Math.ceil(total / batch);
   let line = total ? `${total.toLocaleString()} items an epoch, about ${steps.toLocaleString()} steps/epoch` +
     (batch > 1 ? ` at batch size ${batch}` : "") + "." : "";
-  if (total && S.values.DETAIL_CROPPING && S.values.RARE_TARGETING !== false)
-    line += " Rare crop steps are additional; exact total after crop preparation.";
+  if (total && (S.values.DETAIL_CROPPING || S.values.RARE_TARGETING))
+    line += " Base dataset only; additional crop steps counted after crop preparation.";
   if (warns.length) line = (line ? line + " " : "") + warns.join(" ");
   if (note) note.textContent = line;
   if (keep) {
@@ -7313,7 +7313,7 @@ function runSummary() {
   }
   if($("trainingSummaryEmpty"))$("trainingSummaryEmpty").hidden=true;
   const v = r.values, p = r.progress || {}, s = S.stats || {};
-  const current = (v.FAPS_PROGRESSIVE || v.RESOLUTION_STAGING || v.DETAIL_CROPPING) && r.progressive_step;
+  const current = (v.FAPS_PROGRESSIVE || v.RESOLUTION_STAGING || v.DETAIL_CROPPING || v.RARE_TARGETING) && r.progressive_step;
   const live = r.running || ["starting", "running", "pausing"].includes(r.state);
   const dur = (sec) => { sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
     return h ? `${h}h ${m}m` : `${m}m ${sec % 60}s`; };
