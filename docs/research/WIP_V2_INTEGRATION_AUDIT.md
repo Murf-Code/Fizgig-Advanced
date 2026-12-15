@@ -58,3 +58,7 @@ All 78 FaPS changed files exist on WIP v2; intentional differences retain newer 
 ## Qualification
 
 Forge restored-file CPU workflow 49499893612 passed. Subsequent integrated runs exposed an undefined crop callback name and stale CPU/browser fixtures for captioner isolation, stage graph helpers, caption workspace, validation grouping and PureSOAP transport metadata. This change addresses those specific findings while preserving the relevant behavior checks. Full branch audit is triggered by this ledger; results must be inspected before declaring the migration qualified. GPU qualification is separate and remains unperformed here.
+
+## Follow-up regression repair
+
+Commit `4385139` repairs the preview multiplier fallback (resolve only when strength/slider rendering actually needs it) and updates the extracted replay, optimizer switching, Polaris argument, PureSOAP, and five JavaScript regression harnesses for the integrated interfaces. The replay harness uses the real finite-tensor check, the explicit guard policy retains native bitwise parity, and a separate test exercises the fresh permutation policy and checkpoint/legacy restoration. Existing regression assertions are retained or adjusted to match the intentional staged/prepared-crop UI behavior. The prior failed jobs must be superseded by successful runs on this revision before qualification; GPU verification remains separate.
