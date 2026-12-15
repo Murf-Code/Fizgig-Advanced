@@ -595,6 +595,32 @@ const spec={kind:"flow",window:true,native_shift:1,bucket_step:16,shift:{default
     }finally{await hoverPage.close();}
   }
 
+  // Only Setup's settings search has a tight halo; hovering Start never lights it.
+  {
+    const searchPage=await browser.newPage({viewport:{width:1000,height:600},reducedMotion:"no-preference"});
+    try{
+      await searchPage.setContent('<style>'+css+'</style><style>body{display:block!important;padding:20px;height:auto!important} #tab-training{display:block!important} .search-fixture{position:relative;width:800px;height:400px} .search-fixture input{position:absolute;width:180px!important;height:42px!important;border:1px solid #555;background-color:#262235} #trainingSettingSearch{left:80px;top:80px} #otherSearch{left:400px;top:80px} #btnStart{position:absolute;left:80px;top:128px;width:180px;height:32px}</style><section id="tab-training" class="active"><div class="search-fixture"><input id="trainingSettingSearch" type="search"><input id="otherSearch" type="search"><button id="btnStart">Start</button></div></section>');
+      await searchPage.addScriptTag({content:slice("function installFieldProximityBorders(","// Shared choice picker.")});
+      const setup=searchPage.locator("#trainingSettingSearch"),other=searchPage.locator("#otherSearch");
+      const box=await setup.boundingBox(),otherBox=await other.boundingBox();
+      const paint=()=>searchPage.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const lit=n=>n.evaluate(e=>e.classList.contains("fg-field-proximity"));
+      await searchPage.mouse.move(box.x-30,box.y+box.height/2);await paint();
+      assert.equal(await lit(setup),false);
+      await searchPage.mouse.move(box.x-6,box.y+box.height/2);await paint();
+      assert.equal(await lit(setup),true);
+      await setup.hover();await paint();
+      assert.equal(await setup.evaluate(e=>e.style.getPropertyValue("--fg-near-alpha")),"100%");
+      const start=await searchPage.locator("#btnStart").boundingBox();
+      await searchPage.mouse.move(start.x+start.width/2,start.y+2);await paint();
+      assert.equal(await lit(setup),false,"Start hover must not activate Setup search");
+      await searchPage.mouse.click(start.x+start.width/2,start.y+2);await paint();
+      assert.equal(await lit(setup),false);
+      await searchPage.mouse.move(otherBox.x-30,otherBox.y+otherBox.height/2);await paint();
+      assert.equal(await lit(other),true,"Other searches retain the standard 60px halo");
+    }finally{await searchPage.close();}
+  }
+
   // Caption Workbench opts out while an adjacent field in another tab keeps
   // the same pointer-driven styling. Caption dialogs live outside the tab.
   {

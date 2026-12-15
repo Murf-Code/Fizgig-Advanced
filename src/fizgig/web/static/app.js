@@ -40,7 +40,7 @@ function installFieldProximityBorders(doc) {
   const selector='input:not([type]),input:is([type="text"],[type="number"],[type="password"],[type="search"],[type="email"],[type="url"],[type="tel"],[type="date"],[type="time"],[type="datetime-local"]),select,textarea,'+metricSelector+','+actionSelector;
   // Caption Workbench and its portaled dialogs retain their own field styling.
   const excludedScope="#tab-captions,.caption-settings-backdrop,.caption-removal-backdrop,[inert]";
-  const range=60, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
+  const range=60, setupSearchRange=12, offsets=Array.from({length:9},(_,i)=>(i-4)*15);
   const active=new Set();
   let frame=0, point=null;
   const props=["--fg-near-x","--fg-near-y","--fg-near-alpha","--fg-near-fill","--fg-near-image","--fg-near-size","--fg-near-position","--fg-near-repeat","--fg-near-origin","--fg-near-base"];
@@ -60,11 +60,15 @@ function installFieldProximityBorders(doc) {
       if(field&&!field.matches(":disabled,[readonly],[aria-disabled=true],:focus")&&!field.closest(excludedScope)&&field.getClientRects().length)found.add(field);
     }
     const next=new Set(), pending=[];
+    const overStart=!!doc.elementFromPoint(x,y)?.closest("#btnStart");
     // Read layout and styles first, then write, avoiding interleaved reflows.
     for(const field of found){
       const r=field.getBoundingClientRect();
       const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));
-      if(d>=range)continue;
+      // Only Setup settings search uses a smaller halo; Start must not light it up.
+      const setupSearch=field.id==="trainingSettingSearch";
+      const fieldRange=setupSearch?setupSearchRange:range;
+      if(d>=fieldRange||(setupSearch&&overStart))continue;
       let style=null;
       if(!active.has(field)){
         const s=win.getComputedStyle(field);
@@ -74,10 +78,10 @@ function installFieldProximityBorders(doc) {
           : "linear-gradient("+s.borderTopColor+","+s.borderTopColor+")";
         style=[s.backgroundColor,s.backgroundImage==="none"?"linear-gradient(transparent,transparent)":s.backgroundImage,s.backgroundSize,s.backgroundPosition,s.backgroundRepeat,s.backgroundOrigin,base];
       }
-      next.add(field);pending.push({field,r,d,style});
+      next.add(field);pending.push({field,r,d,style,fieldRange});
     }
     for(const field of active)if(!next.has(field))reset(field);
-    for(const {field,r,d,style} of pending){
+    for(const {field,r,d,style,fieldRange} of pending){
       if(style){
         for(let i=0;i<style.length;i++)field.style.setProperty(props[i+3],style[i]);
         field.classList.add("fg-field-proximity");
@@ -85,7 +89,7 @@ function installFieldProximityBorders(doc) {
       field.style.setProperty(props[0],(x-r.left)+"px");
       field.style.setProperty(props[1],(y-r.top)+"px");
       // Read-only training metrics use the same pointer-local effect at half strength.
-      field.style.setProperty(props[2],((field.matches(metricSelector)?50:100)*Math.max(0,1-d/range))+"%");
+      field.style.setProperty(props[2],((field.matches(metricSelector)?50:100)*Math.max(0,1-d/fieldRange))+"%");
       active.add(field);
     }
   }
