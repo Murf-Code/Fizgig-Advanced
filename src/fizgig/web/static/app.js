@@ -18760,6 +18760,18 @@ function studioTagFrequencies(items){
   }
   return [...counts].sort((a,b)=>b[1]-a[1]);
 }
+function studioAllTagsForImages(items,datasetIndex){
+  const dataset=S.cap.items, rev=S.cap.studioRevision||0, delimiter=S.cap.studioDelimiter||",";
+  // The renderer receives only filtered/sorted views of this dataset.
+  if(items.length===dataset.length){S.cap.studioScopedTagIndex=null;return datasetIndex;}
+  const scope=S.cap.studioScopedTagIndex;
+  if(scope?.dataset===dataset&&scope.rev===rev&&scope.delimiter===delimiter&&
+     scope.members.size===items.length&&items.every(it=>scope.members.has(it)))
+    return scope.sorted;
+  const sorted=studioTagFrequencies(items);
+  S.cap.studioScopedTagIndex={dataset,rev,delimiter,members:new Set(items),sorted};
+  return sorted;
+}
 function studioLiveSummary(status){
   if(!status||!status.attention)return "Live dataset updates: edits refresh at epoch boundaries; newly added images join compatible fixed-size buckets.";
   const parts=[];
@@ -21617,7 +21629,7 @@ function renderCaptionStudio(host,items,ext){
     S.cap.studioTokenCounts.items===S.cap.items&&S.cap.studioTokenCounts.rev===rev?
     S.cap.studioTokenCounts.counts:new Map();
   const tokenNumber=tag=>tokenMap.get(tag.toLowerCase())??Number.POSITIVE_INFINITY;
-  const sorted=[...tagIndex.sorted].sort((a,b)=>sorting==="alpha"?a[0].localeCompare(b[0]):
+  const sorted=[...(S.cap.studioAllTagsDataset===true?tagIndex.sorted:studioAllTagsForImages(items,tagIndex.sorted))].sort((a,b)=>sorting==="alpha"?a[0].localeCompare(b[0]):
     sorting==="alpha-desc"?b[0].localeCompare(a[0]):
     sorting==="frequency-asc"?a[1]-b[1]||a[0].localeCompare(b[0]):
     sorting==="token-asc"?tokenNumber(a[0])-tokenNumber(b[0])||a[0].localeCompare(b[0]):
@@ -21733,9 +21745,10 @@ function renderCaptionStudio(host,items,ext){
   // size-contained spacers, recycling only rows near the visible viewport.
   let matchedTagRows=[],tagRowHeight=29,tagWindowFrame=0,tagQueryFrame=0,tagResizeObserver=null;
   let displayedTagQuery=null,pendingTagScroll=null;
-  // Image filtering rebuilds Tags but no longer changes the All Tags index.
-  // Scope the saved position to the dataset, tag search and sort, not images.
-  const tagScrollKey=()=>JSON.stringify([captionMapKey(ext),sorting,displayedTagQuery]);
+  // Keep scroll restoration across gallery rebuilds. A different tag scope
+  // has a different row list, so never restore the other scope's position.
+  const tagScope=S.cap.studioAllTagsDataset===true;
+  const tagScrollKey=()=>JSON.stringify([captionMapKey(ext),sorting,displayedTagQuery,tagScope]);
   const rememberTagScroll=()=>{
     if(pendingTagScroll!==null||displayedTagQuery===null||
        !index.isConnected||!index.clientWidth||!index.clientHeight)return;
@@ -21884,10 +21897,19 @@ function renderCaptionStudio(host,items,ext){
     const url=URL.createObjectURL(new Blob([txt],{type:"text/plain;charset=utf-8"}));
     const a=document.createElement("a");a.href=url;a.download="fizgig_captions.txt";a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
   });
+  const scopeButton=btn(tagScope?"Dataset":"Filtered",()=>{
+    rememberTagScroll();
+    S.cap.studioAllTagsDataset=!tagScope;
+    renderCaptions();
+  });
+  scopeButton.type="button";
+  scopeButton.title=tagScope?"Show tags from filtered images":"Show tags from the entire dataset";
+  scopeButton.setAttribute("aria-label","Show tags from the entire dataset");
+  scopeButton.setAttribute("aria-pressed",String(tagScope));
   right.append(el("div",{class:"studio-tag-search-wrap"},
     decorateStudioField(indexSearch,"search","Clear tag search").wrap),
     el("div",{class:"studio-tag-sort"},sortSelect,sortDirection),
-    explore,tagCount);
+    explore,el("div",{class:"studio-tag-scope-row"},tagCount,scopeButton));
   drawExplore();
   const bulk=el("div",{class:"studio-bulk"});
   // One backend mutation path for inline TagBench actions and legacy batch tools.
