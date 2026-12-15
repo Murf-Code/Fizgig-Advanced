@@ -768,3 +768,73 @@ def test_batched_crop_source_aliases_and_subfolder_audit():
     assert batch["_resolution_crop_keys"] == ["fox/wolf", "fox/fgrare_a"]
     assert batch["item_te_paths"] == ["primary", "variant"]
     assert batch["_concept_views"] == [("fox/wolf", "crop", .5), ("fox/wolf", "crop:fox/fgrare_a", .5)]
+
+
+@pytest.mark.parametrize("percent", [0, 100])
+def test_cpu_native_batched_rare_crop_training(tmp_path, monkeypatch, percent):
+    """Run actual cache -> trainer -> optimizer -> source loss logging, not only the planner."""
+    import dataclasses
+    from collections import Counter
+    import torch
+    from safetensors.torch import load_file, save_file
+    from test_save_stop import _CpuTorch, TinyDriver
+    from fizgig.families import cache, train, registry
+
+    desc = dataclasses.replace(registry.FAMILIES["zimage"],
+                               driver=f"{TinyDriver.__module__}:TinyDriver", batch_training=True)
+    monkeypatch.setitem(registry.FAMILIES, "zimage", desc)
+    monkeypatch.setattr(train, "torch", _CpuTorch("torch"))
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda *a, **k: None)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda *a, **k: 0)
+
+    configs = {}
+    for name, keys, batch in (("whole", ("wolf", "cat", "fox"), 2),
+                               ("crop", ("wolf", "cat", "fox", "fgrare_a"), 1)):
+        images = tmp_path / name
+        images.mkdir()
+        for i, key in enumerate(keys):
+            Image.new("RGB", (64, 64), (20 + i * 40, 50, 100)).save(images / (key + ".png"))
+            (images / (key + ".txt")).write_text("book, " + key)
+        folder = tmp_path / (name + "-cache")
+        cfg_path = tmp_path / (name + ".toml")
+        cfg_path.write_text(f'[general]\nresolution = [64, 64]\nbatch_size = {batch}\ncaption_extension = ".txt"\n'
+                            f'[[datasets]]\nimage_directory = "{images.as_posix()}"\ncache_directory = "{folder.as_posix()}"\n')
+        for kind in ("latents", "text"):
+            monkeypatch.setattr(sys, "argv", ["cache", "--family", "zimage", "--stage", kind,
+                                              "--dataset_config", str(cfg_path), "--model", "x", "--device", "cpu"])
+            cache.main()
+        for file in folder.glob("*.safetensors"):
+            save_file(load_file(file), file, metadata={"vae_encoder": "sha256:test", "text_encoder": "sha256:test"})
+        configs[name] = str(cfg_path)
+    monkeypatch.setitem(registry.FAMILIES, "krea2", dataclasses.replace(desc, key="krea2"))
+    path = tmp_path / "views.json"
+    cfg = dict(stages=[dict(mp=.25, epochs=2, optimizer="Inherit")], percent=percent, reinforce=0,
+               views={"crop-0.25": configs["crop"]}, initial_batch=2, active_batch=2, primary_mp=.25,
+               rare_crop_policy="additive-v1", rare_crop_level=2, concept_loss=True)
+    path.write_text(json.dumps(cfg))
+    path.with_suffix(".audit.json").write_text(json.dumps([
+        dict(source="wolf.png", mp=.25, source_count=8, visible={"book": .9},
+             tag_counts={"book": 2}, variants=[dict(key="fgrare_a", visible={"hat": .9}, tag_counts={"hat": 2})]),
+        dict(source="cat.png", mp=.25, source_count=8, visible={}, tag_counts={}),
+        dict(source="fox.png", mp=.25, source_count=8, visible={}, tag_counts={}),
+    ]))
+    observed = []
+    original_read = staging.read_batched_crop
+    def read(entry, mp):
+        batch = original_read(entry, mp)
+        observed.append((list(entry[2]), int(batch["latents"].shape[0])))
+        return batch
+    monkeypatch.setattr(staging, "read_batched_crop", read)
+    out = str(tmp_path / "out")
+    train.train_family("krea2", "x", configs["whole"], out, "test",
+        network_dim=4, network_alpha=4, optimizer_type="polaris_me", learning_rate=.02,
+        max_train_epochs=2, compile_blocks="off", lr_scheduler="constant",
+        resolution_plan=str(path), save_state=True, seed=7, ema_decay=0.,
+        log_per_image_loss=True, per_image_lr=True)
+    assert len(observed) == 6
+    assert all(len(rows) == n <= 2 for rows, n in observed)
+    expected = Counter([("wolf", None), ("wolf", "wolf"), ("wolf", "fgrare_a"),
+                        ("cat", "cat" if percent else None), ("fox", "fox" if percent else None)])
+    for offset in (0, 3):
+        assert Counter(pair for rows, _ in observed[offset:offset+3] for pair in rows) == expected
+    assert step_log.read(step_log.loss_path(out, "test"))["steps"] == 6
