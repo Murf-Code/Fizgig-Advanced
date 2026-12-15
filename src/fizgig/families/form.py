@@ -183,7 +183,7 @@ DEFAULTS = {
     "FAMILY_MP_MANUAL": False, "FAMILY_MP_FACECROPS_FIRST": True, "FAMILY_SUBJECT_KIND": "From its captions", "FAMILY_SUBJECT_KIND2": "From its captions",
     "FAMILY_SUBJECT_KIND3": "From its captions", "FAMILY_SUBJECT_KIND4": "From its captions",
     "RESOLUTION_STAGING": False, "RESOLUTION_STAGES": "2", "STAGE_REINFORCE": "0",
-    "DETAIL_CROPPING": False, "DETAIL_PERCENT": "50", "RARE_TARGETING": True, "VERIFY_CROPS": True, "CONCEPT_LOSS": False,
+    "DETAIL_CROPPING": False, "DETAIL_PERCENT": "50", "RARE_TARGETING": True, "RARE_CROP_LEVEL": "1", "VERIFY_CROPS": True, "CONCEPT_LOSS": False,
     "STAGE2_OPTIMIZER": "Inherit", "STAGE3_OPTIMIZER": "Inherit",
     "STAGE2_MP": "", "STAGE3_MP": "", "STAGE2_EPOCHS": "", "STAGE3_EPOCHS": "",
     "SAVE_STATE_ON_TRAIN_END": True, "KEEP_LAST_N_STATES": "2", "KREA2_LOSS_WATCH": False,
@@ -674,7 +674,10 @@ def form(desc):
                  "Replace a share of whole-image steps with closer views. Works at a single resolution too. "
                  "Originals stay untouched. Use batch 1 and ordinary buckets."),
             _row("RARE_TARGETING", "Prioritize rare tags", "check",
-                 "Rank five crop positions by visible tags and how seldom they occur. Requires JTP-3 or WD in Crop Tool."),
+                 "Select crops by verified tag rarity. Requires JTP-3 or WD in Crop Tool."),
+            _row("RARE_CROP_LEVEL", "Rare crop coverage", "choice",
+                 "1 = original five-position, single-crop selection. 2–4 = up to that many distinct crops per image and resolution, using additional grid positions to cover rare tags (up to 25% of sources). More cache preparation, same training steps; variants rotate within Detail crops (%).",
+                 choices=["1", "2", "3", "4"]),
             _row("VERIFY_CROPS", "Verify crop captions", "check",
                  "Use the Crop Tool tagger to remove low-confidence tags from crop copies. Prose stays unchanged."),
             _row("CONCEPT_LOSS", "Concept Loss (experimental)", "check",
@@ -696,7 +699,7 @@ def form(desc):
     TILES = ("KREA2_LOSS_WATCH", "RESOLUTION_STAGING", "DETAIL_CROPPING", "RARE_TARGETING", "VERIFY_CROPS", "CONCEPT_LOSS", "KREA2_PER_IMAGE_LR", "KREA2_WARMUP_LOOK", "KREA2_AUTO_RECAPTION", "FAMILY_FAST_ID",
              "FAMILY_TRAINING_ADAPTER")
     UNDER = ("RESOLUTION_STAGES", "STAGE2_MP", "STAGE2_EPOCHS", "STAGE2_OPTIMIZER", "STAGE3_MP",
-             "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE", "DETAIL_PERCENT", "RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
+             "STAGE3_EPOCHS", "STAGE3_OPTIMIZER", "STAGE_REINFORCE", "DETAIL_PERCENT", "RARE_CROP_LEVEL", "RECAPTION_FIRST", "RECAPTION_SECOND")      # Auto-recaption's pickers, straight under the tiles
     params = ([r for r in params if not (r and r["key"] in TILES + UNDER)] + [r for r in params if r and r["key"] in TILES]
               + [r for r in params if r and r["key"] in UNDER])
     add("params", "Training Parameters", "training", params)
@@ -2112,9 +2115,13 @@ def state(desc, values, image_folder="", captioner="", speed_file=False, checkpo
         if kind != "standard":
             hidden.update(("RESOLUTION_STAGING", "DETAIL_CROPPING"))
         if kind != "standard" or not values.get("DETAIL_CROPPING"):
-            hidden.update(("DETAIL_PERCENT", "VERIFY_CROPS", "RARE_TARGETING", "CONCEPT_LOSS"))
+            hidden.update(("DETAIL_PERCENT", "VERIFY_CROPS", "RARE_TARGETING", "RARE_CROP_LEVEL", "CONCEPT_LOSS"))
         elif not (values.get("RARE_TARGETING", True) or values.get("VERIFY_CROPS", True)):
             hidden.add("CONCEPT_LOSS")
+        if not values.get("RARE_TARGETING", True):
+            hidden.add("RARE_CROP_LEVEL")
+        elif kind == "standard" and values.get("DETAIL_CROPPING"):
+            notes["RARE_CROP_LEVEL"] = "Up to " + str(values.get("RARE_CROP_LEVEL") or "1") + " crops per source/MP · same training steps"
         enabled = kind == "standard" and values.get("RESOLUTION_STAGING")
         if not enabled:
             hidden.update(("RESOLUTION_STAGES", "STAGE_REINFORCE"))

@@ -582,3 +582,44 @@ def test_recover_stage_schedule_from_checkpoint_preserves_valid_edits():
 def test_recover_legacy_stage_schedule_without_explicit_rows():
     header = {"epoch": 4, "resolution_recipe": {"stages": staging.schedule(BASE)}}
     assert staging.recover_stage_values(BASE, header) == BASE
+
+
+def test_rare_crop_coverage_preserves_legacy_and_adds_distinct_tags(monkeypatch):
+    def judge(tagger, threshold, caption, pixels, counts, total):
+        colors = set(pixels.getdata())
+        visible = {tag: .9 for tag, color in (("book", (255, 0, 0)), ("stripe", (0, 255, 0)),
+                                              ("eye", (0, 0, 255))) if color in colors}
+        return dict(caption=caption, dropped=[], visible=visible,
+                    score=sum(v / counts[k] for k, v in visible.items()))
+    monkeypatch.setattr(crops, "judge", judge)
+    image = Image.new("RGB", (100, 100))
+    for pos, color in [((0, 0), (255, 0, 0)), ((99, 0), (0, 255, 0)), ((99, 99), (0, 0, 255))]:
+        image.putpixel(pos, color)
+    args = image, None, .25, "book, stripe, eye", dict(book=1, stripe=2, eye=3), 16, object(), .4, True, True
+    old = crops.choose(*args)
+    assert crops.choose_variants(*args, 1) == [old]
+    expanded = crops.choose_variants(*args, 4)
+    assert expanded[0] == old
+    assert len(expanded) == 3
+    assert set().union(*(set(p["visible"]) for p in expanded)) == {"book", "stripe", "eye"}
+    assert crops.choose_variants(*args, 2) == expanded[:2]
+
+
+def test_variant_rotation_and_source_identity():
+    records = [{"source": "wolf.png", "mp": .5, "variants": [{"key": "fgrare_a"}, {"key": "fgrare_b"}]}]
+    indexes = {"crop-0.5": {"wolf": 1, "fgrare_a": 2, "fgrare_b": 3}}
+    variants = staging.crop_variant_index(records, indexes)
+    sequence = [staging.rotated_crop_key(variants, "crop-0.5", "wolf", e, 42) for e in range(6)]
+    assert set(sequence[:3]) == set(indexes["crop-0.5"])
+    assert sequence[:3] == sequence[3:]
+    assert staging.rotated_crop_key(variants, "whole-0.5", "wolf", 1, 42) == "wolf"
+    with pytest.raises(ValueError, match="Missing or ambiguous rare crop cache"):
+        staging.crop_variant_index(records, {"crop-0.5": {"wolf": 1}})
+    assert not staging.crop_variant_index(records, {"crop-0.5": {"fgrare_a": 2}})
+
+
+def test_rare_crop_coverage_plan(tmp_path, monkeypatch):
+    monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
+    _, _, _, cfg = build(tmp_path, DETAIL_CROPPING=True, RARE_CROP_LEVEL="4")
+    assert cfg["rare_crop_level"] == 4
+    assert len(cfg["views"]) == 3

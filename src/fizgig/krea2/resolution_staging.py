@@ -325,6 +325,13 @@ def plan_views(desc, inputs, plan, train):
     cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=bool(inputs.get("RARE_TARGETING", True)),
                verify=bool(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
     cfg["concept_loss"] = bool(crops and (cfg["rare"] or cfg["verify"]) and inputs.get("CONCEPT_LOSS"))
+    if crops and cfg["rare"]:
+        level = int(inputs.get("RARE_CROP_LEVEL") or 1)
+        if not 1 <= level <= 4:
+            raise ValueError("Rare crop coverage must be between 1 and 4.")
+        if level > 1:
+            # The absent field is the exact legacy level-1 recipe, including old resumes.
+            cfg["rare_crop_level"] = level
     total = sum(s["epochs"] for s in stages)
     # Only the web process runner understands a staged cache handoff. Existing
     # direct/desktop launches keep their eager-cache behavior.
@@ -451,6 +458,35 @@ def index_view(group):
                 continue  # repeated visits to the same cached image are valid
             index[key] = manager, idx
     return index
+
+
+def crop_variant_index(records, view_indices):
+    """Join audited variants to their original source and actual cached view."""
+    from pathlib import Path
+    result = {}
+    for row in records:
+        view = f"crop-{float(row['mp']):g}"
+        original = Path(row["source"]).stem
+        index = view_indices.get(view, {})
+        if original not in index:
+            continue  # e.g. a held-out source never enters the training sampler
+        keys = [original] + [v["key"] for v in row.get("variants", [])]
+        if len(keys) != len(set(keys)) or any(k not in index for k in keys):
+            raise ValueError(f"Missing or ambiguous rare crop cache for {original!r}. Rebuild the crop cache.")
+        if (view, original) in result:
+            raise ValueError(f"Ambiguous rare crop source {original!r}. Use unique stems.")
+        result[view, original] = keys
+    return result
+
+
+def rotated_crop_key(variants, view, source, epoch, seed):
+    """Cycle variants without creating additional source visits or altering the crop share."""
+    import random
+    keys = variants.get((view, source), [source])
+    if len(keys) == 1:
+        return source
+    offset = random.Random(f"{seed}:{view}:{source}").randrange(len(keys))
+    return keys[(epoch + offset) % len(keys)]
 
 
 def select_view(cfg, stage, epoch, step, seed):

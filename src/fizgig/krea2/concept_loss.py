@@ -25,12 +25,17 @@ def summarize(rows, tags, stage):
         if s == stage:
             cells[mp, band, view, key].append(loss)
     means = {k: sum(v) / len(v) for k, v in cells.items()}
+    # Combine alternate crop observations per source for peer references,
+    # but retain each crop's own comparison and verified tags.
+    pool = defaultdict(list)
+    for (mp, band, view, key), values in cells.items():
+        pool[mp, band, view.split(":", 1)[0], key].extend(values)
     peers = defaultdict(dict)
-    for (mp, band, view, key), value in means.items():
-        peers[mp, band, view][key] = value
+    for (mp, band, view, key), values in pool.items():
+        peers[mp, band, view][key] = sum(values) / len(values)
     pairs = defaultdict(list)
     for (mp, band, view, key), crop in means.items():
-        if view != "crop" or (mp, band, "whole", key) not in means:
+        if view.split(":", 1)[0] != "crop" or (mp, band, "whole", key) not in means:
             continue
         whole = means[mp, band, "whole", key]
         c = [v for k, v in peers[mp, band, "crop"].items() if k != key]
@@ -41,16 +46,19 @@ def summarize(rows, tags, stage):
         if min(cb, wb, whole) <= 1e-12:
             continue
         ratio = (crop / cb) / (whole / wb)
-        pairs[key, mp].append(dict(band=band, whole=whole, crop=crop,
-                                   relative_ratio=ratio))
-    images, groups = [], defaultdict(dict)
-    for (key, mp), bands in sorted(pairs.items()):
+        pairs[key, mp, view].append(dict(band=band, whole=whole, crop=crop,
+                                         relative_ratio=ratio))
+    images, groups = [], defaultdict(lambda: defaultdict(list))
+    for (key, mp, view), bands in sorted(pairs.items()):
         ratio = median(b["relative_ratio"] for b in bands)
-        images.append(dict(source=key, mp=mp, bands=bands, relative_ratio=ratio))
-        for tag in tags.get((key, mp), ()):
-            groups[tag, mp][key] = ratio
+        identity = (key, mp) if view == "crop" else (key, mp, view)
+        images.append(dict(source=key, mp=mp, bands=bands, relative_ratio=ratio,
+                           **({"view": view} if view != "crop" else {})))
+        for tag in tags.get(identity, ()):
+            groups[tag, mp][key].append((identity, ratio))
     output, weights = [], {}
-    for (tag, mp), sources in sorted(groups.items()):
+    for (tag, mp), variants in sorted(groups.items()):
+        sources = {key: median(v for _, v in values) for key, values in variants.items()}
         ratio = median(sources.values())
         consistent = sum(v >= 1.15 for v in sources.values())
         eligible = (len(sources) >= MIN_SOURCES and ratio >= 1.25
@@ -60,7 +68,9 @@ def summarize(rows, tags, stage):
         if eligible:
             for key, value in sources.items():
                 if value >= 1.15:
-                    weights[key, mp] = BOOST
+                    for identity, variant_ratio in variants[key]:
+                        if variant_ratio >= 1.15:
+                            weights[identity] = BOOST
     return images, output, weights
 
 
@@ -69,7 +79,7 @@ def difficulty_scores(rows, stage):
     cells = defaultdict(list)
     for epoch, s, key, view, mp, band, loss in rows:
         if s == stage and math.isfinite(loss) and loss >= 0:
-            cells[mp, view, band, key].append(loss)
+            cells[mp, view.split(":", 1)[0], band, key].append(loss)
     peers = defaultdict(dict)
     for (mp, view, band, key), values in cells.items():
         peers[mp, view, band][key] = sum(values) / len(values)
@@ -118,6 +128,12 @@ def audit_tags(records):
         if (key, mp) in tags:
             raise ValueError("Ambiguous crop audit source: " + key)
         tags[key, mp] = chosen
+        for variant in row.get("variants", []):
+            # Keep the weighting policy unchanged (2–15%); crop coverage
+            # itself may include rarer or more frequent tags up to 25%.
+            tags[key, mp, "crop:" + variant["key"]] = {
+                tag for tag in variant.get("visible", {})
+                if 2 <= variant.get("tag_counts", {}).get(tag, 0) <= limit}
     return tags
 
 
@@ -155,9 +171,10 @@ class ConceptWatch:
 
     def multiplier(self, key, view, mp, base):
         # Do not override existing throttling, warm-up, exclusion or boosts.
-        if view != "crop" or abs(base - 1.) > 1e-8:
+        if view.split(":", 1)[0] != "crop" or abs(base - 1.) > 1e-8:
             return base
-        return base * self.weights.get((key, mp), 1.)
+        identity = (key, mp) if view == "crop" else (key, mp, view)
+        return base * self.weights.get(identity, 1.)
 
     def boundary(self, epoch, *, complete=True):
         if complete:
@@ -172,8 +189,9 @@ class ConceptWatch:
                       difficulty_cohort=self.difficulty_cohort, difficulty=difficulty,
                       method="observational; same stage/MP/timestep band; peer normalized",
                       images=images, groups=groups, rows=self.rows,
-                      next_crop_weights=[dict(source=k, mp=mp, multiplier=v)
-                                         for (k, mp), v in sorted(self.weights.items())])
+                      next_crop_weights=[dict(source=identity[0], mp=identity[1], multiplier=v,
+                                              **({"view": identity[2]} if len(identity) > 2 else {}))
+                                         for identity, v in sorted(self.weights.items())])
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
         os.replace(tmp, self.path)

@@ -235,6 +235,8 @@ def _batch_key(batch, i):
     keys = batch.get("item_keys") if isinstance(batch, dict) else None
     key = tuple(str(k) for k in keys) if keys else ("#", str(i))
     # Low and full-size copies can have identical image keys, but are not the same training input.
+    if isinstance(batch, dict) and batch.get("_resolution_crop_key"):
+        return ("#rare-crop", batch["_resolution_crop_key"], *key)
     return ("#low-resolution", *key) if isinstance(batch, dict) and batch.get("_fizgig_resume_stage") == "low" else key
 
 
@@ -2499,7 +2501,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if stage_active_optimizer is None and _reg_meta.get("stage_optimizer"):
             optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
             optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
-        view_indices = {}
+        view_indices, crop_variants = {}, {}
         for name, path in resolution["views"].items():
             bp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(path),
                                                                  argparse.Namespace(), architecture=arch)
@@ -2508,6 +2510,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             _validate_krea2_cache(alternate)
             view_indices[name] = staging.index_view(alternate)
             logger.info(f"[resolution] {name} ready · {len(view_indices[name])} images")
+        if resolution.get("rare_crop_level", 1) > 1:
+            audit_path = os.path.splitext(resolution_plan)[0] + ".audit.json"
+            with open(audit_path, encoding="utf-8") as handle:
+                crop_variants = staging.crop_variant_index(json.load(handle), view_indices)
+            logger.info("[resolution] %d additional rare crop variants · unchanged steps per epoch",
+                        sum(len(keys) - 1 for keys in crop_variants.values()))
     elif _reg_meta.get("resolution_recipe"):
         raise ValueError("Resume with the original resolution and crop options enabled.")
     switched_optimizer = _reg_meta.get("stage_optimizer")
@@ -5381,15 +5389,24 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             if resolution:
                 view = staging.select_view(resolution, current_stage, epoch, i, seed)
                 key = batch["item_keys"][0]
+                crop_key = key
                 if view and not key.startswith("reg:"):
-                    if key not in view_indices[view]:
-                        raise ValueError(f"Missing {view} cache for {key}. Rebuild the dataset cache.")
-                    manager, index = view_indices[view][key]
+                    if view.startswith("crop-"):
+                        crop_key = staging.rotated_crop_key(crop_variants, view, key, epoch, seed)
+                    if crop_key not in view_indices[view]:
+                        raise ValueError(f"Missing {view} cache for {crop_key}. Rebuild the dataset cache.")
+                    manager, index = view_indices[view][crop_key]
                     manager.epoch = epoch + 1
                     batch = manager[index]
+                    if crop_key != key:
+                        # Keep the source identity for per-image LR and source counts;
+                        # retain the exact view key for resume and concept attribution.
+                        batch = dict(batch, item_keys=[key], _resolution_crop_key=crop_key)
                 if concept_watch is not None and not key.startswith("reg:"):
                     name = view or f"whole-{resolution['stages'][0]['mp']:g}"
                     kind, mp = name.split("-", 1)
+                    if crop_key != key:
+                        kind = "crop:" + crop_key
                     batch = dict(batch, _concept_view=(str(key), kind, float(mp)))
             yield i, batch, None
         sn = share_now[0]

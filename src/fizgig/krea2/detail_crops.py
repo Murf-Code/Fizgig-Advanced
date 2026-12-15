@@ -1,5 +1,6 @@
 """Prepare separate, inspectable crop images and captions without modifying originals."""
-from collections import Counter
+from collections import Counter, defaultdict
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -37,6 +38,67 @@ def choose(image, mask, ratio, caption, counts, total, tagger, threshold, rare, 
     return best or dict(box=(0, 0, *image.size), caption=caption, fallback=True)
 
 
+def choose_variants(image, mask, ratio, caption, counts, total, tagger, threshold, rare, verify, level=1):
+    """Retain the exact old winner, then greedily cover distinct rare tags.
+
+    Each added crop must contain a vision-verified, original-caption tag
+    absent from all retained crops. Level 1 performs the old five-position
+    search only. Higher levels use a 5x5 overlapping grid.
+    """
+    first = choose(image, mask, ratio, caption, counts, total, tagger, threshold, rare, verify)
+    selected = [first]
+    if level <= 1 or not rare or tagger is None or first.get("fallback"):
+        return selected
+    limit = max(1, int(total * .25))
+    def eligible(result):
+        return {k: v for k, v in result.get("visible", {}).items() if 1 <= counts.get(k, 0) <= limit}
+    covered = set(eligible(first))
+    x0, y0, x1, y1 = first["box"]
+    w, h = x1 - x0, y1 - y0
+    dx, dy = image.width - w, image.height - h
+    options = []
+    for x, y in dict.fromkeys((round(dx * i / 4), round(dy * j / 4))
+                              for j in range(5) for i in range(5)):
+        box = (x, y, x+w, y+h)
+        if box == first["box"] or (mask is not None and not mask.crop(box).getbbox()):
+            continue
+        result = judge(tagger, threshold, caption, image.crop(box), counts, total)
+        if not result["caption"].strip():
+            continue
+        if not verify:
+            result.update(caption=caption, dropped=[])
+        options.append(dict(box=box, **result))
+    def overlap(a, b):
+        intersection = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        return intersection / (2*w*h - intersection)
+    while options and len(selected) < level:
+        best, gain = None, 0.
+        for option in options:
+            if any(overlap(option["box"], old["box"]) >= .85 for old in selected):
+                continue
+            score = sum(v / counts[k] for k, v in eligible(option).items() if k not in covered)
+            if score > gain:
+                best, gain = option, score
+        if best is None:
+            break
+        selected.append(dict(best, added_tags=sorted(set(eligible(best)) - covered)))
+        covered.update(eligible(best))
+        options.remove(best)
+    return selected
+
+
+def _variant_name(pic, pick, pixels, mask):
+    """Content-addressed cache stem: a changed crop/caption cannot reuse an old latent."""
+    digest = sha256()
+    digest.update(str(pic.resolve()).encode("utf-8"))
+    digest.update(repr(pick["box"]).encode("ascii"))
+    digest.update(pick["caption"].encode("utf-8"))
+    digest.update(pixels.tobytes())
+    if mask is not None:
+        digest.update(mask.tobytes())
+    return "fgrare_" + digest.hexdigest()[:24]
+
+
 def prepare(path):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     counts, texts, jobs = Counter(), {}, []
@@ -61,6 +123,12 @@ def prepare(path):
         print(f"[detail] Checking crop tags with {name}", flush=True)
         tagger, threshold = module.Tagger(folder), module.KEEP_SCORE
     audit = []
+    level = int(cfg.get("rare_crop_level", 1)) if cfg["rare"] else 1
+    if not 1 <= level <= 4:
+        raise ValueError("Rare crop coverage must be between 1 and 4.")
+    generated = defaultdict(set)
+    used = set(destinations)
+    stats = defaultdict(lambda: [0, 0, set()])
     try:
         for i, (pic, src) in enumerate(jobs, 1):
             target = Path(src["target"])
@@ -73,18 +141,58 @@ def prepare(path):
                 with Image.open(mask_path) as raw_mask:
                     mask = ImageOps.exif_transpose(raw_mask).convert("L").resize(image.size)
             ratio = min(.5, src["mp"]/cfg["stages"][0]["mp"])
-            pick = choose(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
-                          cfg["rare"], cfg["verify"])
-            image.crop(pick["box"]).save(target / (pic.stem + ".png"))
-            out = target / (pic.stem + "-masklabel.png")
-            if mask is not None:
-                mask.crop(pick["box"]).save(out)
-            else:
-                out.unlink(missing_ok=True)
-            (target / (pic.stem + src["ext"])).write_text(pick["caption"], encoding="utf-8")
+            picks = choose_variants(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
+                                    cfg["rare"], cfg["verify"], level)
+            variants = []
+            for number, pick in enumerate(picks):
+                pixels = image.crop(pick["box"])
+                crop_mask = mask.crop(pick["box"]) if mask is not None else None
+                stem = pic.stem if number == 0 else _variant_name(pic, pick, pixels, crop_mask)
+                if number:
+                    identity = (str(target.resolve()).casefold(), stem.casefold())
+                    if identity in used:
+                        raise ValueError("Rare crop cache key collision: " + stem)
+                    used.add(identity)
+                    generated[target].add(stem)
+                    variants.append(dict(key=stem, **pick,
+                                         tag_counts={tag: counts[tag] for tag in pick.get("visible", {})}))
+                pixels.save(target / (stem + ".png"))
+                out = target / (stem + "-masklabel.png")
+                if crop_mask is not None:
+                    crop_mask.save(out)
+                else:
+                    out.unlink(missing_ok=True)
+                (target / (stem + src["ext"])).write_text(pick["caption"], encoding="utf-8")
+            first = picks[0]
             audit.append(dict(source=str(pic), mp=src["mp"], source_count=len(texts),
-                              tag_counts={tag: counts[tag] for tag in pick.get("visible", {})}, **pick))
-            print(f"[detail] {i}/{len(jobs)} · {pic.name} · {len(pick.get('dropped', []))} tags removed", flush=True)
+                              tag_counts={tag: counts[tag] for tag in first.get("visible", {})},
+                              **first, **({"variants": variants} if variants else {})))
+            stat = stats[src["mp"]]
+            stat[0] += 1
+            stat[1] += len(variants)
+            for variant in variants:
+                stat[2].update(variant["added_tags"])
+            print(f"[detail] {i}/{len(jobs)} · {pic.name} · {len(first.get('dropped', []))} tags removed"
+                  + (f" · {len(variants)} extra rare crops" if variants else ""), flush=True)
+        # Only delete artifacts owned by a previous successful preparation.
+        # The dataset cache reader ignores old latents whose image is gone.
+        for src in cfg["sources"]:
+            target = Path(src["target"])
+            manifest = target / ".rare-crop-variants.json"
+            old = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else []
+            current = generated[target]
+            for stem in set(old) - current:
+                if (not isinstance(stem, str) or not stem.startswith("fgrare_")
+                        or len(stem) != 31 or any(c not in "0123456789abcdef" for c in stem[7:])):
+                    continue
+                for ext in (".png", "-masklabel.png", src["ext"]):
+                    (target / (stem + ext)).unlink(missing_ok=True)
+            tmp = manifest.with_suffix(".tmp")
+            tmp.write_text(json.dumps(sorted(current)), encoding="utf-8")
+            tmp.replace(manifest)
+        for mp, (sources, extra, tags) in sorted(stats.items()):
+            print(f"[detail] {mp:g} MP · {sources} base crops + {extra} rare variants · "
+                  f"{len(tags)} additional tag types · same training steps; extra cache preparation only", flush=True)
     finally:
         if tagger is not None:
             tagger.close()

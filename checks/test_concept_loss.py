@@ -80,3 +80,21 @@ def test_difficulty_fixed_cohorts_and_stage_normalization():
     assert missing["difficult"]["value"] is None
     _, unmatched = difficulty_summary([[3, 1, str(i), "crop", .5, i, 2.] for i in range(4)], 1, 3, cohort)
     assert unmatched["average"]["value"] is None
+
+
+def test_variant_tag_attribution_does_not_double_count_sources():
+    rows = example()
+    # Additional crop from a single source cannot constitute a second
+    # matching source, and its tags cannot leak into the primary view.
+    rows.extend([[1, 0, "a", "crop:variant", .5, 1, 3.],
+                 [2, 0, "a", "crop:variant", .5, 1, 3.]])
+    tags = {("a", .5): {"book"}, ("a", .5, "crop:variant"): {"book", "stripe"}}
+    images, groups, weights = summarize(rows, tags, 0)
+    assert len(images) == 9
+    assert all(len(g["sources"]) == 1 and not g["eligible"] for g in groups)
+    assert not weights
+    tags[("b", .5)] = {"stripe"}
+    _, groups, weights = summarize(rows, tags, 0)
+    assert weights.get(("a", .5, "crop:variant")) == 1.1
+    assert weights.get(("b", .5)) == 1.1
+    assert ("a", .5) not in weights
