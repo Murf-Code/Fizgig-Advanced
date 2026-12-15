@@ -671,11 +671,12 @@ def test_staged_batch_conflicts_report_enabled_settings_only():
                   VALIDATION_HOLDOUT=False, VALIDATION_LOSS=False, VALIDATION_EARLY_STOP=False,
                   DETAIL_CROPPING=False, STAGE_REINFORCE="0", LR_WARMUP_STEPS="0")
     staging.validate_batch_changes(KREA2, values, stages)
+    staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True, VALIDATION_HOLDOUT=True), stages)
     with pytest.raises(ValueError) as exc:
-        staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True, VALIDATION_HOLDOUT=True), stages)
+        staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True, VALIDATION_LOSS=True), stages)
     msg = str(exc.value)
     assert "Stage 3 (batch 2)" in msg
-    assert "Detail Cropping" not in msg and "Image Validation (hold-out)" in msg
+    assert "Detail Cropping" not in msg and "Image Validation (fixed training-image loss)" in msg
     assert "Global Replay" not in msg and "LR warmup" not in msg
     assert "Stage 2" not in msg
     staging.validate_batch_changes(KREA2, dict(values, DETAIL_CROPPING=True), stages)
@@ -838,3 +839,66 @@ def test_cpu_native_batched_rare_crop_training(tmp_path, monkeypatch, percent):
     for offset in (0, 3):
         assert Counter(pair for rows, _ in observed[offset:offset+3] for pair in rows) == expected
     assert step_log.read(step_log.loss_path(out, "test"))["steps"] == 6
+
+
+def test_holdout_excluded_before_crop_and_rarity_preparation(tmp_path):
+    from fizgig.training import holdout
+    source = tmp_path / "photos"
+    target = tmp_path / "generated"
+    source.mkdir()
+    target.mkdir()
+    for key in ("train", "held"):
+        Image.new("RGB", (64, 64), "blue").save(source / (key + ".png"))
+        (source / (key + ".txt")).write_text(key)
+    # Previously generated derivatives of the now held-out source.
+    Image.new("RGB", (32, 32), "red").save(target / "held.png")
+    (target / "held.txt").write_text("held")
+    variant = "fgrare_" + "a"*24
+    Image.new("RGB", (32, 32), "red").save(target / (variant + ".png"))
+    (target / (variant + ".txt")).write_text("held")
+    (target / ".rare-crop-variants.json").write_text(json.dumps([variant]))
+    hfile = tmp_path / "held.json"
+    hfile.write_text(holdout.content([str(source / "held.png")], ["held.png"]))
+    path = tmp_path / "views.json"
+    path.write_text(json.dumps(dict(
+        holdout_file=str(hfile), stages=[dict(mp=1., epochs=1)],
+        sources=[dict(folder=str(source), target=str(target), mp=1., ext=".txt")],
+        rare=False, verify=False)))
+    crops.prepare(path)
+    audit = json.loads(path.with_suffix(".audit.json").read_text())
+    assert [row["source_key"] for row in audit] == ["train"]
+    assert audit[0]["source_count"] == 1
+    assert sorted(p.name for p in target.glob("*.png")) == ["train.png"]
+    assert (source / "held.png").exists() and (source / "held.txt").exists()
+
+
+def test_batched_stage_validation_stays_at_initial_resolution(tmp_path):
+    import toml
+    from fizgig.training import holdout
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    hfile = tmp_path / "held.json"
+    hfile.write_text(holdout.content([str(folder / "held.png")], ["held.png"]))
+    checkpoint = tmp_path / "state"
+    checkpoint.mkdir()
+    (checkpoint / "training_state.json").write_text(json.dumps({"epoch": 2}))
+    rows = [dict(mp=1, epochs=2, optimizer="muon_me", lr=.00045, batch=1),
+            dict(mp=.25, epochs=2, optimizer="muon_me", lr=.00045, batch=2)]
+    inputs = form.inputs(KREA2, dict(BASE, RESOLUTION_STAGE_PLAN=rows,
+        FAMILY_PRECISION=launch.PRECISION_LABELS["int8"], VALIDATION_HOLDOUT=True,
+        DETAIL_CROPPING=True, DETAIL_PERCENT="100", RARE_TARGETING=False, VERIFY_CROPS=False),
+        models={}, python=sys.executable, repo_dir=str(tmp_path), image_folder=str(folder),
+        cache_root=str(tmp_path / "cache"), samples_dir=str(tmp_path))
+    inputs.update(DATASET_CONFIG=str(tmp_path / "train.toml"), _holdout_file=str(hfile),
+                  _resolution_on_demand=True, RESUME_TRAINING=str(checkpoint))
+    plan = launch.LaunchPlan()
+    args = ["--max_train_epochs", "4", "--dataset_config", inputs["DATASET_CONFIG"]]
+    staging.plan_views(KREA2, inputs, plan, args)
+    files = dict(plan.files)
+    cfg = json.loads(files[args[-1]])
+    active = args[args.index("--dataset_config") + 1]
+    assert active != inputs["DATASET_CONFIG"]
+    assert cfg["validation_dataset"] == inputs["DATASET_CONFIG"]
+    assert cfg["holdout_file"] == str(hfile)
+    assert toml.loads(files[active])["general"]["holdout_file"] == hfile.as_posix()
+    assert cfg["primary_mp"] == .25 and cfg["active_batch"] == 2

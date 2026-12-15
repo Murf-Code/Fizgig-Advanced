@@ -103,9 +103,28 @@ def prepare(path):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     counts, texts, jobs = Counter(), {}, []
     destinations = {}
+    from fizgig.training import holdout
+    holdout_file = cfg.get("holdout_file")
+    held_paths = holdout.read(holdout_file).get("paths") if holdout_file else []
+    if holdout_file and not held_paths:
+        raise ValueError("The planned validation hold-out list is missing or empty. Restart from Setup.")
+    held_count = 0
     for src in cfg["sources"]:
+        held = holdout.held_stems(holdout_file, src["folder"], held_paths)
+        target = Path(src["target"])
+        if target.resolve() == Path(src["folder"]).resolve():
+            raise ValueError("Crop output must not overwrite the source folder.")
+        # A previous run may have generated a primary crop of an image now
+        # held out. Remove only its derived files in the crop output folder;
+        # the variant manifest below removes its obsolete extra variants.
+        for stem in held:
+            for suffix in (".png", "-masklabel.png", src["ext"]):
+                (target / (stem + suffix)).unlink(missing_ok=True)
         for name in sorted(glob_images(src["folder"], caption_extension=src["ext"])):
             pic = Path(name)
+            if pic.stem in held:
+                held_count += 1
+                continue
             # Different extensions can share a caption/stem. Both would write the
             # same generated PNG and latent cache, so reject before any output.
             dest = (str(Path(src["target"]).resolve()).casefold(), pic.stem.casefold())
@@ -117,6 +136,8 @@ def prepare(path):
                 texts[pic] = text
                 counts.update({wd.norm(t) for t in split_tags(text) or []})
             jobs.append((pic, src))
+    if held_count:
+        print(f"[detail] Excluded {held_count} hold-out source visits before crop selection and tag counting", flush=True)
     tagger, threshold = None, 0
     if cfg["rare"] or cfg["verify"]:
         name, module, folder = taggers.research_tagger()

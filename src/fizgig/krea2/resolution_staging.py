@@ -312,10 +312,10 @@ def validate_batch_changes(desc, inputs, stages):
     if inputs.get("LR_SCHEDULER", "constant") != "constant":
         conflicts.append("Non-constant LR scheduler")
     validation = []
-    if run.holdout_on(inputs):
-        validation.append("hold-out")
-    if inputs.get("VALIDATION_LOSS"):
-        validation.append("fixed loss")
+    # Held-out validation runs a separate one-image forward on its fixed
+    # initial-resolution cache; it is independent of the training batch.
+    if inputs.get("VALIDATION_LOSS") and not run.holdout_on(inputs):
+        validation.append("fixed training-image loss")
     if inputs.get("VALIDATION_EARLY_STOP"):
         validation.append("early stopping")
     if validation:
@@ -367,6 +367,12 @@ def plan_views(desc, inputs, plan, train):
     cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=_enabled(inputs.get("RARE_TARGETING", True)),
                verify=_enabled(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
     cfg["concept_loss"] = bool(crops and (cfg["rare"] or cfg["verify"]) and inputs.get("CONCEPT_LOSS"))
+    if inputs.get("_holdout_file"):
+        cfg["holdout_file"] = inputs["_holdout_file"]
+        # The ordinary initial-resolution TOML is always written by Start,
+        # and its own cache pass includes the held-out images. Never use the
+        # newly active training resolution to rebuild the validation set.
+        cfg["validation_dataset"] = inputs["DATASET_CONFIG"]
     if crops and cfg["rare"]:
         level = int(inputs.get("RARE_CROP_LEVEL") or 1)
         if not 1 <= level <= 4:

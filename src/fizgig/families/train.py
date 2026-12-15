@@ -2176,7 +2176,16 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     # before its cache was built, so they never train; their own cache (the cache folder's _fizgig_holdout/) is the
     # validation set, so validation measures pictures the LoRA has never seen
     val_keys, val_held, holdout_list = None, {}, None
+    validation_config = user_config
     _hfile = (user_config.get("general") or {}).get("holdout_file") if not slider_prompts else None
+    if _hfile and resolution_plan:
+        with open(resolution_plan, encoding="utf-8-sig") as handle:
+            _val_plan = json.load(handle)
+        if _val_plan.get("validation_dataset"):
+            validation_config = load_user_config(_val_plan["validation_dataset"])
+            _validation_hfile = (validation_config.get("general") or {}).get("holdout_file")
+            if not _validation_hfile or os.path.realpath(_validation_hfile) != os.path.realpath(_hfile):
+                raise ValueError("Training and fixed validation caches have different hold-out lists.")
     if _hfile:
         from fizgig.training import holdout as _holdout
         holdout_list = _holdout.read(_hfile)
@@ -2186,7 +2195,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info("[validation] hold-out is off: sliders and fine-tunes have no fixed validation loss")
             holdout_list = None
     if holdout_list:
-        _hbp = BlueprintGenerator(ConfigSanitizer()).generate(user_config, argparse.Namespace(), architecture=arch,
+        _hbp = BlueprintGenerator(ConfigSanitizer()).generate(validation_config, argparse.Namespace(), architecture=arch,
                                                               holdout_only=True)
         _hgroup = generate_dataset_group_by_blueprint(_hbp.dataset_group, training=True, num_timestep_buckets=None,
                                                       shared_epoch=shared_epoch)
@@ -2452,7 +2461,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             raise ValueError("Batched crops require uncapped, fixed ordinary buckets.")
         resolution_recipe = {k: v for k, v in resolution.items()
                              if k not in ("views", "sources", "on_demand", "initial_ema", "initial_rank",
-                                          "initial_batch", "active_batch", "primary_mp", "initial_optimizer", "concept_loss", "setup_rows")}
+                                          "initial_batch", "active_batch", "primary_mp", "initial_optimizer", "concept_loss", "setup_rows",
+                                          "holdout_file", "validation_dataset")}
         if not staging.compatible(_reg_meta.get("resolution_recipe", resolution_recipe), resolution_recipe):
             saved_recipe = _reg_meta.get("resolution_recipe")
             if (not isinstance(saved_recipe, dict) or lr_scheduler != "constant" or
