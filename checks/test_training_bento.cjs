@@ -240,3 +240,21 @@ assert.ok(src.includes('class:"training-model-dialog training-data-dialog"'));
   assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:10,batch:2},{mp:1,epochs:10,batch:1}],0),{savedPixels:0,savedTime:7,hasBatchGain:true});
   assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:10,batch:1},{mp:1,epochs:10,batch:1}],0),{savedPixels:0,savedTime:0,hasBatchGain:false});
 }
+
+// Crop controls stay in their owning switch tile, with their original DOM identity.
+{
+  const source=app.slice(app.indexOf("function groupDetailCropControls("),app.indexOf("// Frequency-based order for the remaining settings"));
+  const makeNode=(key)=>({key,children:[],parent:null,contains(n){return this.children.some(c=>c===n||c.contains(n));},append(n){if(n.parent)n.parent.children.splice(n.parent.children.indexOf(n),1);this.children.push(n);n.parent=this;}});
+  const body=makeNode("body");
+  const keys=["DETAIL_CROPPING","RARE_TARGETING","VERIFY_CROPS","CONCEPT_LOSS","DETAIL_PERCENT","RARE_CROP_LEVEL"];
+  const nodes=Object.fromEntries(keys.map(k=>[k,makeNode(k)]));
+  for(const k of keys)body.append(nodes[k]);
+  body.querySelector=s=>nodes[s.split('"')[1]]||null;
+  const group=new Function("el",source+"\nreturn groupDetailCropControls;")((tag,attrs)=>makeNode(attrs.class));
+  group(body);group(body);
+  assert.deepEqual(body.children.map(n=>n.key),keys.slice(0,4));
+  assert.equal(nodes.DETAIL_CROPPING.children[0].children[0],nodes.DETAIL_PERCENT);
+  assert.equal(nodes.RARE_TARGETING.children[0].children[0],nodes.RARE_CROP_LEVEL);
+  assert.ok(app.includes("groupDetailCropControls(body);"));
+  assert.ok(css.includes(".crop-tile-fields[hidden]"));
+}

@@ -8725,3 +8725,17 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 .lg-sw-difficult { background: #e58b79; }
 .lg-sw-difficulty-average { background: #d6a55a; }
 .lg-sw-easy { background: #65bca3; }
+
+/* Keep crop settings inside their own switch tiles, with no second card or
+   warning-colored informational note. Backend row visibility is preserved. */
+#tab-training #sec-params .crop-tile-fields {
+  margin-top:10px; padding-top:10px; border-top:1px solid var(--border);
+  min-width:0;
+}
+#tab-training #sec-params .crop-tile-fields[hidden],
+#tab-training #sec-params .kind-check:not(:has(> .checkbox-label > input:checked, > .explain-line > .checkbox-label > input:checked)) > .crop-tile-fields {
+  display:none!important;
+}
+#tab-training #sec-params .crop-tile-fields > .form-row { min-width:0; margin:0; padding:0; }
+#tab-training #sec-params .kind-check .crop-tile-fields .field-hint { padding-left:0; }
+#tab-training #sec-params .crop-tile-fields .field-row > :is(input,select) { min-width:0; max-width:100%; }

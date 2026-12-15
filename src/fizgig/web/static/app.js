@@ -2018,6 +2018,18 @@ function trainingCoreSync(host=$("trainingForm")) {
   renderStagePreview();
   lockLiveStageControls();
 }
+// Move the original controls into the switch tiles that own them. The schema
+// still controls visibility, disabled state, persistence and search by key.
+function groupDetailCropControls(body){
+  for(const [ownerKey,fieldKey] of [["DETAIL_CROPPING","DETAIL_PERCENT"],["RARE_TARGETING","RARE_CROP_LEVEL"]]){
+    const owner=body.querySelector('.form-row[data-key="'+ownerKey+'"]');
+    const field=body.querySelector('.form-row[data-key="'+fieldKey+'"]');
+    if(!owner||!field||owner.contains(field))continue;
+    const slot=el("div",{class:"crop-tile-fields","data-crop-owner":ownerKey});
+    slot.append(field);
+    owner.append(slot);
+  }
+}
 // Frequency-based order for the remaining settings in the Training & model dialog.
 // The original schema, groups, input elements, visibility and saved values stay intact.
 function orderTrainingModelDialog(folder) {
@@ -2042,6 +2054,7 @@ function orderTrainingModelDialog(folder) {
   const children=[...body.children];
   children.sort((a,b)=>priority(a)-priority(b));
   for(const node of children)body.append(node);
+  groupDetailCropControls(body);
   // The group only contains Seed now; the epoch count is on the main page.
   const length=body.querySelector('.form-group[data-group="length"]');
   if(length&&length.querySelectorAll(".form-row[data-key]").length===1&&length.querySelector('[data-key="SEED"]')){
@@ -4834,6 +4847,9 @@ function applyFormDisplay() {
       if (act) n.append(" ", el("button", {class: "btn btn-sm", text: act.label, onclick: () => {
         Object.assign(S.values, act.values); syncInputs(Object.keys(act.values)); refreshStateSoon(); saveStateSoon(); }}));
     }
+  });
+  document.querySelectorAll(".crop-tile-fields").forEach(slot=>{
+    slot.hidden=[...slot.querySelectorAll(".form-row[data-key]")].every(row=>hidden.has(row.dataset.key));
   });
   syncChoicePicker();
   renderOptimizerVram(S.state.vram_plan, S.state.kind);
