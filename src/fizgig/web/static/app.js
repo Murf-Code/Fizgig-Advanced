@@ -10949,6 +10949,42 @@ function trainingEpochHover(ends, step, enabled) {
 }
 /* TRAINING_LOSS_UX_END */
 
+// Actual stage starts from the step log, never the editable plan. Older logs have no rank.
+const TRAINING_STAGE_COLORS=["#579bbc","#896bc8","#d6a55a","#579e80","#c36e91","#7b88cf"];
+function trainingGraphStages(records,x1) {
+  const byStep=new Map();
+  for(const row of records||[]){
+    if(!Array.isArray(row)||row[0]==null||!Number.isFinite(Number(row[0]))||Number(row[0])>x1)continue;
+    const label=String(row[1]||"");
+    const number=Number(label.match(/^Stage\s+(\d+)\b/i)?.[1]||0);
+    if(!number)continue;
+    const step=Number(row[0]);
+    byStep.set(step,{step,number,label,optimizer:String(row[2]||""),rank:row[3]??null,
+      color:TRAINING_STAGE_COLORS[(number-1)%TRAINING_STAGE_COLORS.length]});
+  }
+  const stages=[...byStep.values()].sort((a,b)=>a.step-b.step);
+  return stages.some(s=>s.number>1)?stages:[];
+}
+function trainingGraphStageAt(stages,step) {
+  let current=null;
+  for(const stage of stages){if(stage.step>step)break;current=stage;}
+  return current;
+}
+function trainingGraphStageText(stage) {
+  return stage?[stage.label,stage.rank!=null?"Rank "+stage.rank:"",stage.optimizer].filter(Boolean).join(" · "):"";
+}
+function renderTrainingStageBands(svg,mk,stages,x0,x1,X,T,bottom) {
+  if(!stages.length)return;
+  const layer=mk("g",{class:"lg-stage-bands","pointer-events":"none","aria-hidden":"true"});
+  for(let i=0;i<stages.length;i++){
+    const s=stages[i],start=Math.max(x0,s.step),end=Math.min(x1,stages[i+1]?.step??x1);
+    if(end>start)layer.append(mk("rect",{x:X(start),y:T,width:X(end)-X(start),height:bottom-T,fill:s.color,opacity:".085"}));
+    if(s.number>1&&s.step>=x0&&s.step<=x1)layer.append(mk("line",{x1:X(s.step),x2:X(s.step),y1:T,y2:bottom,
+      stroke:s.color,"stroke-width":"1","stroke-dasharray":"5 4",opacity:".75"}));
+  }
+  svg.append(layer);
+}
+
 function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChange = null} = {}) {
   const box = el("div", {class: "loss-graph"});
   const pts = (data && data.points || []).filter((p) => isFinite(p[2]));
@@ -11149,18 +11185,8 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     // that epoch's average-loss dot and the usual end-of-epoch validation point. The start of training (step 0)
     // is not labelled. data.epochs is still [[epoch, first step], ...]; the end is the epoch-average's step,
     // or one before the next epoch starts.
-    for (const [step, label, opt] of data.stages || []) {
-      if (step < x0 || step > x1) continue;
-      const x = X(step), right = x > W - 140;
-      svg.append(mk("line", {x1:x, x2:x, y1:T, y2:H-B, stroke:"currentColor",
-        "stroke-dasharray":"5 4", opacity:.65}));
-      const t = mk("text", {x:x+(right?-5:5), y:T+12, class:"lg-axis", "text-anchor":right?"end":"start"});
-      t.textContent = label;
-      const tip = mk("title", {});
-      tip.textContent = label + " · " + opt + " · step " + step;
-      t.append(tip);
-      svg.append(t);
-    }
+    const graphStages=trainingGraphStages(data.stages,x1);
+    renderTrainingStageBands(svg,mk,graphStages,x0,x1,X,T,H-B);
     const starts = data.epochs || [];
     const emAt = new Map((data.epoch_mean || []).map((p) => [p[1], p[0]]));
     const ends = [];
@@ -11307,11 +11333,14 @@ function lossGraph(data, {trainingMotion = false, reveal = false, onSettingsChan
     const say = (i) => {
       if(trainingMotion){
         const fields=trainingHoverFields(pts[i]);
+        const stage=trainingGraphStageText(trainingGraphStageAt(graphStages,pts[i][0]));
+        if(stage)fields.push(["Stage",stage]);
         read.replaceChildren(...fields.map(([k,v])=>el("span",{class:"lg-inspector-value"},el("span",{text:k}),el("b",{text:v}))));
         return;
       }
       read.textContent = `Step ${pts[i][0]} · epoch ${pts[i][1]} · loss ${pts[i][2].toFixed(4)} ` +
-      `(smoothed ${sm[i].toFixed(4)})` + (pts[i][3] != null ? ` · LR ${Number(pts[i][3]).toExponential(2)}` : "");
+      `(smoothed ${sm[i].toFixed(4)})` + (pts[i][3] != null ? ` · LR ${Number(pts[i][3]).toExponential(2)}` : "") +
+        (trainingGraphStageAt(graphStages,pts[i][0]) ? " · "+trainingGraphStageText(trainingGraphStageAt(graphStages,pts[i][0])) : "");
     };
     const base = () => {
       if(trainingMotion){
@@ -11431,6 +11460,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   const settings = lgSet();
   const x0 = Math.min(pts[0][0], val.length ? val[0][0] : pts[0][0]);
   const x1 = Math.max(pts[pts.length - 1][0], val.length ? val[val.length - 1][0] : x0);
+  const graphStages=trainingGraphStages(data.stages,x1);
   const starts = data.epochs || [], emAt = new Map(em.map(p => [p[1], p[0]]));
   const ends = starts.map((p, i) => [p[0], emAt.get(p[0]) ?? (i + 1 < starts.length ? starts[i + 1][1] - 1 : null)])
     .filter(p => p[1] != null && p[1] >= x0 && p[1] <= x1);
@@ -11484,6 +11514,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     const X = x => L + (W - L - R) * (x1 === x0 ? .5 : (x - x0) / (x1 - x0));
     const Y = v => T + (H - T - B) * (1 - (tf(v) - lo) / (hi - lo));
     const svg = mk("svg", {viewBox: `0 0 ${W} ${H}`, class: "loss-graph-svg", role: "img", "aria-label": title});
+    renderTrainingStageBands(svg,mk,graphStages,x0,x1,X,T,H-B);
     const addText = (x, y, label, anchor = "end") => {
       const n = mk("text", {x, y, class: "lg-axis", "text-anchor": anchor});
       n.textContent = label; svg.append(n);
@@ -11573,6 +11604,8 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
       const samples = entries.map(([s,a])=>({name:s.name,point:nearest(a, step)}));
       const labels = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate));
       read.textContent = samples.map(({name,point})=>name+" "+fmt(point[1],options.rate)+" (step "+point[0]+")").join(" · ");
+      const stage=trainingGraphStageText(trainingGraphStageAt(graphStages,step));
+      if(stage)read.textContent+=" · "+stage;
       // The cursor can still snap to epochs, but the badge describes the
       // data on this particular chart, even with snapping disabled.
       hoverLabel.style.display = hoverRows.length ? "" : "none";

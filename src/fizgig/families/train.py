@@ -5592,7 +5592,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
                         f"{resolution['percent']:g}% detail crops")
             if epoch == sum(s["epochs"] for s in resolution["stages"][:number]) and global_step <= stage_clock_offset + epoch * steps_per_epoch:
-                steplog.add_stage(global_step + 1, label, optimizer_type)
+                steplog.add_stage(global_step + 1, label, optimizer_type, rank=network_dim)
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own
             logger.info(face_phase["said"].pop(0))
         face_phase["epoch"] = epoch

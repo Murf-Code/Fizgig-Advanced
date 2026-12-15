@@ -62,9 +62,12 @@ class StepLog:
         if len(self.buf) >= FLUSH_EVERY:
             self.flush()
 
-    def add_stage(self, step, label, optimizer):
+    def add_stage(self, step, label, optimizer, rank=None):
         if self.path is not None:
-            self.buf.append(json.dumps(dict(k="stage", s=step, label=label, optimizer=optimizer)) + "\n")
+            record = dict(k="stage", s=step, label=label, optimizer=optimizer)
+            if rank is not None:
+                record["rank"] = int(rank)
+            self.buf.append(json.dumps(record) + "\n")
             self.flush()
 
     def add_polora(self, step, factor_size, magnitude):
@@ -198,7 +201,10 @@ def _read_uncached(path, max_points=4000):
                         rows.append([int(d["step"]), int(d["epoch"]), float(d["loss"]), d.get("lr", default_lr)])
                         continue
                     if d.get("k") == "stage":
-                        stages.append([int(d["s"]), str(d["label"]), str(d["optimizer"])])
+                        stage = [int(d["s"]), str(d["label"]), str(d["optimizer"])]
+                        if d.get("rank") is not None:
+                            stage.append(int(d["rank"]))
+                        stages.append(stage)
                         continue
                     if d.get("k") == "stop":
                         stop = {"step": int(d["s"]), "epoch": int(d["e"]), "best_step": int(d["bs"]),

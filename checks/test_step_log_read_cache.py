@@ -86,3 +86,13 @@ def test_progressive_graph_fallback_and_live_updates(tmp_path):
     normal.add(1, 1, .1, .02)
     normal.flush()
     assert log.read(log.graph_path(folder, name))["points"] == [[1, 1, .1, .02]]
+
+
+def test_stage_log_legacy_and_rank_metadata(tmp_path):
+    writer = log.StepLog(tmp_path, "staged")
+    writer.add_stage(1, "Stage 1 · 1 MP", "polaris_me")
+    writer.add(1, 1, .2, .02)
+    writer.add_stage(2, "Stage 2 · 0.5 MP", "muon_me", rank=8)
+    writer.add(2, 2, .1, .00045)
+    writer.flush()
+    assert log.read(writer.path)["stages"] == [[1, "Stage 1 · 1 MP", "polaris_me"], [2, "Stage 2 · 0.5 MP", "muon_me", 8]]

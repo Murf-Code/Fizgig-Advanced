@@ -423,3 +423,23 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.equal(S.values.STAGE_REINFORCE,"70");
   console.log("Experimental rehearsal opt-in and recorded run preservation passed.");
 })();
+
+(()=>{
+  const api=new Function(cut("const TRAINING_STAGE_COLORS=","function lossGraph(")+"return {trainingGraphStages,trainingGraphStageAt,trainingGraphStageText,renderTrainingStageBands};")();
+  const rows=[[1,"Stage 1 · 1 MP","polaris_me",32],[101,"Stage 2 · 0.5 MP","muon_me",8],[250,"Stage 3 · 0.25 MP","muon_me",4]];
+  assert.deepEqual(api.trainingGraphStages(rows,100),[]);
+  const stages=api.trainingGraphStages(rows,200);
+  assert.equal(stages.length,2);
+  assert.equal(api.trainingGraphStageAt(stages,100).number,1);
+  assert.equal(api.trainingGraphStageAt(stages,101).number,2);
+  assert.equal(api.trainingGraphStageText(stages[1]),"Stage 2 · 0.5 MP · Rank 8 · muon_me");
+  assert.equal(api.trainingGraphStages([[1,"Stage 1 · 1 MP","polaris_me"],[101,"Stage 2 · 0.5 MP","muon_me"]],200)[1].rank,null);
+  const mk=(tag,attrs)=>({tag,attrs,children:[],append(...v){this.children.push(...v);}});
+  const svg=mk("svg",{});
+  api.renderTrainingStageBands(svg,mk,stages,1,200,x=>x,12,100);
+  assert.deepEqual(svg.children[0].children.map(n=>[n.tag,n.attrs.x??n.attrs.x1,n.attrs.width??null]),[["rect",1,100],["rect",101,99],["line",101,null]]);
+  const clipped=mk("svg",{});
+  api.renderTrainingStageBands(clipped,mk,stages,120,200,x=>x,12,100);
+  assert.deepEqual(clipped.children[0].children.map(n=>[n.tag,n.attrs.x,n.attrs.width]),[["rect",120,80]]);
+  console.log("Actual stage bands, hover metadata, legacy logs and clipping passed.");
+})();
