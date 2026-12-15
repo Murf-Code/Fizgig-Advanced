@@ -123,6 +123,12 @@ def audit_tags(records):
         key = row.get("source_key") or Path(row["source"]).stem
         mp = float(row["mp"])
         limit = max(2, int(.15 * row["source_count"]))
+        if "exposures" in row:
+            for entry in row["exposures"]:
+                tags[key, mp, "crop:" + entry["key"]] = {
+                    tag for tag in entry.get("visible", {})
+                    if 2 <= entry.get("tag_counts", {}).get(tag, 0) <= limit}
+            continue
         chosen = {tag for tag in row.get("visible", {})
                   if 2 <= row.get("tag_counts", {}).get(tag, 0) <= limit}
         if (key, mp) in tags:

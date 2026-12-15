@@ -6015,7 +6015,7 @@ class Handler(BaseHTTPRequestHandler):
                         staging.validate_batch_changes(KREA2, new_vals, new)
                         stage_runtime.validate_future(old, new, completed=sum(s["epochs"] for s in old[:n]),
                                                       available=None if active.get("on_demand") else active.get("available", []),
-                                                      crops=bool(vals.get("DETAIL_CROPPING")))
+                                                      crops=bool(vals.get("DETAIL_CROPPING") or vals.get("RARE_TARGETING")))
                         request = {"id": str(time.time_ns()), "values": {
                             staging.PLAN_KEY: b["rows"], "FAMILY_EMA": vals.get("FAMILY_EMA", "0.98"),
                             "FAMILY_EMA_CPU": vals.get("FAMILY_EMA_CPU", False),

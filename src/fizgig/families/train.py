@@ -2451,7 +2451,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             resolution = json.load(handle)
         if share_worker or finetune or slider or desc.key != "krea2":
             raise ValueError("Resolution and crop views require ordinary Krea 2 LoRA training.")
-        crop_batched = bsz > 1 and bool(resolution["percent"] or resolution.get("rare_crop_policy") == "additive-v1")
+        crop_batched = bsz > 1 and bool(resolution["percent"] or staging.additive_crops(resolution))
         if bsz != 1 and ((len(resolution["stages"]) > 1 and not resolution.get("on_demand")) or
                 resolution.get("active_batch") != bsz or resolution.get("primary_mp") is None or
                 resolution["reinforce"] or global_replay or refined_base is not None or
@@ -2473,7 +2473,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                                           completed=int(_reg_meta["epoch"]),
                                           mid_epoch=bool(_reg_meta.get("mid_epoch")),
                                           available=None if resolution.get("on_demand") else resolution["views"],
-                                          crops=bool(resolution["percent"] or resolution.get("rare_crop_policy") == "additive-v1"))
+                                          crops=bool(resolution["percent"] or staging.additive_crops(resolution)))
         if resolution.get("initial_ema"):
             stage_ema_recipe = stage_runtime.ema_recipe(ema_decay, ema_device == "cpu")
             saved_ema = _reg_meta.get("stage_ema")
@@ -2518,7 +2518,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             optimizer_type, learning_rate = _reg_meta["stage_optimizer"][:2]
             optimizer_args = (_reg_meta["stage_optimizer"][2] if len(_reg_meta["stage_optimizer"]) > 2 else "")
         view_indices, crop_variants, rare_exposures = {}, {}, {}
-        additive_rare = resolution.get("rare_crop_policy") == "additive-v1"
+        additive_rare = staging.additive_crops(resolution)
         for name, path in resolution["views"].items():
             bp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(path),
                                                                  argparse.Namespace(), architecture=arch)
@@ -2532,7 +2532,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             with open(audit_path, encoding="utf-8") as handle:
                 audit = json.load(handle)
             if additive_rare:
-                rare_exposures = staging.rare_crop_exposures(audit, view_indices, staging.training_source_keys(group))
+                exposure_reader = (staging.additive_crop_exposures if resolution.get("rare_crop_policy") == "additive-v2"
+                                   else staging.rare_crop_exposures)
+                rare_exposures = exposure_reader(audit, view_indices, staging.training_source_keys(group))
                 if _order_contract is not None:
                     _order_contract["rare_exposures"] = {view: [list(pair) for pair in pairs]
                                                         for view, pairs in rare_exposures.items()}
@@ -5776,7 +5778,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                   steps_per_epoch=steps_per_epoch)), flush=True)
             label = f"Stage {number+1} · {current_stage['mp']:g} MP"
             logger.info(f"[resolution] {label} · epoch {epoch+1}/{max_train_epochs} · {optimizer_type} · "
-                        f"{resolution['percent']:g}% detail crops")
+                        (f"{len(rare_exposures.get('crop-' + format(current_stage['mp'], 'g'), ()))} additional crop exposures/epoch"
+                         if resolution.get("rare_crop_policy") == "additive-v2" else
+                         f"{resolution['percent']:g}% detail crops"))
             if epoch == sum(s["epochs"] for s in resolution["stages"][:number]) and global_step <= stage_clock_offset + epoch * steps_per_epoch:
                 steplog.add_stage(global_step + 1, label, optimizer_type, rank=network_dim)
         while face_phase.get("said"):        # the boost's switches during the last epoch, each on a line of its own

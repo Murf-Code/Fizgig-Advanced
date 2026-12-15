@@ -87,6 +87,59 @@ def choose_variants(image, mask, ratio, caption, counts, total, tagger, threshol
     return selected
 
 
+def choose_additive(image, mask, ratio, caption, counts, total, tagger, threshold,
+                    detail, rare, verify, level):
+    """One general close-up, then up to N distinct vision-confirmed rare close-ups.
+
+    The detail view does not consume the rare budget. Reject full-image
+    fallbacks, empty masks and near-identical geometry across both systems.
+    """
+    picks = []
+    if detail:
+        first = choose(image, mask, ratio, caption, counts, total, tagger if verify else None,
+                       threshold, False, verify)
+        if not first.get("fallback") and tuple(first["box"]) != (0, 0, *image.size):
+            picks.append(dict(first, kind="detail"))
+    if not rare or tagger is None:
+        return picks
+    limit = max(1, int(total * .25))
+    w, h = (max(1, round(n * ratio**.5)) for n in image.size)
+    dx, dy = image.width - w, image.height - h
+    if not dx and not dy:
+        return picks
+
+    def overlap(a, b):
+        intersection = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        return intersection / max(1, 2*w*h - intersection)
+
+    options = []
+    for x, y in dict.fromkeys((round(dx*i/4), round(dy*j/4)) for j in range(5) for i in range(5)):
+        box = (x, y, x+w, y+h)
+        if any(overlap(box, p["box"]) >= .85 for p in picks) or (mask is not None and not mask.crop(box).getbbox()):
+            continue
+        result = judge(tagger, threshold, caption, image.crop(box), counts, total)
+        if not result["caption"].strip():
+            continue
+        eligible = {k: v for k, v in result.get("visible", {}).items() if 1 <= counts.get(k, 0) <= limit}
+        if not eligible:
+            continue
+        if not verify:
+            result.update(caption=caption, dropped=[])
+        options.append((dict(box=box, kind="rare", **result), eligible))
+    covered = set()
+    for _ in range(level):
+        candidates = [(sum(v/counts[k] for k, v in tags.items() if k not in covered), i)
+                      for i, (pick, tags) in enumerate(options)
+                      if not any(overlap(pick["box"], old["box"]) >= .85 for old in picks)]
+        gain, index = max(candidates, default=(0, -1))
+        if gain <= 0:
+            break
+        pick, tags = options.pop(index)
+        picks.append(dict(pick, added_tags=sorted(set(tags) - covered)))
+        covered.update(tags)
+    return picks
+
+
 def _variant_name(pic, pick, pixels, mask):
     """Content-addressed cache stem: a changed crop/caption cannot reuse an old latent."""
     digest = sha256()
@@ -103,6 +156,7 @@ def prepare(path):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     counts, texts, jobs = Counter(), {}, []
     destinations = {}
+    additive = cfg.get("rare_crop_policy") == "additive-v2"
     from fizgig.training import holdout
     holdout_file = cfg.get("holdout_file")
     held_paths = holdout.read(holdout_file).get("paths") if holdout_file else []
@@ -114,6 +168,7 @@ def prepare(path):
         target = Path(src["target"])
         if target.resolve() == Path(src["folder"]).resolve():
             raise ValueError("Crop output must not overwrite the source folder.")
+        target.mkdir(parents=True, exist_ok=True)
         # A previous run may have generated a primary crop of an image now
         # held out. Remove only its derived files in the crop output folder;
         # the variant manifest below removes its obsolete extra variants.
@@ -162,14 +217,18 @@ def prepare(path):
                 with Image.open(mask_path) as raw_mask:
                     mask = ImageOps.exif_transpose(raw_mask).convert("L").resize(image.size)
             ratio = min(.5, src["mp"]/cfg["stages"][0]["mp"])
-            picks = choose_variants(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
-                                    cfg["rare"], cfg["verify"], level)
+            if additive:
+                picks = choose_additive(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
+                                        cfg.get("detail", False), cfg["rare"], cfg["verify"], level)
+            else:
+                picks = choose_variants(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
+                                        cfg["rare"], cfg["verify"], level)
             variants = []
             for number, pick in enumerate(picks):
                 pixels = image.crop(pick["box"])
                 crop_mask = mask.crop(pick["box"]) if mask is not None else None
-                stem = pic.stem if number == 0 else _variant_name(pic, pick, pixels, crop_mask)
-                if number:
+                stem = _variant_name(pic, pick, pixels, crop_mask) if additive or number else pic.stem
+                if additive or number:
                     identity = (str(target.resolve()).casefold(), stem.casefold())
                     if identity in used:
                         raise ValueError("Rare crop cache key collision: " + stem)
@@ -184,6 +243,16 @@ def prepare(path):
                 else:
                     out.unlink(missing_ok=True)
                 (target / (stem + src["ext"])).write_text(pick["caption"], encoding="utf-8")
+            if additive:
+                audit.append(dict(source=str(pic), source_key=src.get("item_prefix", "") + pic.stem,
+                                  mp=src["mp"], source_count=len(texts), exposures=variants))
+                stat = stats[src["mp"]]
+                stat[0] += sum(p["kind"] == "detail" for p in variants)
+                stat[1] += sum(p["kind"] == "rare" for p in variants)
+                for pick in variants:
+                    stat[2].update(pick.get("added_tags", []))
+                print(f"[detail] {i}/{len(jobs)} · {pic.name} · {len(variants)} additive crops", flush=True)
+                continue
             first = picks[0]
             audit.append(dict(source=str(pic), source_key=src.get("item_prefix", "") + pic.stem,
                               mp=src["mp"], source_count=len(texts),
@@ -213,6 +282,9 @@ def prepare(path):
             tmp.write_text(json.dumps(sorted(current)), encoding="utf-8")
             tmp.replace(manifest)
         for mp, (sources, extra, tags) in sorted(stats.items()):
+            if additive:
+                print(f"[detail] {mp:g} MP · {sources} detail + {extra} rare crops · all additional each epoch", flush=True)
+                continue
             print(f"[detail] {mp:g} MP · {sources} base crops + {extra} rare variants · "
                   f"{len(tags)} additional tag types · "
                   + ("all verified rare crops are additive training exposures" if cfg.get("rare_crop_policy") == "additive-v1"

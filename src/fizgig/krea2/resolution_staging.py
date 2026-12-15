@@ -275,13 +275,16 @@ def validate_rank_changes(inputs, stages):
 
 
 def crop_settings(inputs):
-    """Ordinary replacement (0–100%) and additive rare exposures are independent."""
-    enabled = _enabled(inputs.get("DETAIL_CROPPING"))
-    percent = float(inputs.get("DETAIL_PERCENT", 50)) if enabled else 0.
-    if not 0 <= percent <= 100:
-        raise ValueError("Use 0–100% detail crops.")
-    rare = enabled and _enabled(inputs.get("RARE_TARGETING", True))
-    return percent, rare
+    """Independent additive crop toggles; the obsolete percentage is not a runtime input."""
+    return _enabled(inputs.get("DETAIL_CROPPING")), _enabled(inputs.get("RARE_TARGETING", False))
+
+
+def additive_crops(cfg):
+    return cfg.get("rare_crop_policy") in ("additive-v1", "additive-v2")
+
+
+def has_crops(cfg):
+    return bool(cfg.get("percent") or additive_crops(cfg))
 
 
 def validate_batch_changes(desc, inputs, stages):
@@ -339,8 +342,24 @@ def plan_views(desc, inputs, plan, train):
     import re
     from fizgig.families import launch as run
 
-    percent, rare_enabled = crop_settings(inputs)
-    crops = bool(percent or rare_enabled)
+    detail, rare_enabled = crop_settings(inputs)
+    percent = 0.
+    # A paused run owns its old sampler contract, including the old percentage.
+    # New runs never replace whole-image visits, even if a stale preset contains it.
+    old_recipe = None
+    if inputs.get("RESUME_TRAINING"):
+        try:
+            with open(os.path.join(str(inputs["RESUME_TRAINING"]), "training_state.json"), encoding="utf-8") as handle:
+                old_recipe = json.load(handle).get("resolution_recipe")
+        except (OSError, ValueError, TypeError):
+            pass
+    legacy = isinstance(old_recipe, dict) and old_recipe.get("rare_crop_policy") != "additive-v2"
+    if legacy:
+        percent = float(old_recipe.get("percent", 0))
+        detail = bool(percent)
+        rare_enabled = bool(old_recipe.get("rare_crop_policy") == "additive-v1" or
+                            (percent and old_recipe.get("rare")))
+    crops = bool(detail or rare_enabled)
     if not crops and not inputs.get("RESOLUTION_STAGING"):
         return  # a genuine no-op: no tagger, alternate cache or stage restrictions
     if (run.stage_mp(desc, inputs)
@@ -365,8 +384,17 @@ def plan_views(desc, inputs, plan, train):
         except ValueError as exc:
             raise ValueError("Install JTP-3 or WD EVA02 in Crop Tool, or disable both crop tag options.") from exc
     root = os.path.splitext(inputs["DATASET_CONFIG"])[0]
-    cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=_enabled(inputs.get("RARE_TARGETING", True)),
+    cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=rare_enabled,
                verify=_enabled(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
+    if legacy:
+        # Preserve implicit legacy defaults as well as the explicit v1 policy.
+        cfg["rare"] = old_recipe.get("rare", cfg["rare"])
+        cfg["verify"] = old_recipe.get("verify", cfg["verify"])
+        for key in ("rare_crop_level", "rare_crop_policy"):
+            if key in old_recipe:
+                cfg[key] = old_recipe[key]
+    elif crops:
+        cfg.update(detail=detail, rare_crop_policy="additive-v2")
     cfg["concept_loss"] = bool(crops and (cfg["rare"] or cfg["verify"]) and inputs.get("CONCEPT_LOSS"))
     if inputs.get("_holdout_file"):
         cfg["holdout_file"] = inputs["_holdout_file"]
@@ -374,13 +402,11 @@ def plan_views(desc, inputs, plan, train):
         # and its own cache pass includes the held-out images. Never use the
         # newly active training resolution to rebuild the validation set.
         cfg["validation_dataset"] = inputs["DATASET_CONFIG"]
-    if crops and cfg["rare"]:
+    if crops and cfg["rare"] and not legacy:
         level = int(inputs.get("RARE_CROP_LEVEL") or 1)
         if not 1 <= level <= 4:
-            raise ValueError("Rare crop coverage must be between 1 and 4.")
+            raise ValueError("Rare crops per image must be between 1 and 4.")
         cfg["rare_crop_level"] = level
-        # Changed sampler contract: never silently resume a rotating checkpoint.
-        cfg["rare_crop_policy"] = "additive-v1"
     total = sum(s["epochs"] for s in stages)
     # Only the web process runner understands a staged cache handoff. Existing
     # direct/desktop launches keep their eager-cache behavior.
@@ -474,7 +500,8 @@ def plan_views(desc, inputs, plan, train):
             key = ("crop" if detail else "whole") + f"-{mp:g}"
             file = root + "_" + key + ".toml"
             view_inputs = {**inputs, "megapixels": mp, "BATCH_SIZE": "1"}
-            body = run.dataset_toml(desc, view_inputs, "-" + key)
+            suffix = "-" + key + ("-additive-v2" if detail and cfg.get("rare_crop_policy") == "additive-v2" else "")
+            body = run.dataset_toml(desc, view_inputs, suffix)
             if "cache_directory =" not in body:
                 raise ValueError("Choose a cache directory for alternate resolutions.")
             if detail:
@@ -485,7 +512,8 @@ def plan_views(desc, inputs, plan, train):
                     # Stable per-view source slot: adding/removing an earlier stage
                     # must not move this stage's crops to another cache identity.
                     slot = sum(1 for source in cfg["sources"] if source["mp"] == mp)
-                    target = root + "_crops/" + key + "/" + str(slot)
+                    directory = "_crops_additive_v2/" if cfg.get("rare_crop_policy") == "additive-v2" else "_crops/"
+                    target = root + directory + key + "/" + str(slot)
                     cfg["sources"].append(dict(folder=block["image_directory"], target=target, mp=mp,
                                                item_prefix=block.get("item_prefix", ""),
                                                ext=inputs.get("caption_ext") or ".txt"))
@@ -655,6 +683,28 @@ def rare_crop_exposures(records, view_indices, source_keys):
                 raise ValueError(f"Missing rare crop cache for {source!r}. Rebuild the crop cache.")
             continue
         out.setdefault(view, []).extend((source, key) for key in variants[view, source])
+    return {view: sorted(entries) for view, entries in out.items()}
+
+
+def additive_crop_exposures(records, view_indices, source_keys):
+    """Join explicit detail/rare audit entries to caches. No unaudited derivative can train."""
+    from pathlib import Path
+    source_keys = set(source_keys)
+    out, seen = {}, set()
+    for row in records:
+        view = f"crop-{float(row['mp']):g}"
+        source = row.get("source_key") or Path(row["source"]).stem
+        if source not in source_keys or view not in view_indices:
+            continue
+        for entry in row.get("exposures", []):
+            key = entry["key"]
+            if entry.get("kind") not in ("detail", "rare") or key not in view_indices[view]:
+                raise ValueError(f"Missing or invalid additive crop {key!r}. Rebuild the crop cache.")
+            identity = view, key
+            if identity in seen:
+                raise ValueError(f"Duplicate additive crop {key!r}.")
+            seen.add(identity)
+            out.setdefault(view, []).append((source, key))
     return {view: sorted(entries) for view, entries in out.items()}
 
 
