@@ -1198,7 +1198,10 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         torch.cuda.empty_cache()
     _preview_vram("preview start", reset_peak=True)
     paths = []
-    preview_multiplier = getattr(net, "set_preview_multiplier", net.set_trainable_multiplier)
+    # Resolve the multiplier only for previews that actually change it.
+    # A dedicated preview setter must not eagerly evaluate the fallback.
+    if slider or strengths:
+        preview_multiplier = getattr(net, "set_preview_multiplier", None) or net.set_trainable_multiplier
     was_training = dit.training
     done = set()           # what this preview has changed, so the finally undoes exactly that, wherever it failed
     try:

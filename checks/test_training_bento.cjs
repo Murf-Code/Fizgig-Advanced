@@ -95,7 +95,7 @@ assert.ok(src.includes('id:"trainingModelOpen"'));
 assert.ok(src.includes('id:"trainingModelDialog"'));
 assert.ok(src.includes('dialog.addEventListener("close"'));
 assert.ok(app.includes('if(!openTrainingModelDialog())return'));
-assert.ok(app.includes('if(on)$("trainingModelDialog")?.close()'));
+assert.ok(app.includes('if(on&&!S.liveStageEditor)$("trainingModelDialog")?.close()'));
 assert.ok(css.includes('training-more-tabs { grid-template-columns:minmax(0,1fr); }'));
 assert.ok(css.includes('.training-model-dialog::backdrop'));
 {

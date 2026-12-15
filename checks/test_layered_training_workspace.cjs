@@ -191,7 +191,7 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   const begin=app.indexOf("const TRAINING_CORE_CARDS ="),end=app.indexOf("function trainingCoreSlot(",begin);
   const cards=new Function(app.slice(begin,end)+"\nreturn TRAINING_CORE_CARDS;")();
   const keys=cards.find(c=>c.id==="learning").keys;
-  assert.equal(keys.slice(-5).join(","),"FAMILY_EMA,KREA2_TRAINING_METHOD,KREA2_SELECTIVE_BLOCK_CHECK,KREA2_DIRECTION_EDIT,KREA2_DIRECTION_TARGET_TAGS");
+  assert.equal(keys.slice(-6).join(","),"FAMILY_EMA,KREA2_TRAINING_METHOD,RESOLUTION_STAGING,KREA2_SELECTIVE_BLOCK_CHECK,KREA2_DIRECTION_EDIT,KREA2_DIRECTION_TARGET_TAGS");
   assert.ok(!keys.includes("KREA2_SELECTIVE_COMPENSATION"));
   assert.equal(keys[keys.indexOf("POLORA_MAGNITUDE")+1],"PURESOAP_BOUND");
   assert.equal(cards.flatMap(c=>c.keys).filter(k=>k==="PURESOAP_BOUND").length,1);

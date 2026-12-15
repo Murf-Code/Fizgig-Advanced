@@ -66,7 +66,7 @@ def test_compile_is_on_unless_the_args_turn_it_off():
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_a_box_writes_its_word_into_the_args():
     src = open(os.path.join(ROOT, "src/fizgig/web/static/app.js"), encoding="utf-8").read()
-    fn = re.search(r"function setOptArg\(raw, key, val\) \{.*?\n\}\n", src, re.S).group()
+    fn = re.search(r"function setOptArg\(raw, key, val\) \{[^\n]*\n.*?\n\}\n", src, re.S).group()
     cases = [["magnitude_scale=3 ns_steps=6", "magnitude_scale", "2.5"], ["magnitude_scale=3", "compile", "True"],
              ["a=1 compile=True b=2", "compile", ""], ["", "curvature_beta", "0.95"]]
     js = fn + f"console.log(JSON.stringify({json.dumps(cases)}.map((c) => setOptArg(...c))));"

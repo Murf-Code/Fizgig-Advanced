@@ -24,7 +24,7 @@ async function check(mode,sort,filter,expected){
   assert.match(app,/snapshot=network\?\.snapshotMap\?\.\(\)/);
   assert.match(app,/snapshot\.picked===\(S\.cap\.studioExplorePickedTag\|\|null\)/);
   assert.match(app,/\}:explicitResume\|\|refreshResume/);
-  assert.match(app,/if\(mountedExploreView===view\)return;\s*\/\/[^\n]*\n\s*rememberConstellation\(\)/);
+  assert.match(app,/if\(mountedExploreView===view\)return;\s*\/\/[^\n]*\n\s*rememberTagScroll\(\);\s*rememberConstellation\(\)/);
   assert.doesNotMatch(app,/if\(view!=="constellation"\)S\.cap\.studioConstellationRefresh=null/);
   const save=app.slice(app.indexOf("  const rememberConstellation=()=>{"),app.indexOf("  S.cap.studioStageDispose=()=>{"));
   const items=[],network={dataset:{mapKey:"dataset|.txt"},mapRevision:3,mapItems:items,

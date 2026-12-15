@@ -4,7 +4,9 @@ const css=fs.readFileSync(path.resolve(__dirname,"../src/fizgig/web/static/style
 new Function(app);
 const start=app.indexOf("/* TRAINING_LOSS_UX_BEGIN"),end=app.indexOf("/* TRAINING_LOSS_UX_END");
 function el(tag,props={},...children){return {tag,props,children,attrs:{...props},setAttribute(k,v){this.attrs[k]=v},addEventListener(k,fn){this[k]=fn}}}
-const api=new Function("el",app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover,trainingHoverFields,trainingSavedCheckpointMarker};")(el);
+const keyStart=app.indexOf("function validationKey("),keyEnd=app.indexOf("\n",keyStart);
+assert.ok(keyStart>=0&&keyEnd>keyStart);
+const api=new Function("el",app.slice(keyStart,keyEnd)+"\n"+app.slice(start,end)+"\nreturn {trainingLossLegendButton,trainingLossStats,trainingEpochHover,trainingHoverFields,trainingSavedCheckpointMarker};")(el);
 const input={checked:true}; let redraws=0;
 const button=api.trainingLossLegendButton("Validation",{},"Fixed validation loss",input,()=>{redraws++;button._sync()});
 assert.equal(button.attrs["aria-pressed"],"true");

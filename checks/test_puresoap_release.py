@@ -163,7 +163,9 @@ def test_log_throttle_keeps_soap_diagnostics(monkeypatch):
     assert "[geometry-opt]" in buf.getvalue()
 
 
-def test_public_preset_matches_native_bitwise():
+def test_public_guard_policy_matches_native_bitwise(monkeypatch):
+    monkeypatch.setenv("FIZGIG_PURESOAP_TRANSPORT", "guard")
+    monkeypatch.setenv("FIZGIG_PURESOAP_SKIP_ROUNDTRIP", "0")
     g = torch.Generator().manual_seed(42)
     a = torch.nn.Parameter(torch.randn(32,6144,generator=g)*.01)
     b = torch.nn.Parameter(a.detach().clone())
@@ -185,6 +187,29 @@ def test_public_preset_matches_native_bitwise():
         equal(native_state, public_state)
     public.load_state_dict(copy.deepcopy(native.state_dict()))
     assert public.puresoap_policy() == (("guard", False),)
+
+
+def test_public_default_transport_and_legacy_resume(monkeypatch):
+    for key in ("FIZGIG_PURESOAP_TRANSPORT", "FIZGIG_PURESOAP_SKIP_ROUNDTRIP", "FIZGIG_PURESOAP_TELEMETRY"):
+        monkeypatch.delenv(key, raising=False)
+    g = torch.Generator().manual_seed(42)
+    p = torch.nn.Parameter(torch.randn(8, 64, generator=g) * .01)
+    opt, _ = create_optimizer("puresoap", [p], .00025)
+    assert opt.puresoap_policy() == (("permutation", True),)
+    for _ in range(22):
+        p.grad = torch.randn(p.shape, generator=g)
+        opt.step()
+        assert torch.isfinite(p).all()
+    state = copy.deepcopy(opt.state_dict())
+    resumed, _ = create_optimizer("puresoap", [p], .00025)
+    resumed.load_state_dict(state)
+    assert resumed.puresoap_policy() == (("permutation", True),)
+    equal(state, resumed.state_dict())
+    for group in state["param_groups"]:
+        group.pop("puresoap_transport")
+        group.pop("puresoap_skip_roundtrip")
+    resumed.load_state_dict(state)
+    assert resumed.puresoap_policy() == (("guard", False),)
 
 
 @pytest.mark.parametrize("raw", ["max_precond_dim=3073","max_precond_dim=0","max_precond_dim=True",

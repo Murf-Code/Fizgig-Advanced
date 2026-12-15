@@ -472,6 +472,8 @@ const keyStart = code.indexOf("const timestepMapKeys =");
 const keyEnd = code.indexOf(";", keyStart) + 1;
 if (keyStart < 0 || keyEnd <= keyStart) throw new Error("Missing timestep map keys");
 const updateTimestepMap = () => {};
+let stagePreviewCalls = 0;
+const renderStagePreview = () => { stagePreviewCalls++; };
 
 eval(code.slice(keyStart, keyEnd) + "\n" + snippet + "\nglobalThis.onValue = onValue; globalThis.PRODIGY_DEFAULT_ARGS = PRODIGY_DEFAULT_ARGS; globalThis.MUON_DEFAULT_ARGS = MUON_DEFAULT_ARGS;");
 
@@ -520,6 +522,7 @@ if("_LORA_OPTIMIZER" in S.values)throw new Error("Stale LoRA recipe snapshot");
 Object.assign(S.values,{FAMILY_KIND:"Fine-tune",OPTIMIZER_TYPE:"adafactor",OPTIMIZER_ARGS:"",LEARNING_RATE:"2e-5",_LORA_OPTIMIZER:"muon"});
 onValue(kind,"Standard LoRA");
 if(S.values.OPTIMIZER_TYPE!=="muon"||S.values.LEARNING_RATE!=="1e-4"||S.values.OPTIMIZER_ARGS!==MUON_DEFAULT_ARGS)throw new Error("Legacy optimizer restore failed");
+if (!stagePreviewCalls) throw new Error("Optimizer changes did not refresh the stage preview");
 console.log("JS_OK");
 """
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True)

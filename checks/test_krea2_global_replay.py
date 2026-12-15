@@ -901,7 +901,8 @@ def test_batch1_partial_accumulation_real_update(method, suspended, accum, input
     import logging
     from pathlib import Path
     from types import SimpleNamespace
-    from fizgig.training.numerical_safety import checked_clip_grad_norm
+    from fizgig.training.numerical_safety import checked_clip_grad_norm, require_finite_tensors
+    from fizgig.families.lora import FamilyLoRA
     from fizgig.training.optimizers import owns_its_rate
 
     trainer = Path(__file__).resolve().parents[1] / "src/fizgig/families/train.py"
@@ -978,7 +979,8 @@ def test_batch1_partial_accumulation_real_update(method, suspended, accum, input
               checked_clip_grad_norm=check_mean, max_grad_norm=0., global_step=actual_count,
               owns_its_rate=owns_its_rate, optimizer=opt, sf_weights=None, _polora=False, driver=driver,
               selective_global_replay=selective, vesper_candidate=False, selective_compensation=False,
-              logger=logging.getLogger(__name__), require_finite_tensors=lambda *a: None,
+              logger=logging.getLogger(__name__), net=net, FamilyLoRA=FamilyLoRA,
+              require_finite_tensors=require_finite_tensors,
               scheduler=scheduler, catching=[False], share_now=[{"epoch": 1} if shared else None],
               ema=SimpleNamespace(update=lambda: events.append("ema")))
     exec(compile(factory, str(trainer), "exec"), ns)
