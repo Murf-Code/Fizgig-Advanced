@@ -395,6 +395,14 @@ def plan_views(desc, inputs, plan, train):
                 cfg[key] = old_recipe[key]
     elif crops:
         cfg.update(detail=detail, rare_crop_policy="additive-v2")
+    if crops and not legacy:
+        # Do not add crop settings to the UI; use the Captions tab selection.
+        from fizgig.dataset.crop_recaption import select_model
+        selected = inputs.get("recaption_with")
+        model = select_model(selected, inputs.get("captioner") or run._model(inputs, desc, "text_encoder"))
+        cfg["crop_recaption"] = {"model": model}
+        if selected and model and selected.get("captioner") != model.get("captioner"):
+            plan.console.append("[detail] Tag-only captioner selected; using configured Qwen for prose crops.")
     cfg["concept_loss"] = bool(crops and (cfg["rare"] or cfg["verify"]) and inputs.get("CONCEPT_LOSS"))
     if inputs.get("_holdout_file"):
         cfg["holdout_file"] = inputs["_holdout_file"]
@@ -520,7 +528,9 @@ def plan_views(desc, inputs, plan, train):
                     target = root + directory + key + "/" + str(slot)
                     cfg["sources"].append(dict(folder=block["image_directory"], target=target, mp=mp,
                                                item_prefix=block.get("item_prefix", ""),
-                                               ext=inputs.get("caption_ext") or ".txt"))
+                                               ext=inputs.get("caption_ext") or ".txt",
+                                               trigger=(inputs.get("recaption_triggers") or {}).get(
+                                                   block.get("item_prefix", ""), inputs.get("caption_trigger") or "")))
                     return 'image_directory = "' + target.replace(chr(92), "/") + '"'
                 body = re.sub(r'^image_directory = "(.+)"$', replace, body, flags=re.M)
             cfg["views"][key] = file

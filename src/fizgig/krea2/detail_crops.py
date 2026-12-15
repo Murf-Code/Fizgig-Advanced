@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 from fizgig.dataset import masks, taggers, wd_tagger as wd
 from fizgig.dataset.image_dataset import glob_images
 from fizgig.dataset.annotation_format import parse_annotation
+from fizgig.dataset.crop_recaption import CropCaptioner
 from fizgig.krea2.combined_crops import judge
 
 
@@ -152,6 +153,26 @@ def _variant_name(pic, pick, pixels, mask):
     return "fgrare_" + digest.hexdigest()[:24]
 
 
+def _pixels_and_mask(pic):
+    with Image.open(pic) as raw:
+        image = ImageOps.exif_transpose(raw).convert("RGB")
+    mask_path = masks.mask_for(pic)
+    mask = None
+    if mask_path:
+        with Image.open(mask_path) as raw_mask:
+            mask = ImageOps.exif_transpose(raw_mask).convert("L").resize(image.size)
+    return image, mask
+
+
+def _visual_tags(tagger, pixels, threshold):
+    """Internal-only visual vocabulary for prose sources, not written as captions."""
+    scores = tagger.scores(pixels)
+    who = getattr(tagger, "who", wd.WHO)
+    return [key for key, score in sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
+            if tagger.categories.get(key) in (wd.GENERAL, *who)
+            and score >= wd.bar_for(key, tagger.categories[key], threshold)]
+
+
 def prepare(path):
     cfg = json.loads(path.read_text(encoding="utf-8-sig"))
     counts, texts, jobs = Counter(), {}, []
@@ -198,6 +219,7 @@ def prepare(path):
         name, module, folder = taggers.research_tagger()
         print(f"[detail] Checking crop tags with {name}", flush=True)
         tagger, threshold = module.Tagger(folder), module.KEEP_SCORE
+    recaption = cfg.get("crop_recaption")
     audit = []
     level = int(cfg.get("rare_crop_level", 1)) if cfg["rare"] else 1
     if not 1 <= level <= 4:
@@ -205,28 +227,59 @@ def prepare(path):
     generated = defaultdict(set)
     used = set(destinations)
     stats = defaultdict(lambda: [0, 0, set()])
+    # Geometry and vision-tag scoring finish before any language model is loaded.
+    selections = []
+    selection_texts = dict(texts)
+    captioner = None
     try:
-        for i, (pic, src) in enumerate(jobs, 1):
-            target = Path(src["target"])
-            target.mkdir(parents=True, exist_ok=True)
-            with Image.open(pic) as raw:
-                image = ImageOps.exif_transpose(raw).convert("RGB")
-            mask_path = masks.mask_for(pic)
-            mask = None
-            if mask_path:
-                with Image.open(mask_path) as raw_mask:
-                    mask = ImageOps.exif_transpose(raw_mask).convert("L").resize(image.size)
+        if recaption is not None and cfg["rare"] and tagger is not None:
+            for pic, text in texts.items():
+                if parse_annotation(text).kind != "prose":
+                    continue
+                with Image.open(pic) as raw:
+                    image = ImageOps.exif_transpose(raw).convert("RGB")
+                tags = _visual_tags(tagger, image, threshold)
+                if tags:
+                    selection_texts[pic] = ", ".join(tags)
+                    counts.update(set(tags))
+        for pic, src in jobs:
+            image, mask = _pixels_and_mask(pic)
             ratio = min(.5, src["mp"]/cfg["stages"][0]["mp"])
             if additive:
-                picks = choose_additive(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
+                picks = choose_additive(image, mask, ratio, selection_texts[pic], counts, len(texts), tagger, threshold,
                                         cfg.get("detail", False), cfg["rare"], cfg["verify"], level)
             else:
-                picks = choose_variants(image, mask, ratio, texts[pic], counts, len(texts), tagger, threshold,
+                picks = choose_variants(image, mask, ratio, selection_texts[pic], counts, len(texts), tagger, threshold,
                                         cfg["rare"], cfg["verify"], level)
+            selections.append((pic, src, picks))
+    finally:
+        if tagger is not None:
+            tagger.close()
+            tagger = None
+
+    if recaption is not None and any(parse_annotation(texts[pic]).kind != "tags" and picks
+                                     for pic, src, picks in selections):
+        captioner = CropCaptioner(recaption.get("model"), path.with_suffix(".crop-caption-cache"))
+    skipped = 0
+    try:
+        for i, (pic, src, picks) in enumerate(selections, 1):
+            target = Path(src["target"])
+            image, mask = _pixels_and_mask(pic)
             variants = []
             for number, pick in enumerate(picks):
                 pixels = image.crop(pick["box"])
                 crop_mask = mask.crop(pick["box"]) if mask is not None else None
+                if captioner is not None and parse_annotation(texts[pic]).kind != "tags":
+                    try:
+                        pick = dict(pick, caption=captioner.caption(
+                            pixels, texts[pic], pick["caption"], pick.get("added_tags", ()), src.get("trigger", "")),
+                            caption_model=(recaption.get("model") or {}).get("captioner", ""))
+                    except Exception as exc:
+                        # A wrong full-image caption is worse than no extra visit.
+                        # Original images remain in the training dataset.
+                        skipped += 1
+                        print(f"[detail] Skipping crop of {pic.name}: caption generation failed ({exc})", flush=True)
+                        continue
                 stem = _variant_name(pic, pick, pixels, crop_mask) if additive or number else pic.stem
                 if additive or number:
                     identity = (str(target.resolve()).casefold(), stem.casefold())
@@ -290,8 +343,10 @@ def prepare(path):
                   + ("all verified rare crops are additive training exposures" if cfg.get("rare_crop_policy") == "additive-v1"
                      else "ordinary detail crop selection"), flush=True)
     finally:
-        if tagger is not None:
-            tagger.close()
+        if captioner is not None:
+            captioner.close()
+            print(f"[detail] Crop captions: {captioner.generated} generated, {captioner.reused} cached, "
+                  f"{skipped} skipped", flush=True)
     path.with_suffix(".audit.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
 
 
