@@ -118,3 +118,15 @@ def test_handoff_baseline_and_diagnostic_records(tmp_path):
         assert result["val_groups"][0][2] == [.15, .16]
         assert result["val_groups"][1][4] == "stage_baseline"
         assert [d["phase"] for d in result.get("handoff_validation", [])] == ([] if legacy else ["ema", "frozen"])
+
+
+def test_difficult_images_log_and_checkpoint_rollback(tmp_path):
+    writer = log.StepLog(tmp_path, "difficulty")
+    writer.add(1, 1, .2)
+    writer.add_difficult_images(1, 1, 1, {"average": {"value": 1.0}, "baseline_epoch": None})
+    writer.add(2, 2, .1)
+    writer.add_difficult_images(2, 2, 2, {"average": {"value": .9}, "baseline_epoch": 2})
+    writer.flush()
+    assert [r["stage"] for r in log.read(writer.path)["difficult_images"]] == [1, 2]
+    restored = log.StepLog(tmp_path, "difficulty", start_step=1)
+    assert [r["stage"] for r in log.read(restored.path)["difficult_images"]] == [1]

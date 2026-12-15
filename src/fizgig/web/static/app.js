@@ -11476,6 +11476,33 @@ function updateTrainingGraph(state,data) {
 }
 const TRAIN_VALIDATION_MODE = "fizgig_training_validation_mode";
 
+// Keep stage boundaries and missing observations as explicit gaps.
+function difficultImageParts(records,key) {
+  const parts=[];
+  let part=[],stage=null,epoch=null;
+  for(const r of records||[]){
+    if(r.stage!==stage || (epoch!==null && r.epoch!==epoch+1)){
+      if(part.length)parts.push(part);
+      part=[];
+    }
+    stage=r.stage;epoch=r.epoch;
+    const v=r[key]?.value;
+    if(v==null||!Number.isFinite(v)){
+      if(part.length)parts.push(part);
+      part=[];
+    }else part.push([r.step,v]);
+  }
+  if(part.length)parts.push(part);
+  return parts;
+}
+function difficultImageCoverage(records) {
+  const last=records?.at(-1);
+  if(!last)return "";
+  if(last.baseline_epoch==null)return "Building fixed cohorts · waiting for enough matched image observations";
+  const show=k=>last[k].observed+"/"+last[k].total;
+  return "Difficult "+show("difficult")+" · Easy "+show("easy")+" observed · Cohorts fixed at e"+last.baseline_epoch;
+}
+
 function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   const grid = el("div", {class:"fg-category-grid" + (onlyTitle ? " fg-category-fullscreen" : "")});
   grid._disposeExpanded = () => grid.querySelectorAll(".loss-graph-plot").forEach(p=>p._fgResizeObserver?.disconnect());
@@ -11505,6 +11532,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   function chart(title, lines, options = {}, target = grid) {
     if (onlyTitle && title !== onlyTitle) return;
     const panel = el("div", {class:"fg-dashboard-card fg-category-card"});
+    if(options.fullWidth)panel.classList.add("fg-difficult-image-card");
     if (!onlyTitle && options.externalHeading) panel.classList.add("fg-category-no-heading");
     const legend = el("div", {class: "lg-legend"});
     const read = el("div", {class: "field-hint loss-graph-read"});
@@ -11512,6 +11540,7 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
     if (!options.externalHeading || onlyTitle)
       panel.append(el("div", {class:"fg-card-heading"}, el("span",{text:title}), ...(onlyTitle ? [] : [fgExpandButton(title,dashboard,data)])));
     panel.append(host, legend, read);
+    if(options.note)panel.append(el("div",{class:"field-hint",text:options.note}));
     target.append(panel);
     if (!lines.some(s => s.parts.some(p => p.length))) {
       dashboard.signalStyles ||= trainingSignalStyles();
@@ -11738,6 +11767,15 @@ function splitTrainingGraphs(data, dashboard, onlyTitle = null) {
   chart("Training loss", [series("Step loss", "lg-raw", pts, 2), series("Smoothed", "lg-smooth", smooth, 1)], {fit, log: settings.log});
   chart("Learning rate", [series("Learning rate", "lg-lr", lr, 3)], {range: [0, lrAxis(lr.map(p => p[3])).top], rate: true});
   if (pf.length) chart("LoRA factor scale", [series("Factor scale", "lg-pf", pf, 1)], {range: [0, Math.max(...pf.map(p => p[1])) * 1.1 || 1]});
+  const difficulty=data.difficult_images;
+  if(Array.isArray(difficulty)&&difficulty.length){
+    const lines=[["Difficult images","lg-difficult","difficult"],["Average","lg-difficulty-average","average"],["Easy images","lg-easy","easy"]]
+      .map(([name,cls,key])=>series(name,cls,[],1,true,difficultImageParts(difficulty,key)));
+    chart("Difficult image loss",lines,{fullWidth:true,empty:"Waiting for enough matched image observations.",
+      fit:[1,...lines.flatMap(s=>s.parts.flatMap(p=>p.map(q=>q[1])))],
+      stepDetail:difficultImageCoverage(difficulty),
+      note:"Relative raw loss · 1 = matched peer median · rolling 4 completed epochs · compare within each stage"});
+  }
   return grid;
 }
 

@@ -459,3 +459,14 @@ console.log("Form retry coalescing, earlier deadline and stale generation passed
   assert.deepEqual(svg.children.map(n=>n.tag),["line","path"]);
   console.log("Handoff validation split, groups, marker and snapshot separation passed.");
 })();
+
+(()=>{
+  const api=new Function(cut("function difficultImageParts(","function splitTrainingGraphs(")+"return {difficultImageParts,difficultImageCoverage};")();
+  const rows=[{step:48,epoch:1,stage:1,difficult:{value:1.8}},{step:96,epoch:2,stage:1,difficult:{value:1.6}},
+    {step:144,epoch:3,stage:2,difficult:{value:1.7}},{step:192,epoch:4,stage:2,difficult:{value:null}},
+    {step:240,epoch:5,stage:2,difficult:{value:1.2}}];
+  assert.deepEqual(api.difficultImageParts(rows,"difficult"),[[[48,1.8],[96,1.6]],[[144,1.7]],[[240,1.2]]]);
+  assert.equal(api.difficultImageCoverage([{baseline_epoch:2,difficult:{observed:8,total:12},easy:{observed:11,total:12}}]),"Difficult 8/12 · Easy 11/12 observed · Cohorts fixed at e2");
+  assert.deepEqual(api.difficultImageParts([],"easy"),[]);
+  console.log("Difficult-image chart stage gaps, missing coverage and fixed cohort readout passed.");
+})();

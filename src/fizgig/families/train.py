@@ -6167,6 +6167,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if concept_watch is not None:
             try:
                 report = concept_watch.boundary(epoch + 1, complete=not (resume_mid and epoch == start_epoch))
+                if report.get("difficulty") is not None:
+                    steplog.add_difficult_images(step_off + global_step, epoch + 1, number + 1, report["difficulty"])
                 logger.info("[concept-loss] %d matched sources, %d rare-tag groups, %d candidate crop weights",
                             len(report["images"]), len(report["groups"]), len(report["next_crop_weights"]))
             except (OSError, ValueError) as exc:

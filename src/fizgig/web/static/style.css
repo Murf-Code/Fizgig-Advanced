@@ -8713,3 +8713,16 @@ body.caption-glass-ui .studio-image-context-menu .studio-danger-action:not(:disa
 .resolution-stage-dialog .resolution-stage-row input, .resolution-stage-dialog .resolution-stage-row select { width: 100%; min-width: 0; box-sizing: border-box; }
 .resolution-stage-edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
 .resolution-stage-dialog > .resolution-stage-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* Experimental image-loss analytics: final full-width card, no change to ordinary graph layouts. */
+.fg-category-grid > .fg-difficult-image-card { grid-column: 1 / -1; }
+.lg-difficult, .lg-difficulty-average, .lg-easy { fill: none; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.lg-difficult { stroke: #e58b79; }
+.lg-difficulty-average { stroke: #d6a55a; }
+.lg-easy { stroke: #65bca3; }
+.lg-difficult-dot { fill: #e58b79; }
+.lg-difficulty-average-dot { fill: #d6a55a; }
+.lg-easy-dot { fill: #65bca3; }
+.lg-sw-difficult { background: #e58b79; }
+.lg-sw-difficulty-average { background: #d6a55a; }
+.lg-sw-easy { background: #65bca3; }

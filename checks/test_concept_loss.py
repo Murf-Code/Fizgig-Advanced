@@ -61,3 +61,22 @@ def test_audit_and_resume(tmp_path):
     assert restored.multiplier("a", "crop", .5, 1.) == 1.1
     restored.begin(1, 2)
     assert restored.multiplier("a", "crop", .5, 1.) == 1.
+
+
+def test_difficulty_fixed_cohorts_and_stage_normalization():
+    from fizgig.krea2.concept_loss import difficulty_summary
+    rows = []
+    for e in (1, 2):
+        for i in range(8):
+            rows.append([e, 0, str(i), "whole", 1., 0, float(i + 1)])
+    cohort, first = difficulty_summary(rows, 0, 2)
+    assert cohort["difficult"] == ["6", "7"] and cohort["easy"] == ["0", "1"]
+    assert first["difficult"]["value"] > first["easy"]["value"]
+    changed = [[3, 1, str(i), "crop", .5, 1, float(8-i)*100] for i in range(8)]
+    same, second = difficulty_summary(rows + changed, 1, 3, cohort)
+    assert same == cohort
+    assert second["difficult"]["value"] < second["easy"]["value"]
+    _, missing = difficulty_summary(changed[:5], 1, 4, cohort)
+    assert missing["difficult"]["value"] is None
+    _, unmatched = difficulty_summary([[3, 1, str(i), "crop", .5, i, 2.] for i in range(4)], 1, 3, cohort)
+    assert unmatched["average"]["value"] is None

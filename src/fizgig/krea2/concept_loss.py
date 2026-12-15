@@ -64,6 +64,46 @@ def summarize(rows, tags, stage):
     return images, output, weights
 
 
+def difficulty_scores(rows, stage):
+    """One vote per source; compare unweighted losses only in matching stage/MP/view/timestep cells."""
+    cells = defaultdict(list)
+    for epoch, s, key, view, mp, band, loss in rows:
+        if s == stage and math.isfinite(loss) and loss >= 0:
+            cells[mp, view, band, key].append(loss)
+    peers = defaultdict(dict)
+    for (mp, view, band, key), values in cells.items():
+        peers[mp, view, band][key] = sum(values) / len(values)
+    ratios = defaultdict(list)
+    for values in peers.values():
+        if len(values) < MIN_PEERS + 1:
+            continue
+        reference = median(values.values())
+        if reference <= 1e-12:
+            continue
+        for key, value in values.items():
+            ratios[key].append(value / reference)
+    return {key: median(values) for key, values in ratios.items()}
+
+
+def difficulty_summary(rows, stage, epoch, cohort=None):
+    """Fix top/bottom quartiles once; never silently reselect difficult images."""
+    scores = difficulty_scores(rows, stage)
+    if cohort is None and len(scores) >= 8 and len({r[0] for r in rows if r[1] == stage}) >= 2:
+        keys = sorted(scores, key=lambda k: (scores[k], k))
+        n = max(1, len(keys) // 4)
+        cohort = dict(epoch=epoch, difficult=keys[-n:], easy=keys[:n])
+    def measure(keys):
+        values = [scores[k] for k in keys if k in scores]
+        # Missing members are not treated as recovered; avoid drawing poorly covered cohorts.
+        return dict(value=round(sum(values) / len(values), 6)
+                    if values and len(values) * 2 >= len(keys) else None,
+                    observed=len(values), total=len(keys))
+    return cohort, dict(difficult=measure(cohort["difficult"] if cohort else []),
+                        easy=measure(cohort["easy"] if cohort else []),
+                        average=measure(list(scores)), sources=len(scores),
+                        baseline_epoch=cohort["epoch"] if cohort else None)
+
+
 def audit_tags(records):
     """Use only vision-confirmed tags and actual dataset frequency."""
     tags = {}
@@ -88,10 +128,14 @@ class ConceptWatch:
         self.rows, self.pending, self.weights = [], [], {}
         self.stage = None
         self.completed = start_epoch
+        self.difficulty_cohort = None
         if resume and self.path.is_file():
             prior = json.loads(self.path.read_text(encoding="utf-8"))
             # Never reuse measurements beyond the restored checkpoint.
             self.rows = [r for r in prior.get("rows", []) if r[0] <= start_epoch]
+            cohort = prior.get("difficulty_cohort")
+            if isinstance(cohort, dict) and cohort.get("epoch", start_epoch + 1) <= start_epoch:
+                self.difficulty_cohort = cohort
         elif self.path.exists():
             self.path.unlink()
 
@@ -121,7 +165,11 @@ class ConceptWatch:
         self.pending = []
         self.rows = [r for r in self.rows if r[0] > epoch - WINDOW]
         images, groups, self.weights = summarize(self.rows, self.tags, self.stage)
+        difficulty = None
+        if complete:
+            self.difficulty_cohort, difficulty = difficulty_summary(self.rows, self.stage, epoch, self.difficulty_cohort)
         report = dict(version=1, epoch=epoch, stage=self.stage,
+                      difficulty_cohort=self.difficulty_cohort, difficulty=difficulty,
                       method="observational; same stage/MP/timestep band; peer normalized",
                       images=images, groups=groups, rows=self.rows,
                       next_crop_weights=[dict(source=k, mp=mp, multiplier=v)

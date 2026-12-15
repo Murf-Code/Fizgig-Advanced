@@ -98,6 +98,14 @@ class StepLog:
         self.buf.append(json.dumps(rec) + "\n")
         self.flush()
 
+    def add_difficult_images(self, step, epoch, stage, summary):
+        """One completed-epoch observation; native step-log rollback also rolls back this graph."""
+        if self.path is None:
+            return
+        rec = dict(k="difficult_images", s=int(step), e=int(epoch), stage=int(stage), summary=summary)
+        self.buf.append(json.dumps(rec, allow_nan=False) + "\n")
+        self.flush()
+
     def add_handoff_validation(self, step, stage, phase, loss, per_t, groups, *, snapshot, seg=0):
         """Diagnostic only: separate from ordinary validation and decisions."""
         if self.path is None:
@@ -192,7 +200,7 @@ def _read_uncached(path, max_points=4000):
     with 2 or 3 validation groups: [[step, epoch, [mean of each group], seg], ...], [] otherwise - the "val" rows
     keep their shape), and "stop": where an early stop finished the run ({step, epoch, best_step, best_epoch,
     best}) or None}."""
-    stages, handoff = [], []
+    stages, handoff, difficult = [], [], []
     rows, val, stop, pf, vgroups = [], [], None, [], []
     progressive = os.path.basename(path) == "steps.jsonl"
     default_lr = None
@@ -224,6 +232,9 @@ def _read_uncached(path, max_points=4000):
                         continue
                     if d.get("k") == "pf":
                         pf.append([int(d["s"]), float(d["f"]), float(d["m"])])
+                        continue
+                    if d.get("k") == "difficult_images":
+                        difficult.append(dict(step=int(d["s"]), epoch=int(d["e"]), stage=int(d["stage"]), **d["summary"]))
                         continue
                     if d.get("k") == "handoff_validation":
                         handoff.append(dict(step=int(d["s"]), stage=int(d["stage"]), phase=str(d["phase"]),
@@ -274,7 +285,8 @@ def _read_uncached(path, max_points=4000):
     return {"points": pts, "epochs": epochs, "steps": len(rows), "stride": k, "epoch_mean": epoch_means(rows),
             "running_avg": _thin(running_avg(rows), max_points), "val": val, "val_groups": vgroups, "stop": stop,
             "polora": _thin(pf, max_points), **({"stages": stages} if stages else {}),
-            **({"handoff_validation": handoff} if handoff else {})}
+            **({"handoff_validation": handoff} if handoff else {}),
+            **({"difficult_images": difficult} if difficult else {})}
 
 _READ_CACHE_MAX = 4
 _READ_CACHE_MAX_BYTES = 16 * 2**20
