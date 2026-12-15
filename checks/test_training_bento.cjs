@@ -217,3 +217,21 @@ assert.match(css,/@container training-data \(max-width:540px\)\s*\{[\s\S]*?grid-
 assert.match(css,/\.training-data-dialog[^\n]*\.form-row\.kind-check:has\(input:checked\)\s*\{[^}]*border-color:var\(--accent-border\)/);
 assert.ok(src.includes('sections:["subjects","masks","captions"]'));
 assert.ok(src.includes('class:"training-model-dialog training-data-dialog"'));
+
+
+ // Batch-aware stage estimates use image throughput, not steps or VRAM.
+{
+  const src=app.slice(app.indexOf("function stageExpectedMP("),app.indexOf("function renderStageRehearsal("));
+  const {stageBatchThroughput,stageWorkloadEstimate}=new Function(src+"\nreturn {stageBatchThroughput,stageWorkloadEstimate};")();
+  assert.deepEqual([1,2,3,4,5,6,7,8,16].map(stageBatchThroughput),[1,1.15,1.25,1.35,1.4,1.45,1.5,1.55,1.55]);
+  assert.equal(stageBatchThroughput(0),null);
+  assert.equal(stageBatchThroughput(1.5),null);
+  const rows=[{mp:1,epochs:12,batch:1},{mp:.5,epochs:15,batch:1},{mp:.25,epochs:15,batch:2}];
+  assert.deepEqual(stageWorkloadEstimate(rows,0),{savedPixels:45,savedTime:46});
+  assert.deepEqual(stageWorkloadEstimate(rows.map(s=>({...s,batch:1})),0),{savedPixels:45,savedTime:45});
+  assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:10,batch:2}],0),{savedPixels:0,savedTime:13});
+  assert.deepEqual(stageWorkloadEstimate([{mp:1,epochs:1,batch:1},{mp:.5,epochs:1,batch:2}],100),{savedPixels:0,savedTime:7});
+  assert.equal(stageWorkloadEstimate([{mp:1,epochs:10,batch:0}],0),null);
+  assert.ok(app.includes("stageWorkloadEstimate(rows,mix.rehearsal)"));
+  assert.ok(app.includes("base training time"));
+}

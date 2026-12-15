@@ -1787,6 +1787,27 @@ function stageRehearsalMix(value, cropEnabled, cropValue=50){
 function stageExpectedMP(mp,initial,rehearsal){
   return mp<initial?mp+(initial-mp)*rehearsal/100:mp;
 }
+// Provisional image-throughput bonuses for true batching, not gradient accumulation.
+function stageBatchThroughput(batch){
+  const n=Number(batch??1);
+  if(!Number.isInteger(n)||n<1)return null;
+  return 1+[0,.15,.25,.35,.40,.45,.50,.55][Math.min(n,8)-1];
+}
+function stageWorkloadEstimate(rows,rehearsal){
+  const first=Number(rows[0]?.mp);
+  const total=rows.reduce((sum,s)=>sum+Number(s.epochs),0);
+  const baseline=total*first; // same epochs, initial MP, batch 1
+  if(!Number.isFinite(baseline)||baseline<=0)return null;
+  let pixels=0,time=0;
+  for(const s of rows){
+    const factor=stageBatchThroughput(s.batch);
+    const work=Number(s.epochs)*stageExpectedMP(Number(s.mp),first,rehearsal);
+    if(factor===null||!Number.isFinite(work)||work<=0)return null;
+    pixels+=work;
+    time+=work/factor;
+  }
+  return {savedPixels:Math.round(100*(1-pixels/baseline)),savedTime:Math.round(100*(1-time/baseline))};
+}
 function renderStageRehearsal(rows,mix){
   const host=$("stageRehearsalMix"), slider=$("stageRehearsalSlider");
   if(!host)return;
@@ -1907,11 +1928,19 @@ function renderStagePreview() {
     if(live.edit!=null)host.append(el("span",{class:"resolution-stage-shared",text:"Live edits keep the total epoch count fixed."}));
   }
   if(mix&&total>0&&total<=10000&&first>0&&rows.every(valid)){
-    const workload=rows.reduce((a,s)=>a+Number(s.epochs)*stageExpectedMP(Number(s.mp),first,mix.rehearsal),0);
-    const savedPixels=Math.round(100*(1-workload/(total*first)));
+    const estimate=stageWorkloadEstimate(rows,mix.rehearsal);
+    const savings=el("div",{class:"resolution-stage-line"});
+    if(estimate){
+      const {savedPixels,savedTime}=estimate;
+      const rareExtra=S.values.DETAIL_CROPPING&&S.values.RARE_TARGETING!==false;
+      savings.append(el("span",{class:"resolution-stage-saving",
+        text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; independent of batch size. Excludes additional rare crops."}),
+        el("span",{class:"resolution-stage-saving",
+        text:savedTime>0?"↓ ~"+savedTime+"% "+(rareExtra?"base training time":"training time"):"",
+        title:"Approximate time saving vs all epochs at Stage 1 MP, batch 1. Batch 2 assumes +15% image throughput; diminishing bonuses cap at +55%. Assumes adequate VRAM; excludes optimizer, fixed overhead, bucket underfill and additional rare crops. Not a measured runtime."}));
+    }
     host.append(el("div",{class:"resolution-stage-line resolution-stage-total"},
-      el("strong",{text:total+" epochs · "+rows.length+" stages"}),el("span",{class:"resolution-stage-saving",
-      text:savedPixels>0?"↓ "+savedPixels+"% pixel workload":"",title:"Compared with all epochs at Stage 1 MP; not a time estimate"})));
+      el("strong",{text:total+" epochs · "+rows.length+" stages"}),savings));
   }
 }
 
