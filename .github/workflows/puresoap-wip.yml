@@ -2,9 +2,9 @@ name: PureSOAP WIP CPU checks
 on:
   workflow_dispatch:
   pull_request:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-wip-v2]
   push:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-wip-v2]
     paths:
       - 'src/fizgig/training/soap.py'
       - 'src/fizgig/training/optimizers.py'

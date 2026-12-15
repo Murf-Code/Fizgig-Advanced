@@ -2,7 +2,7 @@ name: Desktop recovery audit
 on:
   workflow_dispatch:
   push:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-wip-v2]
     paths:
       - 'checks/bounded_playwright_capture.cjs'
       - '.github/workflows/desktop-recovery-audit.yml'

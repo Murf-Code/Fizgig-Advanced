@@ -2,7 +2,7 @@ name: Branch-wide audit
 on:
   workflow_dispatch:
   push:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-wip-v2]
     paths:
       - '.github/workflows/branch-audit.yml'
 

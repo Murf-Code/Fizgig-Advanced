@@ -3,7 +3,7 @@ name: ME optimizer CPU checks
 on:
   workflow_dispatch:
   push:
-    branches: [fizgig-wip, test/refined-int4-integration, test/layered-training-ux]
+    branches: [fizgig-wip, fizgig-wip-v2, test/refined-int4-integration, test/layered-training-ux]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
       # Optimizer construction and replay depend on shared trainer, metadata,
@@ -31,7 +31,7 @@ on:
       - 'src/fizgig/web/server.py'
       - 'src/fizgig/web/batch_plan.py'
   pull_request:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-wip-v2]
     paths:
       - '.github/workflows/optimizer-me-cpu.yml'
       - 'src/fizgig/training/**'

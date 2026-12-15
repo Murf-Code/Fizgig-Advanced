@@ -12,7 +12,7 @@ on:
       - 'launch_native.py'
       - 'native/**'
   push:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-wip-v2]
     paths:
       - '.github/workflows/linux-native-recovery-probe.yml'
       - 'checks/native_qt_recovery_probe.py'

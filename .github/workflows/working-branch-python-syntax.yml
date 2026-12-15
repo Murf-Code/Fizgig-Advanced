@@ -5,6 +5,7 @@ on:
     branches:
       - wip-test
       - fizgig-wip
+      - fizgig-wip-v2
       - fizgig-advanced
       - test/caption-workbench
   workflow_dispatch:
@@ -21,7 +22,7 @@ jobs:
       - name: Compile Python source and checks
         run: python -m compileall -q src checks
       - name: Check undefined names on the active development branch
-        if: github.ref_name == 'fizgig-wip'
+        if: github.ref_name == 'fizgig-wip' || github.ref_name == 'fizgig-wip-v2'
         run: |
           python -m pip install ruff
           ruff check --select F821,F822,F823 --output-format concise src

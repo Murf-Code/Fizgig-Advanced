@@ -2,7 +2,7 @@ name: Renderer allocation attribution
 on:
   workflow_dispatch:
   push:
-    branches: [fizgig-wip]
+    branches: [fizgig-wip, fizgig-wip-v2]
     paths:
       - 'checks/bounded_playwright_capture.cjs'
       - '.github/workflows/renderer-native-attribution.yml'
