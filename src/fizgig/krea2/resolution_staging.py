@@ -301,8 +301,8 @@ def validate_batch_changes(desc, inputs, stages):
     # Do not hide incompatible features or relax runtime requirements. Report
     # only the conflicts actually enabled in this recipe, including future stages.
     conflicts = []
-    percent, rare = crop_settings(inputs)
-    if percent or rare:
+    detail, rare = crop_settings(inputs)
+    if detail or rare:
         per, have, _ = run.lora_reg_budget(desc, inputs)
         if 0 < per < have:
             conflicts.append("Capped regularisation with batched crops")
@@ -506,6 +506,10 @@ def plan_views(desc, inputs, plan, train):
                 raise ValueError("Choose a cache directory for alternate resolutions.")
             if detail:
                 import toml
+                if cfg.get("rare_crop_policy") == "additive-v2":
+                    parsed = toml.loads(body)
+                    parsed["datasets"] = [d for d in parsed["datasets"] if not d.get("is_reg")]
+                    body = toml.dumps(parsed)
                 blocks = iter(d for d in toml.loads(body)["datasets"] if "image_directory" in d)
                 def replace(match):
                     block = next(blocks)

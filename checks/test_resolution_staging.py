@@ -778,8 +778,8 @@ def test_batched_crop_source_aliases_and_subfolder_audit():
     assert batch["_concept_views"] == [("fox/wolf", "crop", .5), ("fox/wolf", "crop:fox/fgrare_a", .5)]
 
 
-@pytest.mark.parametrize("percent", [0, 100])
-def test_cpu_native_batched_rare_crop_training(tmp_path, monkeypatch, percent):
+@pytest.mark.parametrize("percent,policy", [(0,"additive-v1"),(100,"additive-v1"),(0,"additive-v2")])
+def test_cpu_native_batched_rare_crop_training(tmp_path, monkeypatch, percent, policy):
     """Run actual cache -> trainer -> optimizer -> source loss logging, not only the planner."""
     import dataclasses
     from collections import Counter
@@ -796,8 +796,9 @@ def test_cpu_native_batched_rare_crop_training(tmp_path, monkeypatch, percent):
     monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda *a, **k: 0)
 
     configs = {}
+    crop_keys = ("wolf", "cat", "fox", "fgrare_a") + (("fgrare_detail",) if policy == "additive-v2" else ())
     for name, keys, batch in (("whole", ("wolf", "cat", "fox"), 2),
-                               ("crop", ("wolf", "cat", "fox", "fgrare_a"), 1)):
+                               ("crop", crop_keys, 1)):
         images = tmp_path / name
         images.mkdir()
         for i, key in enumerate(keys):
@@ -818,14 +819,21 @@ def test_cpu_native_batched_rare_crop_training(tmp_path, monkeypatch, percent):
     path = tmp_path / "views.json"
     cfg = dict(stages=[dict(mp=.25, epochs=2, optimizer="Inherit")], percent=percent, reinforce=0,
                views={"crop-0.25": configs["crop"]}, initial_batch=2, active_batch=2, primary_mp=.25,
-               rare_crop_policy="additive-v1", rare_crop_level=2, concept_loss=True)
+               rare_crop_policy=policy, rare_crop_level=2, concept_loss=True)
     path.write_text(json.dumps(cfg))
-    path.with_suffix(".audit.json").write_text(json.dumps([
+    audit = [
         dict(source="wolf.png", mp=.25, source_count=8, visible={"book": .9},
              tag_counts={"book": 2}, variants=[dict(key="fgrare_a", visible={"hat": .9}, tag_counts={"hat": 2})]),
         dict(source="cat.png", mp=.25, source_count=8, visible={}, tag_counts={}),
         dict(source="fox.png", mp=.25, source_count=8, visible={}, tag_counts={}),
-    ]))
+    ]
+    if policy == "additive-v2":
+        audit[0]["exposures"] = [dict(key="fgrare_detail",kind="detail"),
+                                dict(key="wolf",kind="rare",visible={"book":.9},tag_counts={"book":2}),
+                                dict(key="fgrare_a",kind="rare",visible={"hat":.9},tag_counts={"hat":2})]
+        audit[1]["exposures"] = [dict(key="cat",kind="detail")]
+        audit[2]["exposures"] = [dict(key="fox",kind="detail")]
+    path.with_suffix(".audit.json").write_text(json.dumps(audit))
     observed = []
     original_read = staging.read_batched_crop
     def read(entry, mp):
@@ -839,13 +847,18 @@ def test_cpu_native_batched_rare_crop_training(tmp_path, monkeypatch, percent):
         max_train_epochs=2, compile_blocks="off", lr_scheduler="constant",
         resolution_plan=str(path), save_state=True, seed=7, ema_decay=0.,
         log_per_image_loss=True, per_image_lr=True)
-    assert len(observed) == 6
+    steps = 5 if policy == "additive-v2" else 3
+    assert len(observed) == 2 * steps
     assert all(len(rows) == n <= 2 for rows, n in observed)
-    expected = Counter([("wolf", None), ("wolf", "wolf"), ("wolf", "fgrare_a"),
-                        ("cat", "cat" if percent else None), ("fox", "fox" if percent else None)])
-    for offset in (0, 3):
-        assert Counter(pair for rows, _ in observed[offset:offset+3] for pair in rows) == expected
-    assert step_log.read(step_log.loss_path(out, "test"))["steps"] == 6
+    if policy == "additive-v2":
+        expected = Counter([("wolf",None),("cat",None),("fox",None),("wolf","wolf"),
+                            ("wolf","fgrare_a"),("wolf","fgrare_detail"),("cat","cat"),("fox","fox")])
+    else:
+        expected = Counter([("wolf", None), ("wolf", "wolf"), ("wolf", "fgrare_a"),
+                            ("cat", "cat" if percent else None), ("fox", "fox" if percent else None)])
+    for offset in (0, steps):
+        assert Counter(pair for rows, _ in observed[offset:offset+steps] for pair in rows) == expected
+    assert step_log.read(step_log.loss_path(out, "test"))["steps"] == 2 * steps
 
 
 def test_holdout_excluded_before_crop_and_rarity_preparation(tmp_path):
@@ -947,3 +960,20 @@ def test_migrate_dormant_rare_toggle():
         "DETAIL_CROPPING":False,"RARE_TARGETING":False}
     assert form.migrate_values(KREA2,dict(DETAIL_CROPPING=True,DETAIL_PERCENT="0",RARE_TARGETING=True)) == {
         "DETAIL_CROPPING":False,"RARE_TARGETING":True}
+
+
+def test_additive_rare_no_eligible_crop(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    class Tagger:
+        def __init__(self, folder): pass
+        def close(self): pass
+    monkeypatch.setattr(crops.taggers, "research_tagger",
+                        lambda: ("test", SimpleNamespace(Tagger=Tagger, KEEP_SCORE=.5), None))
+    monkeypatch.setattr(crops,"judge",lambda *a: dict(caption="wolf",dropped=[],visible={},score=0))
+    _, _, path, cfg = build(tmp_path,RESOLUTION_STAGING=False,DETAIL_CROPPING=False,
+                            RARE_TARGETING=True,RARE_CROP_LEVEL="4")
+    crops.prepare(path)
+    rows = json.loads(path.with_suffix(".audit.json").read_text())
+    assert rows[0]["exposures"] == []
+    assert not list(Path(cfg["sources"][0]["target"]).glob("*.png"))
+    assert staging.additive_crop_exposures(rows,{"crop-1":{}},{"wolf"}) == {}

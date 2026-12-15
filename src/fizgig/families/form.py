@@ -1194,9 +1194,8 @@ def normalize_bucket_values(values):
     return values
 
 
-def migrate_values(desc, values):
-    """A saved form's values with an old Timestep focus name ("Default", "detail") as the dropdown's label; one that
-    isn't a preset any more is dropped, so the box shows its default. Other values as they are. Changes values."""
+def migrate_crop_values(desc, values):
+    """Retire the old replacement percentage while preserving active crop toggles."""
     if getattr(desc, "key", None) == "krea2" and isinstance(values, dict) and "DETAIL_PERCENT" in values:
         # The former child toggle defaulted to True even when cropping was off.
         # Preserve whether it was actually active, not the dormant default.
@@ -1208,6 +1207,12 @@ def migrate_values(desc, values):
             values["DETAIL_CROPPING"] = parent and float(old) > 0
         except (ValueError, TypeError):
             values["DETAIL_CROPPING"] = parent
+    return values
+
+
+def migrate_values(desc, values):
+    """Normalize older saved form values. Changes values in place."""
+    migrate_crop_values(desc, values)
     if desc is not None and getattr(desc, "timestep_spread", None) and isinstance(values, dict) \
             and "TIMESTEP_SPREAD" in values:
         try:
@@ -1278,7 +1283,7 @@ def apply_preset(desc, values, preset, whole=False):
     mapped first, the kind of training from its switches, a model-card option never taken from a preset, nor the
     Samples tab or a resume path (whole: a run's own record, Samples included), a strict box only given a value it
     offers, and a Model Area's own timesteps unless the preset has some."""
-    p = migrate_values(desc, dict(preset))
+    p = migrate_crop_values(desc, dict(preset))
     for new, old in dict(getattr(desc, "settings_aliases", None) or ()).items():    # {current key: old key}
         if old in p and new not in p:
             p[new] = p.pop(old)
@@ -2364,7 +2369,7 @@ def _option_values(desc, values):
 def inputs(desc, values, *, models, python, repo_dir, image_folder, cache_root, samples_dir, inference_int8=False,
            captioner="", caption_overrides=None, vram_reclaim=None, recaption_with=None, caption_concept=""):
     """The launch plan's inputs from the form's values, as the desktop's _family_launch_inputs builds them."""
-    values = migrate_values(desc, dict(values))
+    values = migrate_crop_values(desc, dict(values))
     v = {**DEFAULTS, **({"SAMPLE_PROMPT": desc.sample_prompt} if desc.sample_prompt else {}), **values}
     kind = _kind(desc, v)
     b = lambda k: bool(v.get(k))
