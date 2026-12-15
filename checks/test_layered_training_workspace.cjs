@@ -169,7 +169,7 @@ assert.ok(app.includes('text: name || label, title: name || label'));
 
 {
   const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
-  const {sections,folder}=new Function(app.slice(begin,end)+"\nreturn {sections:trainingUiSections,folder:trainingMoreFolderFor};")();
+  const {sections,folder}=new Function("S",app.slice(begin,end)+"\nreturn {sections:trainingUiSections,folder:trainingMoreFolderFor};")({family:"krea2"});
   const original=[{id:"memory",title:"Memory & Precision",tab:"training",rows:[
     {key:"FAMILY_PRECISION"},{key:"BLOCKS_SWAP"},{key:"COMPILE_BLOCKS"},{key:"RESUME_TRAINING"},
     {key:"SAVE_STATE",group:"states"},{key:"SAVE_STATE_ON_TRAIN_END",group:"states"},{key:"KEEP_LAST_N_STATES",group:"states"}]},
@@ -204,7 +204,7 @@ assert.ok(app.includes('text: name || label, title: name || label'));
 
 {
   const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
-  const sections=new Function(app.slice(begin,end)+"\nreturn trainingUiSections;")();
+  const sections=new Function("S",app.slice(begin,end)+"\nreturn trainingUiSections;")({family:"krea2"});
   const original=[{id:"other",tab:"training",rows:[{key:"ENABLE_BUCKET",group:"buckets"},{key:"BUCKET_NO_UPSCALE",group:"buckets"},{key:"METADATA_TITLE"},{key:"ENABLE_CACHE",kind:"check"}]}];
   const rows=sections(original)[0].rows;
   assert.equal(rows.map(r=>r.key).join(","),"ENABLE_BUCKET,BUCKET_NO_UPSCALE,ENABLE_CACHE,METADATA_TITLE");
@@ -292,7 +292,7 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.ok(rank(candidates[1],["optimizer","args"])<rank(candidates[2],["optimizer","args"]));
   assert.ok(rank(candidates[3],["fine-tune","optimizer"])<rank(candidates[2],["fine-tune","optimizer"]));
   const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
-  const sections=new Function(app.slice(begin,end)+"\nreturn trainingUiSections;")();
+  const sections=new Function("S",app.slice(begin,end)+"\nreturn trainingUiSections;")({family:"krea2"});
   const original={id:"optimizer",title:"Optimizer",tab:"training",rows:[{key:"OPTIMIZER_TYPE"}]};
   const renamed=sections([original])[0];
   assert.equal(renamed.title,"Advanced optimization");
@@ -323,7 +323,7 @@ assert.ok(app.includes('text: name || label, title: name || label'));
   assert.equal(d({KREA2_SELECTIVE_BLOCK_CHECK:false}),undefined);
   assert.equal(d({KREA2_TRAINING_METHOD:"Standard"}),undefined);
   const begin=app.indexOf("const TRAINING_MORE_FOLDERS="),end=app.indexOf("function trainingMoreCardVisible(",begin);
-  const sections=new Function(app.slice(begin,end)+"\nreturn trainingUiSections;")();
+  const sections=new Function("S",app.slice(begin,end)+"\nreturn trainingUiSections;")({family:"krea2"});
   const row={key:"KREA2_SELECTIVE_COMPENSATION",kind:"check",default:false};
   const input=[{id:"optimizer",tab:"training",rows:[]},{id:"other",tab:"training",rows:[row,{key:"KREA2_SELECTIVE_BLOCK_CHECK"}]}];
   const output=sections(input);

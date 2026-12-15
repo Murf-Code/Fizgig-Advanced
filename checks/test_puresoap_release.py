@@ -176,8 +176,15 @@ def test_public_preset_matches_native_bitwise():
         native.step()
         public.step()
         assert torch.equal(a,b)
-        equal(native.state_dict(), public.state_dict())
+        native_state, public_state = native.state_dict(), public.state_dict()
+        # The research transport recipe persists two additional settings.
+        # All tensors and the original optimizer settings must still match.
+        for group in public_state["param_groups"]:
+            assert group.pop("puresoap_transport") == "guard"
+            assert group.pop("puresoap_skip_roundtrip") is False
+        equal(native_state, public_state)
     public.load_state_dict(copy.deepcopy(native.state_dict()))
+    assert public.puresoap_policy() == (("guard", False),)
 
 
 @pytest.mark.parametrize("raw", ["max_precond_dim=3073","max_precond_dim=0","max_precond_dim=True",

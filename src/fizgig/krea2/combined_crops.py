@@ -99,7 +99,7 @@ def prepare(root, driver):
                 control = "detail" if scale == 25 else f"crop{scale}"
                 origin = item["origin"] if scale == 25 else [a*8 for a in info["offsets"][key][control]]
                 choices = candidates(image, mask, scale, origin,
-                                     lambda pic: judge(tagger, module.KEEP_SCORE, text, pic, counts, len(rows)))
+                                     lambda pic, tagger=tagger: judge(tagger, module.KEEP_SCORE, text, pic, counts, len(rows)))
                 record["views"][control] = choices[0]
                 if scale != 75:
                     best = max(choices, key=lambda c: c["score"])

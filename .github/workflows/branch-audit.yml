@@ -5,6 +5,8 @@ on:
     branches: [fizgig-wip, fizgig-wip-v2]
     paths:
       - '.github/workflows/branch-audit.yml'
+      # Requalify the integrated branch when its migration ledger changes.
+      - 'docs/research/WIP_V2_INTEGRATION_AUDIT.md'
 
 jobs:
   static:

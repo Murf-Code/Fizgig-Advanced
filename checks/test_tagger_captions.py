@@ -263,7 +263,7 @@ const code = line(/const \$ = \(id\)[^\n]*\n/) + line(/const el = \(tag[\s\S]*?\
   line(/const capFamily=[^\n]*\n/) + line(/const capWorkspaceExt=[^\n]*\n/) +
   fn("capShowModel") + fn("capTagState") + fn("capTagRefresh") + fn("capTagBody") + fn("capJobBody") + fn("capSettings") +
   fn("fillTasks") + fn("capKindRows") + fn("capExtrasFill") + fn("capExtrasSave") + fn("capOwnRows") + fn("capSentShow") +
-  fn("capInstruction") + fn("capTypeText") + fn("capOwnText") + fn("capExtrasText") + fn("capFolder");
+  fn("capInstruction") + fn("capTypeText") + fn("capOwnText") + fn("capExtrasText") + fn("capPrepared") + fn("capFolder");
 const posted = [];
 const WD = "WD EVA02 Large v3 (booru tags)", JTP = "JTP-3 Hydra tagger (furry / e621 tags)";
 const opts = JSON.parse(process.env.CAPTION_OPTIONS), taggers = opts.taggers;

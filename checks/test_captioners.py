@@ -55,15 +55,41 @@ def test_each_class_has_the_three_jobs(d):
 
 
 def test_training_code_never_imports_captioners():
-    """The memory rule: a captioner loads only in the Captions tab's worker. Training (families/, training/, every
-    model package's trainer path) must not import fizgig.captioners - auto-recaption calls Qwen3-VL directly."""
+    """Captioner weights belong in caption/preparation workers, never the training loop."""
     bad = []
     for sub in ("families", "training", "networks", "modules", "dataset"):
         for f in (SRC / sub).rglob("*.py"):
             text = f.read_text(encoding="utf-8", errors="replace")
             if re.search(r"\bfizgig\.captioners\b|from fizgig import captioners", text):
+                if f == SRC / "dataset" / "crop_recaption.py":
+                    # Registry lookups are lazy, and weight loading belongs to
+                    # the separate preparation process (verified below).
+                    tree = ast.parse(text)
+                    for node in tree.body:
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                            continue
+                        assert not any(isinstance(n, (ast.Import, ast.ImportFrom)) and
+                                       ("captioners" in ast.unparse(n)) for n in ast.walk(node))
+                    continue
                 bad.append(str(f.relative_to(SRC)))
     assert not bad, f"training code imports the captioner registry: {bad}"
+
+
+def test_crop_captioner_is_loaded_only_in_preparation_worker():
+    source = (SRC / "dataset" / "crop_recaption.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "CropCaptioner")
+    loader = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_generate")
+    assert "_load_state_from_config" in ast.unparse(loader)
+    assert source.count("_load_state_from_config") == 1
+    planner = (SRC / "krea2" / "resolution_staging.py").read_text(encoding="utf-8")
+    worker = (SRC / "krea2" / "detail_crops.py").read_text(encoding="utf-8")
+    assert 'run.Stage("Prepare detail crops", [inputs["python"], script, path])' in planner
+    assert '"detail_crops.py"' in planner
+    assert "CropCaptioner(" in worker and "captioner.close()" in worker
+    for sub in ("families", "training", "networks", "modules"):
+        for f in (SRC / sub).rglob("*.py"):
+            assert "CropCaptioner" not in f.read_text(encoding="utf-8", errors="replace"), str(f)
 
 
 @pytest.mark.parametrize("d", [d for d in captioners.CAPTIONERS if d.prompt_types or d.prompt_extras],

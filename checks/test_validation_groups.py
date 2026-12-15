@@ -303,7 +303,7 @@ def test_group_lines_shift_onto_the_average_and_keep_the_real_loss():
     # Do not tie the numerical regression below to exact setup-help prose.
     form_src = open(os.path.join(ROOT, "families", "form.py"), encoding="utf-8").read()
     assert "under the average" not in form_src
-    start = js.index("function valSections(val)")
+    start = js.index("function valSections(")
     end = js.index("function vgMark(")
     fns = js[start:end]
     script = fns + r"""
