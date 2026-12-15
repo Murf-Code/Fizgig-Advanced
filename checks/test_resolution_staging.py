@@ -731,3 +731,40 @@ def test_batched_crop_epoch_keeps_whole_rare_and_all_extras():
             assert all(identities[k, k] == 1 for k in ("cat", "fox", "bird"))
         assert all(1 <= len(ids) <= 2 for _, _, ids in plan)
         assert len(whole.buckets[(64,64)]) == 4 and crop.batch_size == 1
+
+
+def test_zero_crop_noop_needs_no_cache_or_tagger():
+    plan = launch.LaunchPlan()
+    train = ["--max_train_epochs", "10"]
+    staging.plan_views(KREA2, dict(DETAIL_CROPPING=True, DETAIL_PERCENT="0",
+                                   RARE_TARGETING=False, VERIFY_CROPS=True), plan, train)
+    assert train == ["--max_train_epochs", "10"]
+    assert not plan.files and not plan.stages
+
+
+def test_single_resolution_batch_rare_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(crops.taggers, "research_tagger", lambda: ("test", None, None))
+    _, plan, _, cfg = build(tmp_path, RESOLUTION_STAGING=False, BATCH_SIZE="2",
+        FAMILY_PRECISION=launch.PRECISION_LABELS["int8"], VALIDATION_HOLDOUT=False,
+        DETAIL_CROPPING=True, DETAIL_PERCENT="0", RARE_TARGETING=True, RARE_CROP_LEVEL="4")
+    assert len(cfg["stages"]) == 1 and cfg["primary_mp"] == 1.
+    assert cfg["active_batch"] == 2 and cfg["rare_crop_policy"] == "additive-v1"
+    assert list(cfg["views"]) == ["crop-1"]
+
+
+def test_batched_crop_source_aliases_and_subfolder_audit():
+    from fizgig.krea2.concept_loss import audit_tags
+    row = dict(source="fox/wolf.png", source_key="fox/wolf", mp=.5, source_count=20,
+               tag_counts={"book": 2}, visible={"book": .9},
+               variants=[dict(key="fox/fgrare_a", tag_counts={"hat": 2}, visible={"hat": .9})])
+    indexes = {"crop-0.5": {"fox/wolf": 1, "fox/fgrare_a": 2}}
+    assert staging.rare_crop_exposures([row], indexes, {"fox/wolf"}) == {
+        "crop-0.5": [("fox/wolf", "fox/fgrare_a"), ("fox/wolf", "fox/wolf")]}
+    assert audit_tags([row])["fox/wolf", .5, "crop:fox/fgrare_a"] == {"hat"}
+    batch = staging.read_batched_crop((
+        [{"item_keys": ["fox/wolf", "fox/fgrare_a"], "item_te_paths": ["primary", "variant"]}],
+        0, [("fox/wolf", "fox/wolf"), ("fox/wolf", "fox/fgrare_a")]), .5)
+    assert batch["item_keys"] == ["fox/wolf", "fox/wolf"]
+    assert batch["_resolution_crop_keys"] == ["fox/wolf", "fox/fgrare_a"]
+    assert batch["item_te_paths"] == ["primary", "variant"]
+    assert batch["_concept_views"] == [("fox/wolf", "crop", .5), ("fox/wolf", "crop:fox/fgrare_a", .5)]

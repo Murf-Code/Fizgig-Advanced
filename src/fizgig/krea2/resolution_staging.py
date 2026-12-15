@@ -338,6 +338,10 @@ def plan_views(desc, inputs, plan, train):
     import re
     from fizgig.families import launch as run
 
+    percent, rare_enabled = crop_settings(inputs)
+    crops = bool(percent or rare_enabled)
+    if not crops and not inputs.get("RESOLUTION_STAGING"):
+        return  # a genuine no-op: no tagger, alternate cache or stage restrictions
     if (run.stage_mp(desc, inputs)
             or not (run.caches(desc, inputs) or inputs.get("RESUME_TRAINING") or inputs.get("resuming"))):
         raise ValueError("Use caching and turn off Start at a smaller size.")
@@ -350,22 +354,18 @@ def plan_views(desc, inputs, plan, train):
             raise ValueError("Legacy stage recipes require fixed LR. Recreate the schedule in Training stages to use Adaptive LR.")
     if run.multi_person_on(desc, inputs) or run.detail_crops_on(desc, inputs):
         raise ValueError("Turn off LoRA Isolation and Image Prep's separate crop dataset for this run.")
-    percent, rare_enabled = crop_settings(inputs)
-    crops = bool(percent or rare_enabled)
     reinforce = float(inputs.get("STAGE_REINFORCE") or 0) if len(stages) > 1 else 0
     if not 0 <= reinforce <= 100:
         raise ValueError("Use 0–100% reinforcement.")
-    if not crops and not inputs.get("RESOLUTION_STAGING"):
-        return  # zero ordinary crops + rare targeting off is ordinary training
-    if crops and (inputs.get("RARE_TARGETING", True) or inputs.get("VERIFY_CROPS", True)):
+    if crops and (rare_enabled or _enabled(inputs.get("VERIFY_CROPS", True))):
         from fizgig.dataset.taggers import research_tagger
         try:
             research_tagger()
         except ValueError as exc:
             raise ValueError("Install JTP-3 or WD EVA02 in Crop Tool, or disable both crop tag options.") from exc
     root = os.path.splitext(inputs["DATASET_CONFIG"])[0]
-    cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=bool(inputs.get("RARE_TARGETING", True)),
-               verify=bool(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
+    cfg = dict(stages=stages, percent=percent, reinforce=reinforce, rare=_enabled(inputs.get("RARE_TARGETING", True)),
+               verify=_enabled(inputs.get("VERIFY_CROPS", True)), sources=[], views={})
     cfg["concept_loss"] = bool(crops and (cfg["rare"] or cfg["verify"]) and inputs.get("CONCEPT_LOSS"))
     if crops and cfg["rare"]:
         level = int(inputs.get("RARE_CROP_LEVEL") or 1)
@@ -471,12 +471,16 @@ def plan_views(desc, inputs, plan, train):
             if "cache_directory =" not in body:
                 raise ValueError("Choose a cache directory for alternate resolutions.")
             if detail:
+                import toml
+                blocks = iter(d for d in toml.loads(body)["datasets"] if "image_directory" in d)
                 def replace(match):
+                    block = next(blocks)
                     # Stable per-view source slot: adding/removing an earlier stage
                     # must not move this stage's crops to another cache identity.
                     slot = sum(1 for source in cfg["sources"] if source["mp"] == mp)
                     target = root + "_crops/" + key + "/" + str(slot)
-                    cfg["sources"].append(dict(folder=match[1], target=target, mp=mp,
+                    cfg["sources"].append(dict(folder=block["image_directory"], target=target, mp=mp,
+                                               item_prefix=block.get("item_prefix", ""),
                                                ext=inputs.get("caption_ext") or ".txt"))
                     return 'image_directory = "' + target.replace(chr(92), "/") + '"'
                 body = re.sub(r'^image_directory = "(.+)"$', replace, body, flags=re.M)
@@ -610,7 +614,7 @@ def crop_variant_index(records, view_indices):
     result = {}
     for row in records:
         view = f"crop-{float(row['mp']):g}"
-        original = Path(row["source"]).stem
+        original = row.get("source_key") or Path(row["source"]).stem
         index = view_indices.get(view, {})
         if original not in index:
             continue  # e.g. a held-out source never enters the training sampler
@@ -631,7 +635,7 @@ def rare_crop_exposures(records, view_indices, source_keys):
     out = {}
     for row in records:
         view = f"crop-{float(row['mp']):g}"
-        source = Path(row["source"]).stem
+        source = row.get("source_key") or Path(row["source"]).stem
         if source not in source_keys or row.get("fallback"):
             continue
         limit = max(1, int(row["source_count"] * .25))

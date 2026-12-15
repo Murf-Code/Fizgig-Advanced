@@ -154,7 +154,7 @@ def prepare(path):
                         raise ValueError("Rare crop cache key collision: " + stem)
                     used.add(identity)
                     generated[target].add(stem)
-                    variants.append(dict(key=stem, **pick,
+                    variants.append(dict(key=src.get("item_prefix", "") + stem, **pick,
                                          tag_counts={tag: counts[tag] for tag in pick.get("visible", {})}))
                 pixels.save(target / (stem + ".png"))
                 out = target / (stem + "-masklabel.png")
@@ -164,7 +164,8 @@ def prepare(path):
                     out.unlink(missing_ok=True)
                 (target / (stem + src["ext"])).write_text(pick["caption"], encoding="utf-8")
             first = picks[0]
-            audit.append(dict(source=str(pic), mp=src["mp"], source_count=len(texts),
+            audit.append(dict(source=str(pic), source_key=src.get("item_prefix", "") + pic.stem,
+                              mp=src["mp"], source_count=len(texts),
                               tag_counts={tag: counts[tag] for tag in first.get("visible", {})},
                               **first, **({"variants": variants} if variants else {})))
             stat = stats[src["mp"]]

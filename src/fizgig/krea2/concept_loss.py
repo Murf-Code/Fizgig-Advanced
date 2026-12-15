@@ -120,7 +120,7 @@ def audit_tags(records):
     for row in records:
         if row.get("fallback") or not row.get("source_count"):
             continue
-        key = Path(row["source"]).stem
+        key = row.get("source_key") or Path(row["source"]).stem
         mp = float(row["mp"])
         limit = max(2, int(.15 * row["source_count"]))
         chosen = {tag for tag in row.get("visible", {})
