@@ -156,6 +156,7 @@ class Polora(Optimizer):
             raise ValueError("chunk_memory_mib must be finite and nonnegative")
         self.epsilon = float(epsilon)
         self.delta = float(delta)
+        self.trial = None
         self.beta1 = beta1
         self.curvature_beta = float(curvature_beta)
         self.ns_steps = int(ns_steps)
@@ -360,6 +361,19 @@ class Polora(Optimizer):
         if layout != self._layout:
             self._build_groups(layout)
         with torch.no_grad():
+            if self.trial and self._step_count % 10 == 0:
+                # Sample up to eight evenly spaced active pairs before the EMA
+                # update. Reduce on device, sync once per observation.
+                ids = [i for i, on in enumerate(active) if on]
+                n = min(8, len(ids))
+                scores = []
+                for j in range(n):
+                    i = ids[j * (len(ids) - 1) // max(1, n - 1)]
+                    for param, key in zip(self.pairs[i], ("M_A", "M_B")):
+                        grad = param.grad.detach().float().flatten()
+                        moment = self.pair_state[i][key].flatten()
+                        scores.append(torch.nn.functional.cosine_similarity(grad, moment, dim=0))
+                self.trial.observe(self._step_count, torch.stack(scores).mean().item())
             self._update(None if all(active) else active)
         return loss
 
@@ -368,7 +382,7 @@ class Polora(Optimizer):
         ``Q`` / ``P`` / ``vA`` / ``vB`` updated in place (``vA`` = the A's warm starts over the D_A's). Returns the
         pairs' ``(sigma_A, sigma_B)`` when ``want_sigmas``, else ``(None, None)``."""
         cb = self.curvature_beta
-        b1, eps = self.beta1, self.epsilon
+        b1, eps = (self.trial.beta if self.trial else self.beta1), self.epsilon
         f32 = torch.float32
         n = len(As)
         gA, gB = [A.grad for A in As], [B.grad for B in Bs]
@@ -445,6 +459,8 @@ class Polora(Optimizer):
         pair has gradients this step; a group's skipped pairs are left out of its batch, so their params and state
         are not touched and the rest get exactly the update they would get alone (the batched maths is per pair)."""
         lr = self.param_groups[0]["lr"]
+        if self.trial:
+            lr *= self.trial.factor
         log_now = bool(self.log_norms_every) and self._step_count % self.log_norms_every == 0
         record_now = bool(self.record_every) and self._step_count % self.record_every == 0
         magnitude = self.effective_magnitude()
@@ -502,11 +518,18 @@ class Polora(Optimizer):
         sd["polora"] = {"step": self._step_count, "adaptive_factor": self._adaptive_factor,
                         "pairs": {i: {k: v.detach().cpu().clone() for k, v in st.items() if torch.is_tensor(v)}
                                   for i, st in self.pair_state.items()}}
+        if self.trial:
+            sd["polora"]["trial"] = vars(self.trial).copy()
         return sd
 
     def load_state_dict(self, state_dict):
         state_dict = dict(state_dict)
         extra = state_dict.pop("polora", None)
+        trial = (extra or {}).get("trial")
+        if bool(trial) != bool(self.trial):
+            raise ValueError("Resume with the same Polaris trial configuration")
+        if self.trial:
+            self.trial.restore(trial)
         super().load_state_dict(state_dict)
         if not extra:
             return

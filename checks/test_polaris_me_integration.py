@@ -44,3 +44,34 @@ def test_bounded_resume():
 def test_invalid_budget_fails_closed():
     with pytest.raises(ValueError):
         create_optimizer("polaris_me", make_pairs(), .02, "chunk_memory_mib=-1")
+
+
+@pytest.mark.parametrize("lr,momentum", [(False, False), (True, False), (False, True), (True, True)])
+def test_polaris_trial_update_and_resume(lr, momentum):
+    args = f"trial_lr={lr} trial_momentum={momentum}"
+    pairs = make_pairs()
+    opt, _ = create_optimizer("polaris_me", pairs, .02, args)
+
+    def advance(o, ps):
+        for a, b in ps:
+            a.grad = torch.ones_like(a)
+            b.grad = torch.ones_like(b)
+        o.step()
+
+    for _ in range(29):
+        advance(opt, pairs)
+    cloned = [tuple(torch.nn.Parameter(p.detach().clone()) for p in pair) for pair in pairs]
+    resumed, _ = create_optimizer("polaris_me", cloned, .02, args)
+    resumed.load_state_dict(copy.deepcopy(opt.state_dict()))
+    advance(opt, pairs)
+    advance(resumed, cloned)
+    for original, restored in zip(pairs, cloned):
+        for a, b in zip(original, restored):
+            assert torch.isfinite(a).all()
+            torch.testing.assert_close(a, b)
+    if lr or momentum:
+        assert vars(opt.trial) == vars(resumed.trial)
+        assert opt.trial.factor == (1.03 if lr else 1.)
+        assert opt.trial.beta == pytest.approx(.91 if momentum else .9)
+    else:
+        assert opt.trial is None

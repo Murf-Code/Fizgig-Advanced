@@ -234,7 +234,7 @@ _FIXED_OPTIMIZER_ARGS = {
     "automagic3": _AUTOMAGIC_ARGS,
     "automagic4": _AUTOMAGIC_ARGS | {"sensitivity_quantile", "step_target"},
     "polora": frozenset(("epsilon", "ns_steps", *POLORA_ONLY_KEYS)),
-    "polaris_me": frozenset(("epsilon", "ns_steps", "chunk_memory_mib", *POLORA_ONLY_KEYS)),
+    "polaris_me": frozenset(("epsilon", "ns_steps", "chunk_memory_mib", "trial_lr", "trial_momentum", *POLORA_ONLY_KEYS)),
     "lora_tsd": frozenset("momentum ball_iters ns_steps max_delta_norm ridge_eps balance zero_eps magnitude_scale log_every research_r13".split()),
 }
 _FIXED_OPTIMIZER_ARGS["lora_tsd_compact"] = _FIXED_OPTIMIZER_ARGS["lora_tsd"] | frozenset(

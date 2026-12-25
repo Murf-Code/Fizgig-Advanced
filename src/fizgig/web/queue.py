@@ -211,3 +211,51 @@ def start_next(starter):
         schedule(WAIT_S, starter)
         return
     hold(f"The next run ({item.get('lora')}) couldn't start: {why}")
+
+
+def polaris_variants(values):
+    """Fresh matched drafts. Never mutate the user's form or nested settings."""
+    from copy import deepcopy
+    from fizgig.training.optimizer_metadata import parse_optimizer_args
+
+    if (values.get("OPTIMIZER_TYPE") != "polaris_me" or values.get("FAMILY_FT")
+            or values.get("FAMILY_SLIDER") or values.get("RESUME_TRAINING") or values.get("__continue")):
+        raise ValueError("Select Polaris-ME on a fresh LoRA training draft.")
+    name = str(values.get("LORA_NAME") or "").strip()
+    if not name:
+        raise ValueError("Give the comparison a LoRA name.")
+    args = str(values.get("OPTIMIZER_ARGS") or "").strip()
+    parsed = parse_optimizer_args(args)
+    if {"trial_lr", "trial_momentum"} & parsed.keys():
+        raise ValueError("Remove trial switches from Optimizer Args. The comparison sets them.")
+    beta = parsed.get("beta1", .9)
+    if type(beta) not in (int, float) or not 0 <= beta < 1:
+        raise ValueError("Set beta1 between 0 (inclusive) and 1 (exclusive).")
+    shared = deepcopy(values)
+    shared["ADAPTIVE_LR"] = False
+    shared["KREA2_AUTO_RECAPTION"] = False
+    shared["KREA2_PER_IMAGE_LR"] = False
+    for key, default in (("SEED", "42"), ("SAMPLE_SEED", "1234"), ("VALIDATION_SEED", "42")):
+        if str(shared.get(key) or "").strip() in ("", "0", "-1"):
+            shared[key] = default
+    group = uuid.uuid4().hex[:8]
+    for label, lr, momentum in (("base", False, False), ("lr", True, False),
+                                ("momentum", False, True), ("both", True, True)):
+        draft = deepcopy(shared)
+        draft["LORA_NAME"] = f"{name}_{group}_{label}"
+        if lr or momentum:
+            draft["OPTIMIZER_ARGS"] = f"{args} trial_lr={lr} trial_momentum={momentum}".strip()
+        yield draft
+
+
+def add_polaris_batch(family, folder, drafts):
+    items = [{"id": uuid.uuid4().hex[:10], "family": family, "values": values,
+              "image_folder": folder, "lora": values["LORA_NAME"], "output_dir": values["LORA_OUTPUT_DIR"],
+              "queued_at": time.strftime("%Y-%m-%d %H:%M")} for values in drafts]
+    if len(items) != 4 or len({i["lora"] for i in items}) != 4:
+        raise ValueError("Expected four distinct Polaris runs.")
+    with _lock:
+        if _q["items"] or _q["held"]:
+            raise ValueError("Finish or clear the existing queue and release any hold first.")
+        write_json(QUEUE_FILE, items, default=str)
+        _q.update(items=items, batch=True)

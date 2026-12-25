@@ -5491,6 +5491,41 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json({"error": f"{name} is already there."}, 400)
                 os.makedirs(new)
                 return self.json({"ok": True, "path": new})
+            if path == "/api/queue/polaris":
+                from fizgig.web import helpers as _helpers
+                from fizgig.krea2.refined_int4_archive import pin_launch
+                busy = _helpers.move_busy()
+                if busy:
+                    return self.json({"error": busy}, 400)
+                fam, folder = b.get("family", ""), b.get("image_folder") or ""
+                drafts = []
+                try:
+                    for raw in webqueue.polaris_variants(b.get("values") or {}):
+                        vals = _draft_values(raw)
+                        if _fresh_precision(fam, vals):
+                            vals["__legacy_nf4_migrated"] = True
+                        desc, inputs, plan = _plan(fam, vals, folder)
+                        if plan.problems:
+                            return self.json({"problems": plan.problems})
+                        if inputs.get("OPTIMIZER_TYPE") != "polaris_me" or inputs["LORA_NAME"] != raw["LORA_NAME"]:
+                            raise ValueError("The selected training mode changed the optimizer or output name.")
+                        taken = name_taken(vals, inputs)
+                        if taken:
+                            return self.json({"problems": [taken]})
+                        if fam == "krea2":
+                            vals = pin_launch(vals, inputs.get("models") or {},
+                                              allow_download=bool(inputs.get("refined_on_demand")))
+                        vals["LORA_OUTPUT_DIR"] = inputs["LORA_OUTPUT_DIR"]
+                        drafts.append(vals)
+                    with _lock:
+                        if (_run["state"] in ("starting", "running", "paused") or _stop_pending(_run)
+                                or (_run["proc"] is not None and _run["proc"].poll() is None)):
+                            raise ValueError("Wait until training is idle before starting a comparison.")
+                        webqueue.add_polaris_batch(fam, folder, drafts)
+                except (ValueError, OSError) as exc:
+                    return self.json({"error": str(exc)}, 400)
+                webqueue.start_next(_queue_starter)
+                return self.json({"ok": True})
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
