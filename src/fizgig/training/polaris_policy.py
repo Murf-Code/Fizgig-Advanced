@@ -11,6 +11,15 @@ class PolarisPolicy:
         self.factor, self.beta = 1., beta
         self.direction = self.streak = 0
 
+    @staticmethod
+    def due(step):
+        # One per ten updates. Cycle through every phase, independent of RNG and resume.
+        block, phase = divmod(step - 1, 10)
+        return phase == (3 + 3 * block) % 10
+
+    def upper_beta(self):
+        return min(math.nextafter(1., 0.), self.base + .5 * (1 - self.base))
+
     def observe(self, step, cosine):
         if not math.isfinite(cosine):
             raise FloatingPointError("Non-finite Polaris gradient alignment")
@@ -23,7 +32,7 @@ class PolarisPolicy:
             if self.lr:
                 self.factor = min(1.25, max(.5, self.factor * (1.03 if sign > 0 else .9)))
             if self.momentum:
-                self.beta = min(self.base + .5 * (1 - self.base),
+                self.beta = min(self.upper_beta(),
                                 max(0., self.base - .1, self.beta + (.01 if sign > 0 else -.02)))
             self.streak = 0
         logging.getLogger("fizgig.polora").info(
@@ -33,5 +42,11 @@ class PolarisPolicy:
     def restore(self, saved):
         if any(saved.get(k) != getattr(self, k) for k in ("lr", "momentum", "base")):
             raise ValueError("Polaris trial settings changed since checkpoint")
-        for key in ("factor", "beta", "direction", "streak"):
-            setattr(self, key, saved[key])
+        f, b, d, n = (saved.get(k) for k in ("factor", "beta", "direction", "streak"))
+        if (type(f) not in (int, float) or not .5 <= f <= 1.25
+                or type(b) not in (int, float) or not max(0., self.base - .1) <= b <= self.upper_beta()
+                or (not self.lr and f != 1.) or (not self.momentum and b != self.base)
+                or type(d) is not int or d not in (-1, 0, 1)
+                or type(n) is not int or n < 0 or (d and n >= 3)):
+            raise ValueError("Invalid stored Polaris trial state")
+        self.factor, self.beta, self.direction, self.streak = f, b, d, n

@@ -2271,14 +2271,14 @@ def _resumed(result):
 _claim = threading.Lock()                   # one Start at a time: checking and planning a run takes a few seconds
 
 
-def _start(family_key, values, image_folder, resume="", ft_continue=None, note="", models=None, carry=""):
+def _start(family_key, values, image_folder, resume="", ft_continue=None, note="", models=None, carry="", polaris_trial=False):
     # a second Start while the first is still being checked (a double click, two tabs, the queue) waits here and then
     # finds the first one going - before, each passed the check and three copies of one run trained at once
     with _claim:
-        return _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry)
+        return _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry, polaris_trial)
 
 
-def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
+def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry, polaris_trial=False):
     with _lock:
         if (_run["proc"] is not None and _run["proc"].poll() is None
                 or _run["state"] in ("starting", "running") or _stop_pending(_run)):
@@ -2297,6 +2297,8 @@ def _start_one(family_key, values, image_folder, resume, ft_continue, note, mode
     desc, inputs, plan = _plan(family_key, values, image_folder, resume, ft_continue, models)
     if plan.problems:
         return {"problems": plan.problems}
+    if polaris_trial:
+        webqueue.check_polaris_launch(values, inputs, plan.stages)
     from fizgig.krea2.refined_int4_archive import pin_launch
     if family_key == "krea2":
         values = pin_launch(values, inputs.get("models") or {}, allow_download=bool(inputs.get("refined_on_demand")))
@@ -2371,7 +2373,8 @@ def _queue_starter(item):
     try:
         cid = (item.get("values") or {}).get("__continue")
         r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"]) if cid else
-             _start(item["family"], item["values"], item.get("image_folder") or ""))
+             _start(item["family"], item["values"], item.get("image_folder") or "",
+                    polaris_trial=item.get("polaris_trial", False)))
     except Exception as e:
         return False, str(e)
     if r.get("ok"):
@@ -5507,8 +5510,11 @@ class Handler(BaseHTTPRequestHandler):
                         desc, inputs, plan = _plan(fam, vals, folder)
                         if plan.problems:
                             return self.json({"problems": plan.problems})
-                        if inputs.get("OPTIMIZER_TYPE") != "polaris_me" or inputs["LORA_NAME"] != raw["LORA_NAME"]:
-                            raise ValueError("The selected training mode changed the optimizer or output name.")
+                        webqueue.check_polaris_launch(raw, inputs, plan.stages)
+                        if not drafts and not b.get("anyway"):
+                            warnings = list(plan.warnings) + launch.start_checks(desc, inputs, folder)
+                            if warnings:
+                                return self.json({"warnings": warnings})
                         taken = name_taken(vals, inputs)
                         if taken:
                             return self.json({"problems": [taken]})
@@ -5525,7 +5531,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, OSError) as exc:
                     return self.json({"error": str(exc)}, 400)
                 webqueue.start_next(_queue_starter)
-                return self.json({"ok": True})
+                status = webqueue.status()
+                return self.json({"ok": True, "notice": status["reason"] if status["held"] else status["waiting"]})
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""

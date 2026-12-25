@@ -235,6 +235,7 @@ def polaris_variants(values):
     shared["ADAPTIVE_LR"] = False
     shared["KREA2_AUTO_RECAPTION"] = False
     shared["KREA2_PER_IMAGE_LR"] = False
+    shared["KREA2_WARMUP_LOOK"] = False
     for key, default in (("SEED", "42"), ("SAMPLE_SEED", "1234"), ("VALIDATION_SEED", "42")):
         if str(shared.get(key) or "").strip() in ("", "0", "-1"):
             shared[key] = default
@@ -249,7 +250,7 @@ def polaris_variants(values):
 
 
 def add_polaris_batch(family, folder, drafts):
-    items = [{"id": uuid.uuid4().hex[:10], "family": family, "values": values,
+    items = [{"id": uuid.uuid4().hex[:10], "family": family, "values": values, "polaris_trial": True,
               "image_folder": folder, "lora": values["LORA_NAME"], "output_dir": values["LORA_OUTPUT_DIR"],
               "queued_at": time.strftime("%Y-%m-%d %H:%M")} for values in drafts]
     if len(items) != 4 or len({i["lora"] for i in items}) != 4:
@@ -259,3 +260,29 @@ def add_polaris_batch(family, folder, drafts):
             raise ValueError("Finish or clear the existing queue and release any hold first.")
         write_json(QUEUE_FILE, items, default=str)
         _q.update(items=items, batch=True)
+
+
+def check_polaris_launch(raw, inputs, stages):
+    """Check the normalized training command, not stale hidden form fields."""
+    from fizgig.training.optimizer_metadata import parse_optimizer_args
+    commands = [s.cmd for s in stages if s.name == "Training"]
+    if len(commands) != 1 or any(inputs.get(k) for k in (
+            "FAMILY_FT", "FAMILY_SLIDER", "FAMILY_FT_CONTINUE", "RESUME_TRAINING")):
+        raise ValueError("Choose a fresh LoRA training run for Polaris-ME.")
+    cmd = commands[0]
+
+    def arg(flag):
+        if flag not in cmd:
+            return ""
+        if cmd.count(flag) != 1 or cmd[-1] == flag:
+            raise ValueError(f"Invalid Polaris command flag {flag}")
+        return cmd[cmd.index(flag) + 1]
+
+    expected = parse_optimizer_args(str(raw.get("OPTIMIZER_ARGS") or ""))
+    actual = parse_optimizer_args(arg("--optimizer_args"))
+    if (arg("--optimizer_type") != "polaris_me" or arg("--output_name") != raw["LORA_NAME"]
+            or int(arg("--seed")) != int(raw["SEED"])
+            or any(actual.get(k, False) is not expected.get(k, False) for k in ("trial_lr", "trial_momentum"))
+            or any(flag in cmd for flag in ("--adaptive_lr", "--per_image_lr", "--warmup_look_outliers",
+                                             "--auto_recaption", "--resume"))):
+        raise ValueError("Launch settings changed. Check the LoRA name, optimizer, seed and extra arguments.")

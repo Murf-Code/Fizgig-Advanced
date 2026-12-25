@@ -361,19 +361,20 @@ class Polora(Optimizer):
         if layout != self._layout:
             self._build_groups(layout)
         with torch.no_grad():
-            if self.trial and self._step_count % 10 == 0:
+            if self.trial and self.trial.due(self._step_count):
                 # Sample up to eight evenly spaced active pairs before the EMA
-                # update. Reduce on device, sync once per observation.
+                # update. Reduce on device, sync once per device.
                 ids = [i for i, on in enumerate(active) if on]
                 n = min(8, len(ids))
-                scores = []
+                scores = defaultdict(list)
                 for j in range(n):
                     i = ids[j * (len(ids) - 1) // max(1, n - 1)]
                     for param, key in zip(self.pairs[i], ("M_A", "M_B")):
                         grad = param.grad.detach().float().flatten()
                         moment = self.pair_state[i][key].flatten()
-                        scores.append(torch.nn.functional.cosine_similarity(grad, moment, dim=0))
-                self.trial.observe(self._step_count, torch.stack(scores).mean().item())
+                        scores[grad.device].append(torch.nn.functional.cosine_similarity(grad, moment, dim=0))
+                total = sum(torch.stack(part).sum().item() for part in scores.values())
+                self.trial.observe(self._step_count, total / (2 * n))
             self._update(None if all(active) else active)
         return loss
 
@@ -460,7 +461,7 @@ class Polora(Optimizer):
         are not touched and the rest get exactly the update they would get alone (the batched maths is per pair)."""
         lr = self.param_groups[0]["lr"]
         if self.trial:
-            lr *= self.trial.factor
+            lr = lr * self.trial.factor
         log_now = bool(self.log_norms_every) and self._step_count % self.log_norms_every == 0
         record_now = bool(self.record_every) and self._step_count % self.record_every == 0
         magnitude = self.effective_magnitude()
@@ -529,6 +530,11 @@ class Polora(Optimizer):
         if bool(trial) != bool(self.trial):
             raise ValueError("Resume with the same Polaris trial configuration")
         if self.trial:
+            saved = extra.get("pairs") or {}
+            if (set(saved) != set(self.pair_state) or any(
+                    not torch.is_tensor(saved[i].get(k)) or saved[i][k].shape != v.shape
+                    for i, st in self.pair_state.items() for k, v in st.items())):
+                raise ValueError("Incompatible Polaris trial checkpoint layout")
             self.trial.restore(trial)
         super().load_state_dict(state_dict)
         if not extra:

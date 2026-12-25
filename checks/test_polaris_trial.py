@@ -31,8 +31,12 @@ class TrialTests(unittest.TestCase):
                 seen.append((args.get("trial_lr", False), args.get("trial_momentum", False)))
                 return True, ""
 
-            for _ in jobs:
+            with patch.object(queue, "schedule", side_effect=lambda delay, fn: queue.start_next(fn)), \
+                    patch.object(queue.push_notifications, "emit"):
                 queue.start_next(launch)
+                for i, job in enumerate(jobs):
+                    self.assertEqual(len(seen), i + 1)
+                    queue.on_run_ended("finished", job["LORA_NAME"], launch)
             self.assertEqual(seen, [(False, False), (True, False), (False, True), (True, True)])
             self.assertTrue(draft["ADAPTIVE_LR"])
             self.assertEqual(queue.status()["items"], [])
@@ -55,3 +59,36 @@ class TrialTests(unittest.TestCase):
     def test_reject_resume(self):
         with self.assertRaises(ValueError):
             list(queue.polaris_variants(dict(OPTIMIZER_TYPE="polaris_me", RESUME_TRAINING="state")))
+
+    def test_command_guard(self):
+        from types import SimpleNamespace
+        raw = dict(OPTIMIZER_TYPE="polaris_me", LORA_NAME="pilot", KREA2_WARMUP_LOOK=True)
+        job = list(queue.polaris_variants(raw))[-1]
+        self.assertFalse(job["KREA2_WARMUP_LOOK"])
+        cmd = ["--optimizer_type", "polaris_me", "--output_name", job["LORA_NAME"],
+               "--seed", "42", "--optimizer_args", job["OPTIMIZER_ARGS"]]
+        stage = SimpleNamespace(name="Training", cmd=cmd)
+        queue.check_polaris_launch(job, {}, [stage])
+        for overrides, command in [({"FAMILY_FT": True}, cmd), ({"FAMILY_SLIDER": True}, cmd),
+                                   ({}, cmd[:-2]), ({}, cmd[2:]), ({}, cmd + ["--per_image_lr"]),
+                                   ({}, cmd[:3] + ["renamed"] + cmd[4:])]:
+            stage.cmd = command
+            with self.assertRaises(ValueError):
+                queue.check_polaris_launch(job, overrides, [stage])
+
+    def test_periodic_sampling(self):
+        policy = PolarisPolicy(True, True, .9)
+        probes = [i for i in range(1, 101) if policy.due(i)]
+        self.assertEqual(sorted(i % 10 for i in probes), list(range(10)))
+        self.assertEqual(probes[:3], [4, 17, 30])
+        for step in probes:
+            policy.observe(step, -1 if step % 10 == 0 else 1)
+        self.assertGreater(policy.factor, 1.)
+
+    def test_corrupt_resume(self):
+        policy = PolarisPolicy(True, False, .9)
+        original = vars(policy).copy()
+        for change in (dict(beta=.8), dict(factor=float("nan")), dict(streak=-1), dict(direction=3)):
+            with self.assertRaises(ValueError):
+                policy.restore({**original, **change})
+            self.assertEqual(vars(policy), original)

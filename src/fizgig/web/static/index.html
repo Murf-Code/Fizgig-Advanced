@@ -1083,7 +1083,7 @@
               <div class="run-perf" id="runPerf"></div>
               <div class="field-row training-live-actions">
                 <button class="btn btn-primary" id="btnStart">Start Training</button>
-                <button class="btn" id="btnPolarisTrial" title="Four full Polaris-ME runs on this draft dataset. Uses fixed seeds and disables trainer Adaptive LR, per-image LR and auto-recaption. Requires an idle queue.">Start Polaris-ME ×4</button>
+                <button class="btn" id="btnPolarisTrial" title="Four full Polaris-ME runs on this draft dataset. Uses fixed seeds and disables trainer Adaptive LR, per-image LR, look warm-up and auto-recaption. Requires an idle queue.">Start Polaris-ME ×4</button>
                 <button class="btn" id="btnQueue" title="Checked like Start, then lined up: it starts when the runs before it finish">Add to queue</button>
                 <button class="btn btn-warning" id="btnPause">Pause</button>
                 <button class="btn" id="btnSampleNow" style="display:none" title="Make the previews now, after the current training step, without waiting for the epoch to end">Sample now</button>
@@ -2666,9 +2666,26 @@
           return;
         }
         try {
-          const result = await api("/api/queue/polaris", runBody());
+          const body = JSON.parse(JSON.stringify(runBody()));
+          let result = await api("/api/queue/polaris", body);
+          if (result.warnings?.length) {
+            const box = $("problems");
+            box.classList.remove("ok");
+            box.dataset.tone = "warning";
+            box.textContent = "Before starting four runs:\n• " + result.warnings.join("\n• ");
+            const proceed = el("button", {class: "btn btn-primary btn-sm", text: "Start all four anyway"});
+            proceed.onclick = held(proceed, async () => {
+              try {
+                const retry = await api("/api/queue/polaris", {...body, anyway: true});
+                showProblems(retry.problems || [], retry.ok ? (retry.notice || "Polaris-ME comparison submitted.") : "");
+                await pollRun();
+              } catch (err) { showProblems([err.message || String(err)]); }
+            });
+            box.append(proceed, el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => box.replaceChildren()}));
+            return;
+          }
           if (!result.ok) return showProblems(result.problems || [result.error]);
-          showProblems([], "Polaris-ME comparison submitted. Follow base, LR, momentum and both in the queue.");
+          showProblems([], result.notice || "Polaris-ME comparison submitted. Follow base, LR, momentum and both in the queue.");
           await pollRun();
         } catch (err) { showProblems([err.message || String(err)]); }
       }));

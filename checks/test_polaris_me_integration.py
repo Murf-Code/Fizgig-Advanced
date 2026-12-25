@@ -75,3 +75,22 @@ def test_polaris_trial_update_and_resume(lr, momentum):
         assert opt.trial.beta == pytest.approx(.91 if momentum else .9)
     else:
         assert opt.trial is None
+
+
+def test_trial_momentum_noncollinear_and_layout():
+    pairs = make_pairs()
+    opt, _ = create_optimizer("polaris_me", pairs, .02, "trial_momentum=True")
+    for i in range(1, 31):
+        for a, b in pairs:
+            a.grad, b.grad = torch.ones_like(a), torch.ones_like(b)
+            if i == 30:
+                a.grad[:, 0] = -1.
+        prior = opt.pair_state[0]["M_A"].clone()
+        grad = pairs[0][0].grad.clone()
+        opt.step()
+    assert opt.trial.beta == pytest.approx(.91)
+    torch.testing.assert_close(opt.pair_state[0]["M_A"], .91 * prior + .09 * grad)
+    corrupt = opt.state_dict()
+    del corrupt["polora"]["pairs"][0]["Q"]
+    with pytest.raises(ValueError, match="layout"):
+        opt.load_state_dict(corrupt)
