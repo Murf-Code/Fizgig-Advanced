@@ -1,0 +1,15 @@
+# Polaris-ME four-way pilot
+
+On test/polaris-me-four-way, open a fresh LoRA draft, choose Polaris-ME, select your local dataset, model and output folder, and set the normal training length and LR. Enable validation and fixed preview prompts. With an empty released queue and idle trainer, click **Start Polaris-ME ×4** once. Budget four complete trainings. Leave the data unchanged. Use the usual queue controls to remove a pending job or stop a running one and check for a hold before continuing.
+
+Runs share a random group suffix and end in base, lr, momentum and both. The draft is copied. Trainer Adaptive LR, Krea per-image LR and auto-recaption are off for all jobs. Blank, zero or -1 training/validation seeds use 42 and sample seeds use 1234. Other settings are inherited. Fixed seeds alone do not establish deterministic initialization or sample order. Verify these in the training environment.
+
+Check logs for [Polaris trial] every ten updates. The earliest change is update 30. Inspect whether controls actually moved before attributing differences to adaptation. Keep checkpoints, failed runs and logs. Compare identical validation steps, blind preview ratings, wall time, peak VRAM, nonfinite events and intervention counts. Repeat across seeds and rotate order before drawing conclusions. No GPU quality or performance evidence yet.
+
+## Independent review request for Astra
+
+Please challenge [Murf-Code/Fizgig-Advanced](https://github.com/Murf-Code/Fizgig-Advanced) branch test/polaris-me-four-way, implementation 08cf1f669235e3b1e0f9e4356d29f58a4351ada7, based on 2ef3ae73a40126af6a64c9280cae35dbaa78fadd.
+
+[Controller](https://github.com/Murf-Code/Fizgig-Advanced/blob/08cf1f669235e3b1e0f9e4356d29f58a4351ada7/src/fizgig/training/polaris_policy.py) · [PoLoRA](https://github.com/Murf-Code/Fizgig-Advanced/blob/08cf1f669235e3b1e0f9e4356d29f58a4351ada7/src/fizgig/training/polora/optim.py) · [Factory](https://github.com/Murf-Code/Fizgig-Advanced/blob/08cf1f669235e3b1e0f9e4356d29f58a4351ada7/src/fizgig/training/optimizers.py) · [Queue](https://github.com/Murf-Code/Fizgig-Advanced/blob/08cf1f669235e3b1e0f9e4356d29f58a4351ada7/src/fizgig/web/queue.py) · [Integration tests](https://github.com/Murf-Code/Fizgig-Advanced/blob/08cf1f669235e3b1e0f9e4356d29f58a4351ada7/checks/test_polaris_me_integration.py)
+
+Can alignment of current gradients with prior first moments guide step strength or beta1 independently under spectral normalization? Challenge the sampling bias from eight active pairs, changing Selective masks, noise levels, shared signal in the combined arm, and changing EMA memory in the Nesterov correction. Assess whether the 10-step cadence and ±0.05 cutoffs leave most runs unchanged. Review checkpoint equivalence, instrumentation cost on 12 GB GPUs, and cache/order effects. Earlier bounded Polaris integration is the control. Three dependency-light tests passed with simulated launches. Torch update/resume tests, real training, UI exercise and independent review remain pending.
