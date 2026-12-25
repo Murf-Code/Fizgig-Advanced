@@ -361,7 +361,9 @@ class Polora(Optimizer):
         if layout != self._layout:
             self._build_groups(layout)
         with torch.no_grad():
-            if self.trial and self.trial.due(self._step_count):
+            if hasattr(self.trial, "probe"):
+                self.trial.probe(self._step_count, self.pairs, active)
+            elif self.trial and self.trial.due(self._step_count):
                 # Sample up to eight evenly spaced active pairs before the EMA
                 # update. Reduce on device, sync once per device.
                 ids = [i for i, on in enumerate(active) if on]
@@ -520,7 +522,8 @@ class Polora(Optimizer):
                         "pairs": {i: {k: v.detach().cpu().clone() for k, v in st.items() if torch.is_tensor(v)}
                                   for i, st in self.pair_state.items()}}
         if self.trial:
-            sd["polora"]["trial"] = vars(self.trial).copy()
+            sd["polora"]["trial"] = (self.trial.snapshot() if hasattr(self.trial, "snapshot")
+                                     else vars(self.trial).copy())
         return sd
 
     def load_state_dict(self, state_dict):
@@ -535,6 +538,15 @@ class Polora(Optimizer):
                     not torch.is_tensor(saved[i].get(k)) or saved[i][k].shape != v.shape
                     for i, st in self.pair_state.items() for k, v in st.items())):
                 raise ValueError("Incompatible Polaris trial checkpoint layout")
+            if ("bands" in trial) != hasattr(self.trial, "probe"):
+                raise ValueError("Resume with the same Polaris trial type")
+            if "bands" in trial:
+                pending = trial.get("pending", {})
+                if (len(pending) > 2 or (pending and not self.trial.due(extra["step"] + 1))
+                        or any(i not in self.pair_state or len(pair) != 2 or any(
+                            not torch.is_tensor(x) or x.shape != p.shape for x, p in zip(pair, self.pairs[i]))
+                            for i, pair in pending.items())):
+                    raise ValueError("Invalid saved Polaris probe")
             self.trial.restore(trial)
         super().load_state_dict(state_dict)
         if not extra:

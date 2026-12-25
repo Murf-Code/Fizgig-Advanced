@@ -10,14 +10,14 @@ from fizgig.web import queue
 
 
 class TrialTests(unittest.TestCase):
-    def test_four_jobs(self):
+    def test_six_jobs(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(queue, "QUEUE_FILE", Path(folder)/"q.json"), \
                 patch.object(queue, "_q", dict(queue._q, items=[], held=False)):
             draft = dict(OPTIMIZER_TYPE="polaris_me", OPTIMIZER_ARGS="compile=False magnitude_scale=3",
                          LORA_NAME="test", LORA_OUTPUT_DIR=folder, SEED="77", ADAPTIVE_LR=True, SAMPLE_SEED="0")
             jobs = list(queue.polaris_variants(draft))
             queue.add_polaris_batch("krea2", folder, jobs)
-            self.assertEqual(len(json.loads(queue.QUEUE_FILE.read_text())), 4)
+            self.assertEqual(len(json.loads(queue.QUEUE_FILE.read_text())), 6)
             with self.assertRaises(ValueError):
                 queue.add_polaris_batch("krea2", folder, jobs)
             seen = []
@@ -28,7 +28,8 @@ class TrialTests(unittest.TestCase):
                 self.assertEqual((v["SEED"], v["SAMPLE_SEED"], v["ADAPTIVE_LR"]), ("77", "1234", False))
                 self.assertFalse(lora_optimizer_problem("polaris_me", v["OPTIMIZER_ARGS"]))
                 args = parse_optimizer_args(v["OPTIMIZER_ARGS"])
-                seen.append((args.get("trial_lr", False), args.get("trial_momentum", False)))
+                seen.append((args.get("trial_lr", False), args.get("trial_momentum", False),
+                             args.get("trial_abd", False)))
                 return True, ""
 
             with patch.object(queue, "schedule", side_effect=lambda delay, fn: queue.start_next(fn)), \
@@ -37,7 +38,8 @@ class TrialTests(unittest.TestCase):
                 for i, job in enumerate(jobs):
                     self.assertEqual(len(seen), i + 1)
                     queue.on_run_ended("finished", job["LORA_NAME"], launch)
-            self.assertEqual(seen, [(False, False), (True, False), (False, True), (True, True)])
+            self.assertEqual(seen, [(False, False, False), (True, False, False), (False, True, False),
+                                    (True, True, False), (False, False, True), (False, True, True)])
             self.assertTrue(draft["ADAPTIVE_LR"])
             self.assertEqual(queue.status()["items"], [])
 
@@ -92,3 +94,45 @@ class TrialTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 policy.restore({**original, **change})
             self.assertEqual(vars(policy), original)
+
+    def test_abd_independent_momentum_and_bands(self):
+        from fizgig.training.polaris_abd import UpdatePolicy
+        for enabled in (False, True):
+            p = UpdatePolicy(enabled, .9)
+            for i in range(3):
+                p.decide(i, "0", -.1, .01)
+            p.decide(4, "1", .1, .01)
+            self.assertEqual(p.factor, 1.)
+            saved = p.snapshot()
+            p = UpdatePolicy(enabled, .9)
+            p.restore(saved)
+            p.decide(5, "0", -.1, .01)
+            self.assertEqual(p.factor, .9)
+            self.assertAlmostEqual(p.beta, .89 if enabled else .9)
+            for i in range(3):
+                p.decide(6+i, "1", .1, .2)
+            self.assertEqual(p.factor, .9)
+            for i, x in enumerate([.1, -.06, .1, -.06]):
+                p.decide(10+i, "1", x, .01)
+            self.assertAlmostEqual(p.factor, .9 * 1.03)
+            self.assertAlmostEqual(p.beta, .91 if enabled else .9)
+
+    def test_abd_movement(self):
+        import numpy as np
+        from fizgig.training.polaris_abd import movement
+        rng = np.random.default_rng(42)
+        for r in (1, 4, 16):
+            a, b = rng.normal(size=(r, 27)), rng.normal(size=(35, r))
+            da, db = .01*rng.normal(size=a.shape), .01*rng.normal(size=b.shape)
+            exact = np.linalg.norm((b + db) @ (a + da) - b @ a)
+            self.assertAlmostEqual(movement(np.concatenate, a, b, da, db), exact, places=10)
+
+    def test_abd_signed_update_and_mixed_accumulation(self):
+        from fizgig.training.polaris_abd import UpdatePolicy
+        p = UpdatePolicy(False, .9)
+        p.note({"ts": [.1, .2]})
+        p.note({"t": .9})
+        p.finish(4, p.times, -6., 4., 9., 2., .02)
+        p.finish(17, [.4], 6., 4., 9., 2., .02)
+        p.finish(30, [], 0., 0., 0., 0., 0.)
+        self.assertEqual(p.bands, {"mixed": [1.], "1": [-1.]})

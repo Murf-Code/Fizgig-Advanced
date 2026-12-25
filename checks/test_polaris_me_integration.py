@@ -94,3 +94,31 @@ def test_trial_momentum_noncollinear_and_layout():
     del corrupt["polora"]["pairs"][0]["Q"]
     with pytest.raises(ValueError, match="layout"):
         opt.load_state_dict(corrupt)
+
+
+@pytest.mark.parametrize("momentum", [False, True])
+def test_abd_resume_between_capture_and_measurement(momentum):
+    args = f"trial_abd=True trial_momentum={momentum}"
+    pairs = make_pairs()
+    opt, _ = create_optimizer("polaris_me", pairs, .02, args)
+
+    def advance(o, ps):
+        o.trial.note({"ts": [.1, .2]})
+        for a, b in ps:
+            a.grad, b.grad = torch.ones_like(a), torch.ones_like(b)
+        o.step()
+
+    for _ in range(3):
+        advance(opt, pairs)
+    assert len(opt.trial.pending) == 2
+    cloned = [tuple(torch.nn.Parameter(p.detach().clone()) for p in pair) for pair in pairs]
+    restored, _ = create_optimizer("polaris_me", cloned, .02, args)
+    restored.load_state_dict(opt.state_dict())
+    advance(opt, pairs)
+    advance(restored, cloned)
+    assert opt.trial.bands["0"][0] > 0
+    assert opt.trial.bands == restored.trial.bands
+    assert not restored.trial.pending
+    for pair, other in zip(pairs, cloned):
+        for p, q in zip(pair, other):
+            torch.testing.assert_close(p, q)

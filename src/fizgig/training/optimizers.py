@@ -391,14 +391,21 @@ def create_optimizer(name: str, params, lr: float, args_str: str = "",
                 kwargs.setdefault("chunk_memory_mib", 128)
                 kwargs.setdefault("magnitude_scale", 3)
                 kwargs.setdefault("compile", False)
+            abd = kwargs.pop("trial_abd", False)
             trial_lr = kwargs.pop("trial_lr", False)
             trial_momentum = kwargs.pop("trial_momentum", False)
             opt = Polora(pairs=pairs, lr=lr, **kwargs)
-            if trial_lr or trial_momentum:
+            if trial_lr or trial_momentum or abd:
                 if key != "polaris_me":
                     raise ValueError("Adaptive trials require Polaris-ME")
                 from fizgig.training.polaris_policy import PolarisPolicy
-                opt.trial = PolarisPolicy(trial_lr, trial_momentum, opt.beta1)
+                if abd:
+                    from fizgig.training.polaris_abd import UpdatePolicy
+                    if abd is not True or trial_lr:
+                        raise ValueError("Use trial_abd=True without trial_lr")
+                    opt.trial = UpdatePolicy(trial_momentum, opt.beta1)
+                else:
+                    opt.trial = PolarisPolicy(trial_lr, trial_momentum, opt.beta1)
         elif key == "lora_tsd":
             pairs = [tuple(p) for p in params_list]
             if not pairs or not all(len(p) == 2 and hasattr(p[0], "ndim") for p in pairs):

@@ -1,10 +1,21 @@
-# Polaris-ME four-way pilot
+# Polaris-ME six-run pilot
 
-On test/polaris-me-four-way, open a fresh LoRA draft, choose Polaris-ME, select your local dataset, model and output folder, and set the normal training length and LR. Enable validation and fixed preview prompts. With an empty released queue and idle trainer, click **Start Polaris-ME ×4** once. Budget four complete trainings. Leave the data unchanged. Use the usual queue controls to remove a pending job or stop a running one and check for a hold before continuing.
+On test/polaris-me-four-way, open a fresh LoRA draft, choose Polaris-ME, select your local dataset, model and output folder, and set the normal training length and LR. Enable validation and fixed preview prompts. With an empty released queue and idle trainer, click **Start Polaris-ME ×6** once. Budget six complete trainings. Leave the data unchanged. Use the usual queue controls to remove a pending job or stop a running one and check for a hold before continuing.
 
-Runs share a random group suffix and end in base, lr, momentum and both. The draft is copied. Trainer Adaptive LR, Krea per-image LR, look warm-up and auto-recaption are off for all jobs. Blank, zero or -1 training/validation seeds use 42 and sample seeds use 1234. Other settings are inherited. Fixed seeds alone do not establish deterministic initialization or sample order. Verify these in the training environment.
+Runs share a random group suffix and end in base, lr, momentum, both, abd and abd_c. The draft is copied. Trainer Adaptive LR, Krea per-image LR, look warm-up and auto-recaption are off for all jobs. Blank, zero or -1 training/validation seeds use 42 and sample seeds use 1234. Other settings are inherited. Fixed seeds alone do not establish deterministic initialization or sample order. Verify these in the training environment.
 
-Check logs for [Polaris trial] once per ten updates, at varying offsets. The earliest change is update 30. Inspect whether controls actually moved before attributing differences to adaptation. Keep checkpoints, failed runs and logs. Compare identical validation steps, blind preview ratings, wall time, peak VRAM, nonfinite events and intervention counts. Repeat across seeds and rotate order before drawing conclusions. No GPU quality or performance evidence yet.
+For the original adaptive arms check logs for [Polaris trial] once per ten updates, at varying offsets. The earliest change is update 30. Inspect whether controls actually moved before attributing differences to adaptation. Keep checkpoints, failed runs and logs. Compare identical validation steps, blind preview ratings, wall time, peak VRAM, nonfinite events and intervention counts. Repeat across seeds and rotate order before drawing conclusions. No GPU quality or performance evidence yet.
+
+## Runs five and six
+
+Both use trial_abd=True. Only abd_c sets trial_momentum=True. The baseline and original three adaptive arms keep their original behavior. Compare abd_c against abd to isolate the effect of enabling C. The pilot cannot isolate A, B and D individually.
+
+- A measures the negative cosine between the current gradients and the previous signed factor displacement on up to two rotating, consecutively active pairs. The actual stored factors are captured before the previous update, including its rounding effects. This is a sampled directional proxy, not a loss measurement.
+- B groups normalized driver timesteps into thirds with separate mixed and unknown buckets. Each bucket evaluates four valid observations at a time. The driver may provide only a batch mean. Hold model, data and accumulation settings fixed.
+- D computes the sum of sampled product-change Frobenius norms divided by the sum of prior product norms using rank-space Gram matrices. Zero denominators are skipped. Movement over 5% at the decision probe blocks an increase. Mean descent above .01 increases the LR multiplier by 3%, below -.01 decreases it by 10%, bounded to [.5, 1.25].
+- C uses within-bucket score dispersion as a noise proxy. Negative mean below -.01 lowers the beta target. Otherwise spread above both .02 and absolute mean raises the target. Other windows target the original beta. Beta moves by at most .01 per decision. This does not estimate pure gradient noise independently of training drift.
+
+Look for [Polaris ABD] in the logs. A short run may have no completed window. Check actual LR and beta changes before comparing images. Thresholds, GPU overhead and quality are unvalidated. The original audit and future ideas below describe the earlier four-arm revision.
 
 ## Audit of 608df33c
 

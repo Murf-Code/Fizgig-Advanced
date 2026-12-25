@@ -226,7 +226,7 @@ def polaris_variants(values):
         raise ValueError("Give the comparison a LoRA name.")
     args = str(values.get("OPTIMIZER_ARGS") or "").strip()
     parsed = parse_optimizer_args(args)
-    if {"trial_lr", "trial_momentum"} & parsed.keys():
+    if {"trial_lr", "trial_momentum", "trial_abd"} & parsed.keys():
         raise ValueError("Remove trial switches from Optimizer Args. The comparison sets them.")
     beta = parsed.get("beta1", .9)
     if type(beta) not in (int, float) or not 0 <= beta < 1:
@@ -241,10 +241,13 @@ def polaris_variants(values):
             shared[key] = default
     group = uuid.uuid4().hex[:8]
     for label, lr, momentum in (("base", False, False), ("lr", True, False),
-                                ("momentum", False, True), ("both", True, True)):
+                                ("momentum", False, True), ("both", True, True),
+                                ("abd", False, False), ("abd_c", False, True)):
         draft = deepcopy(shared)
         draft["LORA_NAME"] = f"{name}_{group}_{label}"
-        if lr or momentum:
+        if label in ("abd", "abd_c"):
+            draft["OPTIMIZER_ARGS"] = f"{args} trial_abd=True trial_momentum={momentum}".strip()
+        elif lr or momentum:
             draft["OPTIMIZER_ARGS"] = f"{args} trial_lr={lr} trial_momentum={momentum}".strip()
         yield draft
 
@@ -253,8 +256,8 @@ def add_polaris_batch(family, folder, drafts):
     items = [{"id": uuid.uuid4().hex[:10], "family": family, "values": values, "polaris_trial": True,
               "image_folder": folder, "lora": values["LORA_NAME"], "output_dir": values["LORA_OUTPUT_DIR"],
               "queued_at": time.strftime("%Y-%m-%d %H:%M")} for values in drafts]
-    if len(items) != 4 or len({i["lora"] for i in items}) != 4:
-        raise ValueError("Expected four distinct Polaris runs.")
+    if len(items) != 6 or len({i["lora"] for i in items}) != 6:
+        raise ValueError("Expected six distinct Polaris runs.")
     with _lock:
         if _q["items"] or _q["held"]:
             raise ValueError("Finish or clear the existing queue and release any hold first.")
@@ -282,7 +285,7 @@ def check_polaris_launch(raw, inputs, stages):
     actual = parse_optimizer_args(arg("--optimizer_args"))
     if (arg("--optimizer_type") != "polaris_me" or arg("--output_name") != raw["LORA_NAME"]
             or int(arg("--seed")) != int(raw["SEED"])
-            or any(actual.get(k, False) is not expected.get(k, False) for k in ("trial_lr", "trial_momentum"))
+            or any(actual.get(k, False) is not expected.get(k, False) for k in ("trial_lr", "trial_momentum", "trial_abd"))
             or any(flag in cmd for flag in ("--adaptive_lr", "--per_image_lr", "--warmup_look_outliers",
                                              "--auto_recaption", "--resume"))):
         raise ValueError("Launch settings changed. Check the LoRA name, optimizer, seed and extra arguments.")

@@ -5535,6 +5535,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     raise
             if phase is not None:
                 phase.mark("backward_replay")
+            policy = getattr(optimizer, "trial", None)
+            if hasattr(policy, "note"):
+                policy.note(_info)
             pending += 1
             if pending >= accum:
                 _update()
