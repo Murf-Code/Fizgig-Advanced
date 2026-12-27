@@ -125,7 +125,8 @@ class RMSNorm(torch.nn.Module):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        with torch.autocast(device_type=x.device.type, dtype=torch.float32):
+        # Use explicit FP32 for the reduction. MPS autocast only accepts reduced precision.
+        with torch.autocast(device_type=x.device.type, enabled=False):
             output = self._norm(x.float()).type_as(x)
             return output * self.weight
 
@@ -256,7 +257,7 @@ class Attention(nn.Module):
         qt, kt, vt = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
         if attn_probe._ACTIVE is not None and context is not None:   # training maps: the trigger word's attention
             attn_probe.see(qt, kt)
-        out = _i8a.attend(qt, kt, vt)                # workbench renders: comfy-kitchen's INT8 kernel
+        out = None if qt.device.type == "mps" else _i8a.attend(qt, kt, vt)  # CUDA INT8 workbench renders
         if out is None:
             out = F.scaled_dot_product_attention(qt, kt, vt)
         out = out.transpose(1, 2).reshape(x.shape[0], -1, self.n_heads * self.head_dim)

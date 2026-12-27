@@ -2,7 +2,8 @@
 """
 Fizgig Installer
 ================
-Sets up Fizgig with its own Python virtual environment.
+Sets up Fizgig with its own Python virtual environment. On Apple Silicon it
+installs the PyPI wheels with Metal (MPS) support and uses the browser UI.
 Installs PyTorch built against CUDA 13.4 — required for Klein 9B and Krea 2 training,
 preview rendering, profiling, extraction, and Repair Studio on NVIDIA GPUs.
 
@@ -57,6 +58,16 @@ def check_python_version():
         return False
     print(f"Python version: {version[0]}.{version[1]} (OK)")
     return True
+
+
+def check_macos():
+    """Check the host before creating a venv or downloading the PyTorch wheels."""
+    if platform.machine() != "arm64":
+        sys.exit("Fizgig for macOS needs Apple Silicon and native arm64 Python. "
+                 "On an M-series Mac, run python3.12 in a terminal outside Rosetta.")
+    major = platform.mac_ver()[0].split(".")[0]
+    if not major.isdigit() or int(major) < 14:
+        sys.exit("Fizgig's PyTorch wheels require macOS 14 (Sonoma) or later.")
 
 
 def conda_reason():
@@ -311,6 +322,14 @@ def install_dependencies():
         print(f"Error: python not found at {python_path}")
         return False
 
+    # A previously created venv can still be running under Rosetta.
+    if sys.platform == "darwin" and subprocess.call([
+            str(python_path), "-I", "-c",
+            "import platform, sys; sys.exit(platform.machine() != 'arm64')"]):
+        print("The venv needs native arm64 Python. Run python3.12 install_fizgig.py "
+              "outside Rosetta and choose to recreate the environment.")
+        return False
+
     print("Upgrading pip...")
     subprocess.run([str(python_path), "-m", "pip", "install", "--upgrade", "pip"], check=True)
 
@@ -399,6 +418,32 @@ else:
     except Exception as e:
         print(f"Note: CUDA probe skipped: {e}")
         return True  # Don't fail installation
+
+
+def install_macos():
+    """Shared by install and update. Exercise Metal before reporting success."""
+    if not install_dependencies():
+        sys.exit(1)
+    print_step(4, "Checking Apple Metal (MPS)")
+    probe = """
+import torch
+import torchvision
+if not torch.backends.mps.is_available():
+    raise SystemExit("PyTorch cannot access Metal. Check macOS and your arm64 Python installation.")
+x = torch.tensor([[2.0]], dtype=torch.bfloat16, device="mps", requires_grad=True)
+(x @ x).sum().backward()
+if x.grad.item() != 4.0:
+    raise SystemExit("Unexpected gradient on MPS.")
+print(f"PyTorch {torch.__version__} on MPS passed a BF16 forward and backward step.")
+"""
+    if subprocess.call([str(get_python_path()), "-c", probe]):
+        sys.exit("The Metal test failed. See the error above.")
+    for name in ("Fizgig.command", "launch_fizgig.sh", "launch_fizgig_browser.sh", "update_fizgig.sh"):
+        launcher = SCRIPT_DIR / name
+        launcher.chmod(launcher.stat().st_mode | 0o111)
+    (VENV_DIR / ".mps-ready").touch()
+    print_header("Fizgig for Apple Silicon installed (experimental)")
+    print("Open Fizgig.command to launch Fizgig. Press Control-C in Terminal to stop it.")
 
 
 def download_insightface_models():
@@ -608,10 +653,14 @@ def redirect_amd_to_rocm_installer():
 
 
 def main():
-    print_header("Fizgig Installer — Klein 9B & Krea 2 LoRA Workbench")
+    mac = sys.platform == "darwin"
+    print_header("Fizgig Installer — Apple Silicon" if mac else "Fizgig Installer — Klein 9B & Krea 2 LoRA Workbench")
     print(f"Installation directory: {SCRIPT_DIR}")
 
-    redirect_amd_to_rocm_installer()
+    if mac:
+        check_macos()
+    else:
+        redirect_amd_to_rocm_installer()
 
     # Step 1: Check Python version, and that it is not conda's (#141)
     print_step(1, "Checking Python")
@@ -625,6 +674,8 @@ def main():
 
     # Step 3: Install dependencies
     print_step(3, "Installing dependencies")
+    if mac:
+        return install_macos()
     if not install_dependencies():
         sys.exit(1)
 

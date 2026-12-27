@@ -47,6 +47,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
+from fizgig.utils.gpu_backend import mps_requested
 from fizgig.utils.upright import upright_size
 
 from fizgig.dataset.caption_file import read_caption
@@ -809,7 +810,8 @@ def problems(desc, inputs):
                     raise ValueError
             except (TypeError, ValueError):
                 errors.append("Slider anchor strength must be a number above 0")
-    need = [f for f in desc.model_files if f.required]
+    from fizgig.families.macos import model_files
+    need = [f for f in model_files(desc) if f.required]
     if desc.training_adapter and inputs.get("FAMILY_TRAINING_ADAPTER", True):
         need += [f for f in desc.model_files if f.pref_key == desc.training_adapter]
     for f in need:
@@ -1432,6 +1434,7 @@ def train_command(desc, inputs, plan):
     """families/train.py. Model paths from the description's roles, training settings from the run's settings,
     previews from the sample settings. Preview prompt files and console lines go into `plan`."""
     st = inputs
+    metal = mps_requested()
     cmd = [st["python"], os.path.join(st["repo_dir"], desc.train_script), "--family", desc.key,
            "--dit", _model(st, desc, "dit"),
            "--dataset_config", st["DATASET_CONFIG"],
@@ -1514,7 +1517,7 @@ def train_command(desc, inputs, plan):
             cmd += ["--validation_early_stop", "--validation_patience",
                     str(max(1, int(_vi("VALIDATION_PATIENCE", "3"))))]
     from fizgig.training.optimizer_me import BOUNDED_ME
-    if _s(st.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
+    if metal or _s(st.get("OPTIMIZER_TYPE")).lower() in BOUNDED_ME:
         cmd += ["--no-auto_reclaim_vram"]  # only this run; preserve the user's preference
     else:
         cmd += reclaim_flags(st.get("vram_reclaim"))
@@ -1535,12 +1538,12 @@ def train_command(desc, inputs, plan):
         except ValueError:
             pass
     if desc.compiles:
-        cb = str(st.get("COMPILE_BLOCKS", "auto") or "auto").lower()
+        cb = "off" if metal else str(st.get("COMPILE_BLOCKS", "auto") or "auto").lower()
         if cb in ("auto", "on", "off", "outside"):
             cmd += ["--compile_blocks", cb]
     if st.get("keep_checkpointing"):
         cmd += ["--gradient_checkpointing", "on"]
-    if batch_auto(desc, st):
+    if not metal and batch_auto(desc, st):
         cmd += ["--batch_size_auto"]
     try:
         if int(float(str(st.get("GRADIENT_ACCUMULATION", "") or 1))) > 1:
@@ -1553,7 +1556,7 @@ def train_command(desc, inputs, plan):
     except ValueError:
         pass
     if len(desc.precisions) > 1:
-        chosen_precision = precision_key(desc, st.get("FAMILY_PRECISION"))
+        chosen_precision = "bf16" if metal else precision_key(desc, st.get("FAMILY_PRECISION"))
         cmd += ["--precision", chosen_precision]
         if chosen_precision == "refined_int4":
             archive = _model(st, desc, "refined_int4_archive")
@@ -1570,7 +1573,7 @@ def train_command(desc, inputs, plan):
             cmd.append("--refined_int4_on_demand")
         if desc.key == "krea2" and chosen_precision == "auto" and st.get("legacy_krea2_auto_nf4"):
             cmd.append("--legacy_krea2_auto_nf4")
-    if ("int8" in desc.precisions and str(st.get("INT8_ROTATED_BACKWARD", False)).lower() in ("true", "1", "on")
+    if (not metal and "int8" in desc.precisions and str(st.get("INT8_ROTATED_BACKWARD", False)).lower() in ("true", "1", "on")
             and precision_key(desc, st.get("FAMILY_PRECISION")) in ("int8", "auto")):
         cmd.append("--int8_rotated_backward")     # experimental, opt-in: the trainer uses it only on an INT8 base
     if ft_on(desc, st):
@@ -1630,7 +1633,7 @@ def train_command(desc, inputs, plan):
     swap = swap_blocks(st.get("blocks_swap"))
     if desc.key == "krea2" and st.get("blocks_swap") == ADAPTIVE_SWAP:
         cmd.append("--adaptive_swap")
-    if swap:
+    if swap and not metal:
         cmd += ["--blocks_to_swap", str(swap)]       # -1: the trainer sizes it for the precision that runs
     if desc.ema_default and _s(st.get("OPTIMIZER_TYPE")).lower() != "prodigyplus":
         ema = str(st.get("FAMILY_EMA", "") or desc.ema_default).split(" ")[0]
@@ -1718,7 +1721,8 @@ def _preview_flags(desc, st, plan, cmd):
     out = []
     if not sm.get("enabled"):
         return out
-    sp = desc.preview_speed()
+    # An old preset can still refer to Anima's optional Turbo files.
+    sp = None if mps_requested() else desc.preview_speed()
     speed_path = (st.get("models") or {}).get(sp.pref_key, "") if sp and sp.pref_key else ""
     turbo_steps = None
     if speed_path and os.path.isfile(speed_path):
@@ -1836,7 +1840,7 @@ def _preview_flags(desc, st, plan, cmd):
                 # Extra pictures folder; the first original's when no test photo is set)
                 out += ["--sample_reference", ref, *preview_extras(desc, st, ref)]
         ck = desc.preview_checkpoint()
-        if (desc.train_preview_checkpoint and ck and sm.get("checkpoint") and not slider_on(desc, st)
+        if (not mps_requested() and desc.train_preview_checkpoint and ck and sm.get("checkpoint") and not slider_on(desc, st)
                 and not ft_on(desc, st)):      # a fine-tune previews the model it trains, not the Distilled
             path = _s((st.get("models") or {}).get(ck[0].pref_key))
             if path and os.path.exists(path):        # Klein's "Use Distilled model for samples"
@@ -1855,7 +1859,7 @@ def _preview_flags(desc, st, plan, cmd):
                 neg = _s(sm.get("negative")) or _s(desc.preview_negative)
                 if neg:
                     out += ["--sample_negative", neg]
-        look = desc.preview_look()
+        look = None if mps_requested() else desc.preview_look()
         if look is not None and st.get("FAMILY_PREVIEW_LOOK") and "--preview_checkpoint" not in out:
             # on the training model's previews only; a file still downloading is picked up at a later preview
             out += ["--preview_lora", look_path(desc, st), "--preview_lora_strength", f"{desc.preview_look_strength:g}"]
@@ -2514,6 +2518,22 @@ def start_problems(desc, inputs):
     path is required here."""
     from fizgig.families import checks
     v = inputs
+    if mps_requested():
+        from fizgig.families.macos import training_problem
+        try:
+            issue = training_problem(
+                desc.key, precision=precision_key(desc, v.get("FAMILY_PRECISION")),
+                swap=swap_blocks(v.get("blocks_swap", v.get("BLOCKS_SWAP"))),
+                optimizer=v.get("OPTIMIZER_TYPE"), optimizer_args=v.get("OPTIMIZER_ARGS"),
+                network="lokr" if _s(v.get("NETWORK_TYPE")).lower().startswith("lokr") else "lora",
+                finetune=ft_on(desc, v), slider=slider_on(desc, v), compile_blocks=v.get("COMPILE_BLOCKS"),
+                edit=(edit_on(desc, v) or v.get("FAMILY_KIND") == "edit"
+                      or (desc.reference_kind and (v.get("samples") or {}).get("reference"))),
+                recaption=v.get("captioner") and (v.get("loss_watch") or {}).get("recaption"))
+        except ValueError as exc:
+            return [str(exc)]
+        if issue:
+            return [issue]
     out = checks.learning_rate(v)
     from fizgig.training.optimizer_metadata import OptimizerConfigError, lora_optimizer_problem
     if ft_on(desc, v):

@@ -418,7 +418,9 @@ async function bootOnce() {
   $("imageFolder").value = S.imageFolder;
   for (const sel of document.querySelectorAll(".family-pick")) {     // Start's, Samples' and Training's: one choice
     sel.innerHTML = "";
-    for (const f of S.schema.families) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
+    for (const f of S.schema.families) {
+      if (S.schema.order.includes(f.key)) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
+    }
   }
   await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0], false, st);
   startupTimings.family = startupClock() - phase;
@@ -3412,6 +3414,7 @@ function segmentedMoveGlow(e) {
 
 function buildVramVisualizer() {
   const panel = el("section",{class:"optimizer-vram",id:"trainingMemoryVisualizer","aria-label":"Memory visualizer"});
+  if (S.schema?.mps) return panel;  // the server provides a single unified-memory note
   const total = el("div",{class:"total-vram-content"});
   const optimizer = el("div",{class:"optimizer-vram-content"});
   const ram = el("div",{class:"system-ram-content"});
@@ -4059,6 +4062,10 @@ function renderOptimizerVram(plan, kind) {
   const panel = document.querySelector("#trainingMemoryVisualizer");
   if (!panel) return;
   panel.hidden = false;
+  if (S.schema?.mps) {
+    if (plan?.reason) panel.replaceChildren(el("div", {class:"field-hint", text:plan.reason}));
+    return;
+  }
   const views = panel._memoryViews;
   if (!views) return;
   if (retained && panel._displayedMemoryPlan === plan) {
@@ -4582,8 +4589,10 @@ function renderPrefs() {
   host.append(dataFolderCard());
   host.append(outputFolderCard());
   host.append(foldersCard());
-  host.append(inferenceCard());
-  host.append(vramReclaimCard());
+  if (!S.schema.mps) {
+    host.append(inferenceCard());
+    host.append(vramReclaimCard());
+  }
   host.append(captionerCard());
   const gpuCard = gpuPickCard();
   if (gpuCard) host.append(gpuCard);
@@ -6068,6 +6077,7 @@ async function pollRun(signal) {
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
   const nowOk = !!(r.running && r.stage === "Training" && runDesc && !runDesc.no_pause && !ftRun);
   for (const id of ["btnSampleNow", "btnSaveNow", "btnReclaimNow"]) $(id).style.display = nowOk ? "" : "none";
+  if (S.schema.mps) $("btnReclaimNow").style.display = "none";
   if (!nowOk) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
   // Move to…: a LoRA run training or paused here goes on on another computer, and comes back the same way
   const mv = r.move || null, moving = mv && ["moving", "back", "moved"].includes(mv.state);
@@ -6542,11 +6552,11 @@ function statusRows(s, onPod) {
   rows.push({kind:"device",value:s.device_name});
   if (s.util !== undefined && s.util !== null) meter("GPU", `${Math.round(s.util)}%` +
     (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85);
-  meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
+  if (!s.unified_memory) meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
     s.vram[1] && s.vram[0] / s.vram[1] > 0.95);
   if (showSharedGpuRam(s)) rows.push({kind:"shared",label:"Shared GPU RAM",value:gb(s.shared_gpu_bytes)+" GB",
     title:"Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute."});
-  meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
+  meter(s.unified_memory ? "Unified RAM" : "RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
     s.ram[1] && s.ram[0] / s.ram[1] > 0.95);
   const d = s.disk;
   if (d && d.total) {
@@ -11756,7 +11766,7 @@ function maskBlocked(r) {
   if ($("maskRmbg").checked) return maskRmbgBlocked(r);
   if ($("maskSam").checked) return (r.sam || {}).path ? "" : "Download SAM 3.1 first.";
   const who = maskWho(), kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
-  if (who !== "drawn" && !r.available) return "Needs the ai-edge-litert package (run update_fizgig).";
+  if (who !== "drawn" && !r.available) return r.runtime_help || "Needs the ai-edge-litert package (run update_fizgig).";
   if (who !== "photo" && !(r.chars || {}).path) return "Download the character finder first.";
   if (who === "drawn" && !(r.drawn_kinds || {})[kind]) return "Pick one of the choices a character finder can make.";
   return "";
@@ -11842,8 +11852,9 @@ function maskShow(r) {
   if (wm) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   const sam = $("maskSam").checked, who = maskWho(), rb = $("maskRmbg").checked;
-  $("maskInfo").textContent = !r.available && !sam && !rb && !wm && who !== "drawn" ? "Making masks needs an update: run update_fizgig to add its one new " +
-    "package (ai-edge-litert)." : r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
+  $("maskInfo").textContent = !r.available && !sam && !rb && !wm && who !== "drawn" ?
+    r.runtime_help || "Needs the ai-edge-litert package (run update_fizgig)." :
+    r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
   const subj = $("maskSubject");
   subj.disabled = wm || rb || !r.baselines || !r.faces || (!sam && (kind === "not_faces" || kind === "background"));
   if (subj.disabled) subj.checked = false;
@@ -20097,6 +20108,9 @@ function renderCaptionStudio(host,items,ext){
   // estimate is substituted if a model tokenizer is unavailable.
   const word=el("div",{class:"field-hint studio-caption-token-count",
     text:"Tokens: …","aria-live":"polite"});
+  // Anima can use a different local vocabulary when its encoder path changes in Preferences.
+  const tokenizerKey=(family=capFamily())=>family==="anima"||family==="anima_29b"
+    ?JSON.stringify([family,S.prefs?.[family+"_text_encoder"]||""]):family;
   const tokenCache=S.cap.studioCaptionTokenCache||
     (S.cap.studioCaptionTokenCache=new Map());
   const tokenPending=S.cap.studioCaptionTokenPending||
@@ -20114,13 +20128,14 @@ function renderCaptionStudio(host,items,ext){
     const revision=++tokenRevision;
     clearTimeout(tokenTimer);
     if(!caption.trim()){showTokenCount(0);return;}
-    const key=JSON.stringify([family,caption]);
+    const tokenizer=tokenizerKey(family);
+    const key=JSON.stringify([tokenizer,caption]);
     if(tokenCache.has(key)){showTokenCount(tokenCache.get(key));return;}
     word.textContent="Tokens: …";
     word.classList.remove("studio-token-over-limit");
     word.removeAttribute("title");
     tokenTimer=setTimeout(async()=>{
-      if(!word.isConnected||revision!==tokenRevision)return;
+      if(!word.isConnected||revision!==tokenRevision||tokenizerKey()!==tokenizer)return;
       let request=tokenPending.get(key);
       if(!request){
         request=api("/api/captions/caption_tokens",{family,caption})
@@ -20136,10 +20151,10 @@ function renderCaptionStudio(host,items,ext){
       }
       try{
         const count=await request;
-        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&capFamily()===family)
+        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&tokenizerKey()===tokenizer)
           showTokenCount(count);
       }catch(error){
-        if(word.isConnected&&revision===tokenRevision&&ta.value===caption){
+        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&tokenizerKey()===tokenizer){
           showTokenCount(null);
           word.title="Tokenizer unavailable: "+error.message;
         }
@@ -20531,12 +20546,12 @@ function renderCaptionStudio(host,items,ext){
   if(!tagIndex.searchRows)tagIndex.searchRows=
     tagIndex.sorted.map(([tag,count])=>[tag,count,tag.toLocaleLowerCase()]);
   const getTokenCounts=async()=>{
-    const cache=S.cap.studioTokenCounts;
-    if(cache?.family===capFamily()&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
+    const cache=S.cap.studioTokenCounts, family=capFamily(), tokenizer=tokenizerKey(family);
+    if(cache?.tokenizer===tokenizer&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
     const top=tagIndex.sorted.slice(0,500).map(x=>x[0]);
-    const result=await api("/api/captions/tag_tokens",{family:capFamily(),tags:top});
+    const result=await api("/api/captions/tag_tokens",{family,tags:top});
     const counts=new Map(Object.entries(result.counts||{}).map(([tag,count])=>[tag.toLowerCase(),Number(count)]));
-    S.cap.studioTokenCounts={family:capFamily(),items:S.cap.items,rev,counts};
+    S.cap.studioTokenCounts={tokenizer,items:S.cap.items,rev,counts};
     return counts;
   };
   // Explicit, clickable suggestions: native datalist does not reliably
@@ -20666,7 +20681,7 @@ function renderCaptionStudio(host,items,ext){
   sortSelect.addEventListener("change",updateTagSort);
   sortDirection.addEventListener("change",updateTagSort);
   const sorting=currentSort();
-  const tokenMap=S.cap.studioTokenCounts?.family===capFamily()&&
+  const tokenMap=S.cap.studioTokenCounts?.tokenizer===tokenizerKey()&&
     S.cap.studioTokenCounts.items===S.cap.items&&S.cap.studioTokenCounts.rev===rev?
     S.cap.studioTokenCounts.counts:new Map();
   const tokenNumber=tag=>tokenMap.get(tag.toLowerCase())??Number.POSITIVE_INFINITY;

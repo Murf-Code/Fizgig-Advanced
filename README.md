@@ -1,5 +1,7 @@
 ## Fizgig Advanced 1.7
 
+**Apple Silicon Macs** have experimental image LoRA support for Anima Base v1.0, Anima 2.9B, SDXL, Z-Image Turbo and Base, Flux 3 Image Klein, Qwen Image 2.1 and MOSS-Image. On macOS 14+ with Python 3.12, open Terminal in this folder and run `bash Fizgig.command`. For an existing Anima installation, use `bash Fizgig.command --anima-root /path/to/models`. [Mac setup and limitations](docs/MACOS.md)
+
 Fizgig Advanced builds on [shootthesound/Fizgig](https://github.com/shootthesound/Fizgig), with added training, dataset and Studio tools. **Version 1.7** introduces **Caption Workbench**, live image/caption re-caching, visual per-image training-loss statuses, Krea 2 Text-fusion calibration and experimental block-based model blending. It builds on the Fizgig v9.7.6 base used for Advanced 1.6, with selected newer upstream 9.8.x features and fixes.
 
 **Caption Workbench UI inspiration:** Thanks to **TagGUI** for inspiring the image-browsing, tag-management and visual-exploration interface. Fizgig Advanced adapts these ideas to its own training and caption systems. This acknowledgment is for design inspiration and does not imply affiliation or endorsement.
@@ -137,6 +139,8 @@ https://github.com/user-attachments/assets/2db82d0d-e7ed-4f60-a79c-d2ac1f4984ac
 
 ## Supported models
 
+The table below describes the CUDA and ROCm versions. The [Apple Silicon model list](docs/MACOS.md#image-models) covers standard image LoRAs with BF16 and AdamW. The six newer profiles still need native Metal validation.
+
 | Model | Trains on | LoRA | LoKR | Slider / Edit LoRA | Full fine-tune | Smallest card | Guide |
 |---|---|---|---|---|---|---|---|
 | **Flux 2 Klein 9B** | photos | ✅ | ✅ | ✅ slider + edit | ✅ experimental | 10 GB | [Klein 9B](docs/KLEIN.md) |
@@ -217,7 +221,9 @@ Setup (which face model to use and how to get it), numbers and limitations are i
 
 ## Install
 
-Needs an NVIDIA RTX 30/40/50-series or an AMD Radeon with ROCm, Windows 10/11 or Linux, Python 3.11–3.13, and 32 GB of system RAM recommended. Full requirements, AMD ROCm and model downloads: [docs/INSTALL.md](docs/INSTALL.md).
+**macOS** users should keep this source folder and follow the [Apple Silicon guide](docs/MACOS.md). The commands below install the Windows and Linux version from upstream.
+
+On Windows 10/11 or Linux, use an NVIDIA RTX 30/40/50-series or an AMD Radeon with ROCm and Python 3.11–3.13. We recommend 32 GB of system RAM. See the [full requirements and model downloads](docs/INSTALL.md).
 
 Clone the repo rather than downloading the ZIP (the updater pulls with git):
 

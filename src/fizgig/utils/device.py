@@ -106,11 +106,13 @@ def clean_memory_on_device(device: Optional[Union[str, torch.device]]):
     """Free cached memory on the specified device."""
     if device is None:
         return
-    if isinstance(device, str):
-        device = torch.device(device)
-
     gc.collect()
+    empty_device_cache(device)
 
+
+def empty_device_cache(device):
+    """Release unused allocator blocks between model stages without forcing Python GC."""
+    device = torch.device(device)
     if device.type == "cuda":
         torch.cuda.empty_cache()
     elif device.type == "xpu":

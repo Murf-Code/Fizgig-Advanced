@@ -22,10 +22,10 @@ import sys
 import time
 from contextlib import contextmanager
 
-import torch
-
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from fizgig.utils.gpu_backend import default_device, mps_requested  # noqa: E402 - set up MPS before torch
+import torch  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 
 from fizgig.dataset.config import (BlueprintGenerator, ConfigSanitizer,  # noqa: E402
@@ -282,12 +282,22 @@ def main():
     desc = get(args.family)
     if desc is None or not desc.training_ready:
         raise SystemExit(f"unknown or untrainable family {args.family!r}")
+    device = torch.device(args.device or default_device(allow_cpu=True))
+    if mps_requested() and device.type not in ("mps", "cpu"):
+        raise SystemExit("Use MPS or CPU to cache on Apple Silicon.")
+    if device.type == "mps":
+        from fizgig.families.macos import model_problem
+        problem = model_problem(desc.key)
+        if problem:
+            raise SystemExit(problem)
+        logger.info("[cache] Using Apple MPS for %s", args.stage)
     driver = desc.load_driver()
-    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     blueprint = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(args.dataset_config), args,
                                                                architecture=desc.arch_id)
     datasets = generate_dataset_group_by_blueprint(blueprint.dataset_group).datasets
     pairs = any(getattr(ds, "has_control", False) for ds in datasets)
+    if device.type == "mps" and (pairs or args.slider):
+        raise SystemExit("Apple MPS supports standard LoRA training without edit pairs or sliders.")
     if pairs and args.slider and not desc.slider_training:
         raise SystemExit(f"{desc.display_name} has no slider training")
     if pairs and not args.slider and not driver.supports_references:

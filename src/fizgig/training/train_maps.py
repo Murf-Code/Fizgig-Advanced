@@ -11,7 +11,7 @@ A third where the family has the trigger_attention ability and the run a trigger
 
 The probes are a few training pictures (spread evenly through the sorted keys, so the same dataset picks the same ones),
 each at a few fixed noise levels with fixed noise (a generator seeded per picture and level): between epochs only the
-LoRA changes. No gradients; the model and LoRA in eval mode; the global CPU/CUDA RNG put back, so training carries on
+LoRA changes. No gradients; the model and LoRA in eval mode; the global torch RNGs put back, so training carries on
 exactly as it would have; a block-swapped DiT streams these forwards as inference (as previews do); the run's EMA (what
 previews and saves use) swapped in. A failure is never fatal: one console line, and the maps stop for the run.
 
@@ -27,6 +27,9 @@ import time
 
 import torch
 import torch.nn.functional as F
+
+from fizgig.utils.device import empty_device_cache
+from fizgig.training.state_safety import torch_rng_restorers
 
 logger = logging.getLogger(__name__)
 
@@ -256,16 +259,14 @@ class TrainingMaps:
             logger.warning("[maps] the training maps failed this epoch, so they're off for the rest of this run. "
                            f"Training carries on. ({type(e).__name__}: {str(e)[:200]})")
             logger.debug("[maps] error:", exc_info=True)
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            empty_device_cache(device)
             return
         with open(os.path.join(self.dir, "maps.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps({"epoch": int(epoch), "maps": out}) + "\n")
         logger.info(f"[maps] epoch {epoch}: {len(self.keys)} picture(s), {time.time() - t0:.1f}s")
 
     def _run(self, driver, dit, net, device, *, swapped, ema, epoch):
-        cpu_rng = torch.get_rng_state()
-        cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        rng = torch_rng_restorers("map")
         modes = [(m, m.training) for m in (dit, net) if isinstance(m, torch.nn.Module)]
         streaming = swapped_ema = False
         out = {}
@@ -327,8 +328,6 @@ class TrainingMaps:
                 actions.append(("map raw EMA", ema.swap_out))
             if streaming:
                 actions.append(("map training swap", lambda: driver.block_swap_mode(dit, inference=False)))
-            actions.append(("map CPU RNG", lambda: torch.set_rng_state(cpu_rng)))
-            if cuda_rng is not None:
-                actions.append(("map CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            actions.extend(rng)
             restore_all(actions)
         return out

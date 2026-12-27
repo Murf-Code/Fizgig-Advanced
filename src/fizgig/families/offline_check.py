@@ -59,6 +59,11 @@ def main():
     vae = a.vae or prefs.get(d.pref_for("vae") or "", "")
     ok = True
     for repo, pats in d.helper_files:
+        if d.key in ("anima", "anima_29b"):
+            from fizgig.anima.paths import tokenizer_root
+            if tokenizer_root(te):
+                print("Anima Qwen and T5 tokenizers found locally")
+                continue
         hit = cached_snapshot_dir(repo)
         print(f"helper {repo} ({', '.join(pats)}): {'cached' if hit else 'NOT CACHED - run fetch_models --family tools'}")
         ok &= bool(hit)

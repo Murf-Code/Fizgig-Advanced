@@ -1577,7 +1577,8 @@ def _light_text_encoder(family):
     alt_*: MOSS-Image's int8 Qwen3.5-9B, 9.7 GB not 19.3), into the models folder, and points Preferences at it. Its own download, the regular downloader untouched.
     The lighter build conditions a little differently; it's this computer's own trial, not the run's previews."""
     s = _srv()
-    desc = s.get_family(family) if family else None
+    from fizgig.web.macos import browser_family
+    desc = browser_family(s.get_family(family)) if family else None
     f = next((m for m in (desc.model_files if desc else ()) if m.role == "text_encoder"), None)
     if f is None:
         return
@@ -2349,6 +2350,8 @@ def share_probe(family, shas):
 def _builds(desc, role):
     """The builds of a model a computer could fetch: the family's own file (its hash asked of Hugging Face) and, for
     the text encoder, the description's other builds (their hashes recorded). [(label, repo, path, gb, sha)]"""
+    from fizgig.web.macos import browser_family
+    desc = browser_family(desc)
     f = next((m for m in desc.model_files if m.role == role), None)
     out = [(f.label, f.repo, f.path, f.size_gb, "")] if f is not None and f.repo else []
     if role == "text_encoder":

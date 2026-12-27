@@ -1,5 +1,7 @@
 # Fizgig - Independent Klein 9B LoRA Trainer
 
+# macOS uses these same PyTorch pins from PyPI. uv_install_deps skips the CUDA
+# index on Darwin and the markers below omit CUDA extensions and the desktop shell.
 # PyTorch 2.15 with CUDA 13.4 (supports RTX 30xx / 40xx / 50xx Blackwell)
 # Requires an NVIDIA driver for CUDA 13 (580+).
 # torch 2.15, not 2.10: with the gradient checkpoint inside a compiled block, 2.10's compile kept 7-10 full-width
@@ -20,14 +22,14 @@ tokenizers==0.22.2
 sentencepiece==0.2.1
 
 # Optimizers
-bitsandbytes==0.50.2  # 0.48.2 has no CUDA 13.4 binary: NF4 / AdamW8bit fail on torch 2.15
+bitsandbytes==0.50.2 ; sys_platform != 'darwin'  # 0.48.2 has no CUDA 13.4 binary: NF4 / AdamW8bit fail on torch 2.15
 
 # MiniMax H3 "4-bit HQQ" base precision (rintic-13, #102). Pure-PyTorch use only; pulls in
 # just termcolor. Its setup.py spawns an optional CUDA-kernel build during egg_info unless
 # DISABLE_CUDA=1 is in the environment — every Fizgig install path sets that (uv_install_deps.py
 # for CUDA/docker, the ROCm scripts inline), so never install this line by hand without it.
-hqq==0.2.8.post1
-comfy-kitchen==0.2.31
+hqq==0.2.8.post1 ; sys_platform != 'darwin'
+comfy-kitchen==0.2.31 ; sys_platform != 'darwin'
 
 # torch.compile (inductor) backend — the Compile Blocks speedup needs it. Linux torch wheels
 # already depend on triton; Windows needs the community triton-windows build. Also needs the
@@ -51,7 +53,7 @@ pillow==13.0.0  # fixes quadratic PNG EXIF parsing (GHSA-g4qv-2jxx-769h)
 numpy>=1.26.4,<3  # range, not a hard pin — over-constraining numpy breaks pip resolution on some setups (issue #4). torch 2.10 supports numpy 1.26+ and 2.x.
 opencv-python==4.10.0.84
 ai-edge-litert>=2.2,<3  # Image Prep's Make masks: runs Google's person segmenter (16 MB, downloaded on first use) on the CPU; numpy-only, wheels for Python 3.10-3.14
-pywebview>=5,<7  # the app window around the web UI (--app): WebView2 on Windows, GTK/WebKit or Qt on Linux
+pywebview>=5,<7 ; sys_platform != 'darwin'  # the app window around the web UI (--app): WebView2 on Windows, GTK/WebKit or Qt on Linux
 soundfile>=0.12,<1  # song lengths in the web UI (reads WAV / FLAC / MP3 headers); bundles libsndfile, no build
 imageio-ffmpeg>=0.5  # bundled ffmpeg → LoRA Royale exports web-standard H.264 MP4 (Reddit/X/IG), no system ffmpeg needed
 
@@ -78,4 +80,4 @@ packaging==25.0  # Explicit — used by src/fizgig/training/trainer.py for Versi
 
 # Status bar / system metrics
 psutil>=5.9  # system-RAM checks (sample-model cache) + status bar
-nvidia-ml-py>=12.0  # fast GPU VRAM reads for the status bar (falls back to nvidia-smi)
+nvidia-ml-py>=12.0 ; sys_platform != 'darwin'  # fast GPU VRAM reads for the status bar (falls back to nvidia-smi)

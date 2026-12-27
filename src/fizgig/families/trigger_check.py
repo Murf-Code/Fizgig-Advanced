@@ -6,6 +6,7 @@ The caption's template (system prompt, chat markup) doesn't change how a word sp
 spaces before merging pieces, so the word is checked at a caption's start and mid-caption, as it appears."""
 import random
 import threading
+from functools import lru_cache
 
 from fizgig.families.multi_person import CLASS_WORDS
 
@@ -32,8 +33,18 @@ def supported(family):
     return family in _SPECS
 
 
-def _tokenizer(family):
+@lru_cache(maxsize=2)
+def _anima_tokenizer(root):
+    from fizgig.anima.driver import _qwen_tokenizer
+    return _qwen_tokenizer(root)
+
+
+def _tokenizer(family, text_encoder=None):
     with _LOCK:
+        if family in ("anima", "anima_29b"):
+            # Preferences can change while the server runs. Cache by the same root the trainer resolves.
+            from fizgig.anima.paths import tokenizer_root
+            return _anima_tokenizer(tokenizer_root(text_encoder))
         if family not in _TOK:
             kind, repo, sub = _SPECS[family]
             from fizgig.utils.hf_cache import from_pretrained_cache_first
@@ -157,7 +168,7 @@ def _suggest(tok, cls, others, avoid, n=5, seed=0):
     return out
 
 
-def check(family, trigger, cls="woman", others=()):
+def check(family, trigger, cls="woman", others=(), *, text_encoder=None):
     """The tester's answer for one trigger word on one model's tokenizer."""
     if family not in _SPECS:
         return {"error": "This model's text encoder isn't covered by the trigger checker."}
@@ -167,7 +178,7 @@ def check(family, trigger, cls="woman", others=()):
         return {"error": "Type one trigger word (no spaces)."}
     if cls and cls not in CLASS_WORDS:
         cls = cls.split()[-1]
-    tok = _tokenizer(family)
+    tok = _tokenizer(family, text_encoder)
     v = _verdict(tok, trigger, cls, others)
     v["suggestions"] = [] if v["ok"] and not v["notes"] else _suggest(tok, cls, [*others, trigger], trigger,
                                                                    seed=sum(map(ord, trigger)))
@@ -179,19 +190,19 @@ def check(family, trigger, cls="woman", others=()):
     return v
 
 
-def count_tag_tokens(family, tags):
+def count_tag_tokens(family, tags, *, text_encoder=None):
     """CPU-only token counts for Caption Studio, using the selected model's real tokenizer."""
     if family not in _SPECS:
         raise ValueError("This training family's tokenizer is not supported.")
     if not isinstance(tags, list) or len(tags) > 500 or any(
             not isinstance(tag, str) or len(tag) > 250 for tag in tags):
         raise ValueError("Provide up to 500 tags of at most 250 characters.")
-    tokenizer = _tokenizer(family)
+    tokenizer = _tokenizer(family, text_encoder)
     return {tag: len(tokenizer(" " + tag.strip(), add_special_tokens=False)["input_ids"])
             for tag in tags if tag.strip()}
 
 
-def count_caption_tokens(family, caption):
+def count_caption_tokens(family, caption, *, text_encoder=None):
     """Count an entire caption using this model family's actual text tokenizer (CPU only).
 
     Unlike whitespace splitting or summing the tokens for individual tags,
@@ -204,5 +215,5 @@ def count_caption_tokens(family, caption):
         raise ValueError("Provide a caption of at most 20,000 characters.")
     if not caption.strip():
         return 0
-    tokenizer = _tokenizer(family)
+    tokenizer = _tokenizer(family, text_encoder)
     return len(tokenizer(caption, add_special_tokens=False)["input_ids"])

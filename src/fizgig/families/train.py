@@ -29,13 +29,16 @@ import tempfile
 import uuid
 from multiprocessing import Value
 
-import torch
-import torch.nn.functional as F
-from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from fizgig.utils.gpu_backend import default_device  # noqa: E402 - set up MPS before torch
+import torch  # noqa: E402
+import torch.nn.functional as F  # noqa: E402
+from torch.utils.data import DataLoader  # noqa: E402
+
+from fizgig.utils.device import empty_device_cache  # noqa: E402
 from fizgig.dataset.config import (BlueprintGenerator, ConfigSanitizer,  # noqa: E402
                                    generate_dataset_group_by_blueprint, load_user_config)
 from fizgig.families import quant  # noqa: E402
@@ -455,6 +458,12 @@ def _load_state(state_dir, net, optimizer, device, arch, untagged_own=False, dri
                            f"target modules?")
     require_finite_tensors(enumerate(net.parameters()), "loaded resume adapter")
     if restore_optimizer:
+        if isinstance(optimizer, torch.optim.AdamW) and torch.device(device).type == "mps":
+            # A CUDA checkpoint may select fused kernels. Keep moments and hyperparameters,
+            # but use this machine's implementation of the same AdamW update.
+            for saved, current in zip(sd["param_groups"], optimizer.param_groups):
+                for key in ("fused", "foreach", "capturable"):
+                    saved[key] = current[key]
         optimizer.load_state_dict(sd)
     rng_path = os.path.join(state_dir, "rng.pt")
     if os.path.exists(rng_path):
@@ -723,14 +732,14 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
     from fizgig.training.epoch_safety import StateRestorationError, restore_all
     try:
         tok = driver.park_for(dit, device, te_gb + 2.0, "the override prompt's text encoder")
-        park = tok is None and parkable and quant.free_vram_gb() < te_gb + 2.0
+        park = tok is None and parkable and torch.device(device).type != "mps" and quant.free_vram_gb() < te_gb + 2.0
         if park:
             quant.move(dit, "cpu")
     except Exception as exc:
         raise StateRestorationError("Override prompt parking failed; training placement uncertain") from exc
     try:
         if park:
-            torch.cuda.empty_cache()
+            empty_device_cache(device)
         if references:
             te = driver.load_reference_text_encoder(te_path, device)
         else:
@@ -744,7 +753,7 @@ def _encode_override(driver, te_path, prompts, dit, device, parkable=True, refer
         finally:
             driver.unload_text_encoder(te)
             del te
-            torch.cuda.empty_cache()
+            empty_device_cache(device)
     finally:
         actions = []
         if tok is not None:
@@ -1128,10 +1137,10 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
     os.makedirs(out_dir, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     device = next(iter(dit.parameters())).device
-    if torch.cuda.is_available():
+    if device.type in ("cuda", "mps"):
         # the step's activations are freed but still cached (a batch with checkpointing off leaves ~18 GB reserved on
         # SDXL x 8): handed back first, the preview peaks at the larger of training and itself, not their sum
-        torch.cuda.empty_cache()
+        empty_device_cache(device)
     _preview_vram("preview start", reset_peak=True)
     paths = []
     was_training = dit.training
@@ -1194,7 +1203,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
             done.add("lowmem_park")
             _preview_vram("before decode")
             quant.move(dit, "cpu")
-            torch.cuda.empty_cache()
+            empty_device_cache(device)
             _preview_vram("DiT parked for the decode")
         per = len(mults)
         for i in range(len(lats) // per):
@@ -1234,7 +1243,7 @@ def _render_previews(driver, dit, net, vae, encoded, out_dir, epoch, *, output_n
         if "adapter" in done:
             actions.append(("training adapter", lambda: net.set_enabled(ADAPTER, True)))
         actions.extend([("training mode", lambda: dit.train(was_training)),
-                        ("allocator cache", torch.cuda.empty_cache)])
+                        ("allocator cache", lambda: empty_device_cache(device))])
         restore_all(actions)
         _preview_vram("after preview cleanup")
     logger.info(f"[sample] epoch {epoch}: {len(paths)} preview(s) -> {out_dir}")
@@ -1280,8 +1289,8 @@ class _CheckpointPreviews:
         finally:
             if ema is not None:
                 ema.swap_out()
-        rng = torch.get_rng_state()
-        cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        from fizgig.training.state_safety import torch_rng_restorers
+        rng = torch_rng_restorers("preview")
         from fizgig.training.epoch_safety import StateRestorationError
         try:
             token = self.driver.park_for_preview(dit, self.device)
@@ -1292,7 +1301,7 @@ class _CheckpointPreviews:
         swapped = 0
         try:
             gc.collect()
-            torch.cuda.empty_cache()
+            empty_device_cache(self.device)
             if self.cached is not None:
                 try:
                     m, fl, swapped = self.cached
@@ -1325,11 +1334,9 @@ class _CheckpointPreviews:
             gc.collect()
             gc.collect()
             from fizgig.training.epoch_safety import restore_all
-            actions = [("preview allocator cache", torch.cuda.empty_cache),
-                       ("preview model placement", lambda: self.driver.unpark_after_preview(dit, self.device, token)),
-                       ("preview CPU RNG", lambda: torch.set_rng_state(rng))]
-            if cuda_rng is not None:
-                actions.append(("preview CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            actions = [("preview allocator cache", lambda: empty_device_cache(self.device)),
+                       ("preview model placement", lambda: self.driver.unpark_after_preview(dit, self.device, token))]
+            actions.extend(rng)
             restore_all(actions)
             try:
                 os.remove(self._lora_file)
@@ -1665,6 +1672,25 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     desc = get_family(family)
     if desc is None or not desc.training_ready:
         raise RuntimeError(f"unknown or untrainable family {family!r}")
+    device = torch.device(default_device())
+    if device.type == "mps":
+        from fizgig.families.macos import training_problem
+        issue = training_problem(
+            desc.key, precision=precision, swap=blocks_to_swap, optimizer=optimizer_type,
+            optimizer_args=optimizer_args, network=network_type, finetune=finetune,
+            slider=slider_pairs or slider_prompts, compile_blocks=compile_blocks, recaption=auto_recaption,
+            edit=bool(sample_reference or sample_image),
+            alternate_preview=bool(speed_lora or preview_checkpoint or preview_int8 or preview_lora))
+        if issue:
+            raise ValueError(issue)
+        if share_worker or adaptive_swap or int8_rotated_backward:
+            raise ValueError("Apple MPS requires local training with no adaptive swap or INT8 backward.")
+        # CUDA free-memory estimates and streaming decisions do not apply to unified memory.
+        precision, blocks_to_swap, compile_blocks = "bf16", 0, "off"
+        batch_size_auto = auto_reclaim_vram = False
+        if gradient_checkpointing == "auto":
+            gradient_checkpointing = True
+        logger.info("[training] Apple MPS • BF16 • AdamW • unified memory, no block swap or compilation")
     _meta_t0 = time.time()                     # the saved LoRA's training time (training_metadata)
     _meta_best = [None, None]                  # best validation loss and its epoch, with or without early stop
     _meta_best_seg = None
@@ -1869,7 +1895,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     sample_cfg_scale = desc.preview_cfg if sample_cfg_scale is None else sample_cfg_scale
     sample_width = sample_width or desc.preview_width
     sample_height = sample_height or desc.preview_height
-    lowmem = _small_card_previews()
+    lowmem = device.type != "mps" and _small_card_previews()
     # Krea 2 always (#123); another model only when its Faster, smaller previews tick asks (#309)
     canvas_cap = int(getattr(desc, "preview_small_card_cap", 0) or preview_small_card_cap or 0) if lowmem else 0
     small_from = None                 # the size asked for when the previews render smaller (the gallery says so)
@@ -1882,7 +1908,6 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     elif lowmem:
         logger.info("[preview] card under 20 GB: the DiT parks on CPU for the decode. FIZGIG_PREVIEW_LOWMEM=0 turns "
                     "this off.")
-    device = torch.device("cuda")
     quant.apply_vram_cap()          # FIZGIG_SIM_VRAM_GB: behave like a smaller card
     random.seed(seed)  # dataset blueprint uses Python RNG; saved mid-epoch seeds still override it
     torch.manual_seed(seed)
@@ -1959,6 +1984,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             max_grad_norm = 0.0
 
     # ---- data ------------------------------------------------------------------------------------
+    def dataset_settings(path):
+        settings = load_user_config(path)
+        if device.type == "mps" and any(d.get("control_directory") for d in settings.get("datasets", [])):
+            raise ValueError("Apple MPS supports standard LoRA training without edit pairs.")
+        return settings
+
     _dataset_setup_at = time.monotonic()
     logger.info("[training] Preparing cached dataset...")
     shared_epoch = Value("i", 0)
@@ -1981,7 +2012,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     else:
         if not dataset_config:
             raise RuntimeError("--dataset_config is required (only a prompt-pair slider trains without a dataset)")
-        user_config = load_user_config(dataset_config)
+        user_config = dataset_settings(dataset_config)
         if batch_size_auto:
             _apply_auto_batch(desc, driver, user_config, precision, blocks_to_swap, dict(
                 dit=dit_path, retire_krea_nf4=retire_krea_nf4,
@@ -2334,7 +2365,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     low_loader = low_group = None
     _low_order_gen = torch.Generator() if _staged_order else None
     if stage_dataset_config and not slider and not finetune and share_worker is None:
-        _lbp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(stage_dataset_config),
+        _lbp = BlueprintGenerator(ConfigSanitizer()).generate(dataset_settings(stage_dataset_config),
                                                               argparse.Namespace(), architecture=arch)
         low_group = generate_dataset_group_by_blueprint(_lbp.dataset_group, training=True, num_timestep_buckets=None,
                                                         shared_epoch=shared_epoch)
@@ -2458,7 +2489,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     if ema_device not in (None, "cpu", "gpu"):
         raise ValueError("EMA device must be cpu or gpu.")
     _ema_on_cpu = (ema_device == "cpu") if ema_device is not None else os.environ.get("FIZGIG_EMA_ON_CPU", "0") == "1"
-    _vram_learn = background_kept >= 1 and not finetune and bool(getattr(desc, "train_memory", None))
+    _vram_learn = device.type != "mps" and background_kept >= 1 and not finetune and bool(getattr(desc, "train_memory", None))
     try:
         _ema_on = float(ema_decay or 0) > 0
     except (TypeError, ValueError):
@@ -2754,7 +2785,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             slider_neg = {k: v[None] for k, v in driver.encode_text(te, [text])[0].items()}
         driver.unload_text_encoder(te)
         del te
-        torch.cuda.empty_cache()
+        empty_device_cache(device)
     # ---- DOP: each image's caption with the trigger swapped for the class word, encoded once ------------------
     dop_cond = {}
     if dop:
@@ -2786,7 +2817,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     finally:
                         driver.unload_text_encoder(te)
                         del te
-                        torch.cuda.empty_cache()
+                        empty_device_cache(device)
                 dop_cond.update({k: _dop_path(caps[k][1]) for k in keys})
                 logger.info(f"[dop] trigger-free captions: {len(new)} encoded, {len(keys) - len(new)} already in "
                             "the cache")
@@ -2821,7 +2852,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 finally:
                     driver.unload_text_encoder(te)
                     del te
-                    torch.cuda.empty_cache()
+                    empty_device_cache(device)
             uncond = _load_dop_cond(up, expected=_stamp)
             logger.info(f"[caption dropout] {caption_dropout:g} of steps train with no caption")
     dop_every = max(1, int(dop_every or 1))
@@ -2885,7 +2916,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                 neg = driver.encode_text(te, [sample_negative or ""])[0]
         driver.unload_text_encoder(te)
         del te
-        torch.cuda.empty_cache()
+        empty_device_cache(device)
         vae = driver.load_vae(vae_path, device)
         if ref_imgs:
             # one at a time: extra pictures have their own shapes, and a driver may stack its batch (Klein)
@@ -2996,7 +3027,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         downloading), off and on CPU between previews. False = previews without it. path / strength: the live
         override's, when the Samples tab's tick turned it on after the run started."""
         path, strength = path or preview_lora, strength or preview_lora_strength
-        if not path or look_said[0] == "bad":
+        if device.type == "mps" or not path or look_said[0] == "bad":
             return False
         if net.has(LOOK):
             return True
@@ -3108,7 +3139,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if was_training:
             dit.train()
         group.latents = bank
-        torch.cuda.empty_cache()
+        empty_device_cache(device)
         logger.info("[slider] %d practice images rendered at %dx%d", len(bank), slider_bank_res, slider_bank_res)
 
     if slider_prompts:
@@ -3811,7 +3842,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             logger.warning(f"[previews] the epoch {epoch} preview failed ({type(exc).__name__}: {str(exc)[:200]}) - "
                            f"previews are off for the rest of this run; training continues", exc_info=True)
             gc.collect()
-            torch.cuda.empty_cache()
+            empty_device_cache(device)
         finally:
             from fizgig.training.epoch_safety import restore_all
             def restore_optimizer_tensor(st, k):
@@ -4080,7 +4111,9 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     def _make_ckpt_previews(path):
         """Previews on this preview checkpoint, or None (with the reason logged): at the start, or when the Samples
         tab's tick turns it on mid-run."""
-        if not desc.train_preview_checkpoint:
+        if device.type == "mps":
+            logger.info("[sample] Apple MPS uses the training model for previews.")
+        elif not desc.train_preview_checkpoint:
             logger.warning(f"[sample] {desc.display_name} has no checkpoint previews - ignoring --preview_checkpoint")
         elif finetune:      # the checkpoint carries a LoRA; a fine-tune changes the model itself, so it previews on that
             logger.info("[sample] a fine-tune previews on the model it trains, not the preview checkpoint")
@@ -5301,7 +5334,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         if between[0] is not None:          # the last epoch's end work (saves, checks, previews, the next epoch's
             progress.start_t += time.time() - between[0]   # set-up) out of the bar's s/it: training speed only
             between[0] = None
-        torch.cuda.reset_peak_memory_stats()
+        if _cuda:
+            torch.cuda.reset_peak_memory_stats()
         t0 = time.time()
         _theirs = (_share_split(seed, epoch + 1, _share_keys, share_now[0]["frac"]) if share_now[0] is not None
                    else None)                       # the helper's images this epoch (both sides draw the same)
@@ -5622,6 +5656,10 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
                     previews(epoch + 1)
                     step_clock["dirty"] = True
                     progress.start_t += time.time() - _tp
+            # MPS doesn't use the CUDA event queue. Publish the current loss before
+            # the run card reads it, including on the only step of a short run.
+            if device.type == "mps":
+                _flush()
             # the run card's Learning: loss, the step's learning rate (Adaptive LR's, Automagic's) and grad norm
             progress.set_postfix(avr_loss=f"{recorder.moving_average:.4f}",
                                  lr=f"{_step_rate(raw=True):.2e}",
@@ -5655,14 +5693,19 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         _flush()                           # the epoch's last numbers, before the epoch-end work reads the records
         between[0] = time.time()          # the epoch-end work starts: left out of the bar's s/it (above)
         _off = ftr.epochs_done if ftr is not None else 0
+        memory = ""
+        if _cuda:
+            peak = torch.cuda.max_memory_reserved() / 1024 ** 3
+            _train_peak[0] = max(_train_peak[0], peak)
+            memory = f"peak VRAM {peak:.1f} GB"
+        elif device.type == "mps":
+            memory = f"MPS allocated {torch.mps.current_allocated_memory() / 1024 ** 3:.1f} GiB"
         logger.info(f"epoch {epoch + 1 + _off}/{max_train_epochs + _off}  avr_loss={recorder.moving_average:.4f}  "
                     f"step={global_step}  {(time.time() - t0) / max(1, steps_per_epoch):.2f}s/step  "
                     f"lr={_step_rate():.3e}  "
                     + (f"({automagic4_detail(optimizer)})  " if automagic4_detail(optimizer) else "")
                     + (f"({group_rates(optimizer)})  " if optimizer is not None and group_rates(optimizer) else "") +
-                    f"peak VRAM {torch.cuda.max_memory_reserved() / 1024 ** 3:.1f} GB")
-        _train_peak[0] = max(_train_peak[0], torch.cuda.max_memory_reserved() / 1024 ** 3
-                             if torch.cuda.is_available() else 0.0)
+                    memory)
         _vram_record(completed_epoch=epoch)
         steplog.flush()
         # Research-proven settled epoch-boundary clear; never discard an accumulation window.
@@ -6083,7 +6126,7 @@ def setup_parser():
 
 
 def main():
-    if sys.platform != "win32" and os.environ.get("FIZGIG_NO_EXPANDABLE") != "1":
+    if sys.platform not in ("win32", "darwin") and os.environ.get("FIZGIG_NO_EXPANDABLE") != "1":
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         if os.environ.get("FIZGIG_GPU_BACKEND") == "rocm":    # ROCm reads its own name, not the CUDA one (#341)
             os.environ.setdefault("PYTORCH_HIP_ALLOC_CONF", "expandable_segments:True")

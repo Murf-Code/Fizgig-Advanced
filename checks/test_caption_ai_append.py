@@ -36,7 +36,7 @@ def test_full_caption_token_count_uses_whole_caption(monkeypatch):
     def tokenize(text, **kw):
         seen.append((text, kw))
         return {"input_ids": [1, 2, 3]}
-    monkeypatch.setattr(trigger_check, "_tokenizer", lambda name: tokenize)
+    monkeypatch.setattr(trigger_check, "_tokenizer", lambda name, text_encoder=None: tokenize)
     assert trigger_check.count_caption_tokens(family, "cat, blue eyes") == 3
     assert seen == [("cat, blue eyes", {"add_special_tokens": False})]
     assert trigger_check.count_caption_tokens(family, "") == 0

@@ -1,4 +1,4 @@
-"""Detect whether PyTorch is running on NVIDIA CUDA or AMD ROCm (HIP).
+"""Select the PyTorch backend for NVIDIA CUDA, AMD ROCm (HIP) or Apple MPS.
 
 ROCm builds expose ``torch.cuda`` (HIP backend) just like CUDA builds do,
 so most device code works unchanged — but feature probes (fp8, cuDNN SDPA,
@@ -8,6 +8,28 @@ bitsandbytes wheels) need to know which stack is underneath.
 from __future__ import annotations
 
 import functools
+import os
+import sys
+
+
+def mps_requested() -> bool:
+    """Safe to call from the browser server before PyTorch is imported."""
+    return sys.platform == "darwin" or os.environ.get("FIZGIG_GPU_BACKEND") == "mps"
+
+
+def default_device(*, allow_cpu=False) -> str:
+    """Select the accelerator in the worker. Never silently train on CPU."""
+    if mps_requested():
+        import torch
+        if not torch.backends.mps.is_available():
+            raise RuntimeError("Apple MPS is unavailable. Use native arm64 Python 3.12 on an Apple Silicon Mac "
+                               "with macOS 14 or later and rerun install_fizgig.py.")
+        return "mps"
+    if allow_cpu:
+        import torch
+        if not torch.cuda.is_available():
+            return "cpu"
+    return "cuda"  # ROCm also uses PyTorch's cuda device type.
 
 
 def is_rocm_build(torch_module=None) -> bool:
@@ -154,4 +176,6 @@ def fix_rocm_sdpa_masks() -> None:
 
 
 def backend_label() -> str:
+    if mps_requested():
+        return "MPS"
     return "ROCm" if is_rocm() else "CUDA"

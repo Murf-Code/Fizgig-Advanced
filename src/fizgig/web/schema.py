@@ -9,6 +9,8 @@ from typing import Any, Dict
 
 from fizgig.families import form
 from fizgig.families.registry import training_families
+from fizgig.utils.gpu_backend import mps_requested
+from fizgig.web import macos
 
 
 def _jsonable(obj: Any) -> Any:
@@ -27,8 +29,9 @@ def _jsonable(obj: Any) -> Any:
 
 def describe_family(f) -> Dict[str, Any]:
     """One family for the page: its description, its form and the Preferences files a run reads."""
+    f = macos.browser_family(f)
     data = _jsonable(f)
-    data["presets"] = [{"name": name, "values": _jsonable(vals)} for name, vals in (f.presets or ())]
+    data["presets"] = [{"name": name, "values": _jsonable(vals)} for name, vals in macos.builtin_presets(f)]
     data["form"] = form.form(f)
     data["model_keys"] = form.model_keys(f)
     return data
@@ -54,7 +57,10 @@ def get_schema(ref_dit_set=False) -> Dict[str, Any]:
         if f.key == "minimax":
             fams.append(describe_refmod(f, ref_dit_set))
     from fizgig.web.news import NEWS
-    return {"families": fams, "order": [f["key"] for f in fams], "news": NEWS}
+    schema = {"families": fams, "order": [f["key"] for f in fams], "news": NEWS}
+    if mps_requested():
+        macos.configure_schema(schema)
+    return schema
 
 
 # Share only the startup warm result, keyed by the actual reference-DiT

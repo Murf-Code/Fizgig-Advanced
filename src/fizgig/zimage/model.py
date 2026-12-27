@@ -41,7 +41,7 @@ class TimestepEmbedder(nn.Module):
 
     @staticmethod
     def timestep_embedding(t, dim, max_period=MAX_PERIOD):
-        with torch.amp.autocast("cuda", enabled=False):
+        with torch.amp.autocast(t.device.type, enabled=False):
             half = dim // 2
             freqs = torch.exp(-math.log(max_period) * torch.arange(0, half, dtype=torch.float32, device=t.device) / half)
             args = t[:, None].float() * freqs[None]
@@ -77,10 +77,21 @@ class FeedForward(nn.Module):
         return self.w2(F.silu(self.w1(x)) * self.w3(x))
 
 
+def _rotate_pairs(x, rotation):
+    """Complex multiplication using real pairs for MPS, including the backward pass."""
+    a, b = x.unbind(-1)
+    c, s = rotation.unbind(-1)
+    return torch.stack((a * c - b * s, a * s + b * c), dim=-1)
+
+
 def apply_rotary_emb(x_in, freqs_cis):
-    with torch.amp.autocast("cuda", enabled=False):
-        x = torch.view_as_complex(x_in.float().reshape(*x_in.shape[:-1], -1, 2))
-        return torch.view_as_real(x * freqs_cis.unsqueeze(2)).flatten(3).type_as(x_in)
+    with torch.amp.autocast(x_in.device.type, enabled=False):
+        x = x_in.float().reshape(*x_in.shape[:-1], -1, 2)
+        if freqs_cis.is_complex():
+            out = torch.view_as_real(torch.view_as_complex(x) * freqs_cis.unsqueeze(2))
+        else:
+            out = _rotate_pairs(x, freqs_cis.unsqueeze(2))
+        return out.flatten(3).type_as(x_in)
 
 
 def _mask_or_none(mask):
@@ -146,8 +157,8 @@ class ZImageAttention(nn.Module):
         if mask is not None and mask.dtype != torch.bool:
             mask = mask.to(q.dtype)
         q, k, v = q.transpose(1, 2), k.to(dtype).transpose(1, 2), v.transpose(1, 2)
-        out = attend(q, k, v) if mask is None else None       # workbench renders: INT8 attention when switched on
-        if out is None and mask is not None:
+        out = attend(q, k, v) if mask is None and q.device.type != "mps" else None
+        if out is None and mask is not None and q.device.type != "mps":
             # a batch's padded captions: PyTorch's default choice falls back to its memory-efficient kernel with a mask,
             # and cuDNN takes one at almost no cost (#221, measured on MOSS-Image); a preference, falling back down the list
             with sdpa_kernel(_MASKED_BACKENDS, set_priority=True):
@@ -213,9 +224,12 @@ class RopeEmbedder:
 
     def __call__(self, ids):
         if self.freqs_cis is None or self.freqs_cis[0].device != ids.device:
-            self.freqs_cis = [f.to(ids.device) for f in self.precompute_freqs_cis(self.axes_dims, self.axes_lens,
-                                                                                  self.theta)]
-        return torch.cat([self.freqs_cis[i][ids[:, i]] for i in range(len(self.axes_dims))], dim=-1)
+            tables = self.precompute_freqs_cis(self.axes_dims, self.axes_lens, self.theta)
+            if ids.device.type == "mps":
+                # Keep the reference FP64 angles on CPU. Only FP32 pairs cross to Metal.
+                tables = [torch.view_as_real(f) for f in tables]
+            self.freqs_cis = [f.to(ids.device) for f in tables]
+        return torch.cat([self.freqs_cis[i][ids[:, i]] for i in range(len(self.axes_dims))], dim=1)
 
 
 class ZImageTransformer2DModel(nn.Module):
@@ -269,11 +283,15 @@ class ZImageTransformer2DModel(nn.Module):
     def _shift_frame(self, freqs, shift, n_real):
         """Turn the first n_real tokens' frame-axis rotation `shift` positions further (fractional allowed)."""
         d0 = self.rope_embedder.axes_dims[0] // 2
-        inv = 1.0 / (self.rope_embedder.theta ** (torch.arange(0, 2 * d0, 2, dtype=torch.float64,
-                                                               device=freqs.device) / (2 * d0)))
-        rot = torch.polar(torch.ones_like(inv), inv * float(shift)).to(freqs.dtype)
+        device = freqs.device if freqs.is_complex() else "cpu"
+        scale = torch.arange(0, 2 * d0, 2, dtype=torch.float64, device=device) / (2 * d0)
+        inv = 1.0 / (self.rope_embedder.theta ** scale)
+        rot = torch.polar(torch.ones_like(inv), inv * float(shift))
         out = freqs.clone()
-        out[:n_real, :d0] = out[:n_real, :d0] * rot
+        if freqs.is_complex():
+            out[:n_real, :d0] = freqs[:n_real, :d0] * rot.to(freqs.dtype)
+        else:
+            out[:n_real, :d0] = _rotate_pairs(freqs[:n_real, :d0], torch.view_as_real(rot).to(freqs))
         return out
 
     # ---- block swap over the 30 main layers (Fizgig's shared offloader, as Qwen 2.1 uses it) ---------------------
@@ -500,6 +518,7 @@ def load_zimage_dit(path, device="cpu", dtype=torch.bfloat16):
         dit = ZImageTransformer2DModel()
     sd = convert_comfy_state_dict({k: v.to(dtype) for k, v in load_file(path).items()})
     missing, unexpected = dit.load_state_dict(sd, strict=False, assign=True)
+    del sd  # Let CPU storage go as each parameter moves to unified memory.
     if missing or unexpected:
         raise RuntimeError(f"not a Z-Image DiT file: missing {missing[:5]}, unexpected {unexpected[:5]}")
     return dit.to(device).eval().requires_grad_(False)

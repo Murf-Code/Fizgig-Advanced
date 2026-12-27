@@ -55,7 +55,9 @@ def timestep_embedding(t: Tensor, dim: int = 256, max_period: int = 10000) -> Te
 
 
 def rope(pos: Tensor, dim: int, theta: int) -> Tensor:
-    scale = torch.arange(0, dim, 2, dtype=torch.float64, device=pos.device) / dim
+    # MPS has no FP64. Keep the trigonometry in FP32 there, as in timestep_embedding.
+    dtype = torch.float32 if pos.device.type == "mps" else torch.float64
+    scale = torch.arange(0, dim, 2, dtype=dtype, device=pos.device) / dim
     out = torch.einsum("...n,d->...nd", pos, 1.0 / (theta**scale))
     out = torch.stack([torch.cos(out), -torch.sin(out), torch.sin(out), torch.cos(out)], dim=-1)
     return out.reshape(*out.shape[:-1], 2, 2).float()
@@ -69,7 +71,7 @@ def rope_embed(ids: Tensor) -> Tensor:
 
 
 def rmsnorm_rope(x: Tensor, scale: Tensor, freqs: Tensor, eps: float = 1e-6) -> Tensor:
-    with torch.autocast(device_type="cuda", enabled=False):
+    with torch.autocast(device_type=x.device.type, enabled=False):
         b, h, l, d = x.shape
         x_f = x.float()
         x_norm = x_f * x_f.pow(2).mean(-1, keepdim=True).add(eps).rsqrt() * scale.float()
@@ -91,7 +93,8 @@ def packed_attention(q: Tensor, k: Tensor, v: Tensor, bounds: list) -> Tensor:
         if start == end:
             continue
         qs, ks, vs = q[:, :, start:end], k[:, :, start:end], v[:, :, start:end]
-        chunk = _i8a.attend(qs, ks, vs)          # workbench renders: the INT8 kernel when it's switched on
+        chunk = (F.scaled_dot_product_attention(qs, ks, vs) if q.device.type == "mps"
+                 else _i8a.attend(qs, ks, vs))
         if chunk is None:
             with sdpa_kernel(backend):
                 chunk = F.scaled_dot_product_attention(qs, ks, vs)
@@ -362,4 +365,5 @@ def load_flux3_dit(path: str, device="cpu", dtype=torch.bfloat16) -> Flux3DiT:
     if missing or unexpected:
         raise KeyError(f"{path}: not a Flux 3 Image Klein DiT - missing {missing[:5]}, unexpected {unexpected[:5]}")
     dit.load_state_dict({k: v.to(dtype) for k, v in sd.items()}, strict=True, assign=True)
+    del sd  # Let CPU storage go as each parameter moves to unified memory.
     return dit.to(device)

@@ -5,7 +5,7 @@ The images are the ones picked in the form (Image Validation > Your images, file
 to the cache's item keys by file stem), or - none picked, or none of them in the dataset - picked once from the run's
 own item keys (evenly through their sorted list, so the same run picks the same images); each one's cached batch (latents + text embedding, on the CPU) is kept the first time training draws
 it. A check runs every family's own `training_loss` with the timestep window pinned to one point and a generator
-seeded per image and timestep: no gradients, the model and LoRA in eval mode, and the global CPU/CUDA RNG put back
+seeded per image and timestep: no gradients, the model and LoRA in eval mode, and the global torch RNGs put back
 afterwards, so training carries on exactly as it would have.
 
 A block-swapped DiT (swapped=True) streams these forwards as inference, as previews and DOP's target pass do: in its
@@ -31,6 +31,8 @@ import time
 
 import torch
 
+from fizgig.utils.device import empty_device_cache
+from fizgig.training.state_safety import torch_rng_restorers
 from fizgig.training.val_pick import MAX_GROUPS, clamp_groups, picked_list, resolve_picked  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -230,8 +232,7 @@ class FixedValidation:
         if not self.batches:
             return None
         t0 = time.time()
-        cpu_rng = torch.get_rng_state()
-        cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        rng = torch_rng_restorers("validation")
         modes = [(m, m.training) for m in (dit, net) if isinstance(m, torch.nn.Module)]
         per_t = [[] for _ in self.ts]
         per_img = {}
@@ -263,9 +264,7 @@ class FixedValidation:
             actions = [("validation model mode", lambda m=m, was=was: m.train(was)) for m, was in modes]
             if streaming:
                 actions.append(("validation block swap mode", lambda: driver.block_swap_mode(dit, inference=False)))
-            actions.append(("validation CPU RNG", lambda: torch.set_rng_state(cpu_rng)))
-            if cuda_rng is not None:
-                actions.append(("validation CUDA RNG", lambda: torch.cuda.set_rng_state_all(cuda_rng)))
+            actions.extend(rng)
             restore_all(actions)
         means = [sum(v) / len(v) for v in per_t if v]
         if not means:
@@ -296,8 +295,7 @@ def run_or_skip(validator, driver, dit, device, net=None, swapped=False):
         from fizgig.training.console_notes import say
         say(logger, FAILED_NOTE, logging.WARNING)
         logger.debug("[validation] the check's error:", exc_info=True)
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        empty_device_cache(device)
         return None, True
     finally:
         logger.info("[validation] check finished")

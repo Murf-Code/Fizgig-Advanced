@@ -119,8 +119,8 @@ class _TextEncoders:
         self.te1.to("cpu")
         self.te2.to("cpu")
         del self.te1, self.te2
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        from fizgig.utils.device import empty_device_cache
+        empty_device_cache(self.device)
 
 
 class _ProbeProcessor:

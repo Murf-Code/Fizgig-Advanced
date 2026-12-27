@@ -38,6 +38,8 @@ class QwenImage21Driver(FamilyDriver):
         from fizgig.qwen_image21.model import is_convrot, load_qwen21_dit
         if not is_convrot(path):
             return None
+        if torch.device(device).type == "mps":
+            raise ValueError("Apple MPS requires the BF16 Qwen Image 2.1 checkpoint. INT8 ConvRot is unsupported.")
         swap = min(int(blocks_to_swap or 0), self.max_blocks_to_swap())
         if swap <= 0:
             logger.info(f"[precision] {os.path.basename(path)}: int8 ConvRot, as stored")
@@ -131,7 +133,8 @@ class QwenImage21Driver(FamilyDriver):
         about 8 GB, which fits a 10 GB card."""
         from fizgig.qwen_image21.embedder import Qwen21TextEncoder
         from fizgig.families.quant import free_vram_gb
-        return Qwen21TextEncoder(path, device=device, int8=free_vram_gb() < 19.5)
+        int8 = torch.device(device).type != "mps" and free_vram_gb() < 19.5
+        return Qwen21TextEncoder(path, device=device, int8=int8)
 
     supports_references = True
 

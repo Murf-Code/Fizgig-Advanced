@@ -34,6 +34,11 @@ def available():
         try:
             import importlib.util
             ok = importlib.util.find_spec("tkinter") is not None
+            if ok and sys.platform == "darwin":
+                # Non-framework Python can leave a Tk dialog inaccessible behind Safari.
+                # Use the browser's own picker in that case.
+                import sysconfig
+                ok = bool(sysconfig.get_config_var("PYTHONFRAMEWORK"))
         except Exception:
             ok = False
         if ok and sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):

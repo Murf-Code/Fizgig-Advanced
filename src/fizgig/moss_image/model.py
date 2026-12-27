@@ -45,6 +45,17 @@ def _rotate(x, rope):
     return x * cos + torch.cat((-b, a), -1) * sin
 
 
+def _time_embedding(times, freq_dim):
+    # Keep the reference's float64 sinusoid. MPS only needs the small float32 result for the MLP.
+    device = times.device
+    if device.type == "mps":
+        times = times.cpu()
+    half = freq_dim // 2
+    freq = 10000 ** (-torch.arange(half, device=times.device, dtype=torch.float64) / half)
+    phase = times.double()[:, None] * freq
+    return torch.cat((phase.cos(), phase.sin()), -1).float().to(device)
+
+
 # A training batch's padded captions need a key mask, and with one PyTorch's default choice falls back to its
 # memory-efficient kernel; cuDNN takes the mask at almost no cost (#221: batch 3 at 0.25 MP 1.60 -> 1.31 s/step on an
 # A6000, with stack_conds padding the captions to a multiple of 16 so cuDNN plans only a few shapes). A preference,
@@ -60,6 +71,9 @@ def _attention(q, k, v, rope, heads, key_mask=None):
     q, k = q.to(v.dtype), k.to(v.dtype)
     if attn_probe._ACTIVE is not None:      # training maps: the trigger word's attention (training/attn_probe.py)
         attn_probe.see(q, k, key_mask)
+    if q.device.type == "mps":
+        mask = None if key_mask is None else key_mask[:, None, None, :]
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=mask).transpose(1, 2).flatten(2)
     if key_mask is not None:            # a training batch (forward_batch): each picture's padded caption tokens dropped
         with sdpa_kernel(_MASKED_BACKENDS, set_priority=True):
             out = F.scaled_dot_product_attention(q, k, v, attn_mask=key_mask[:, None, None, :])
@@ -264,11 +278,7 @@ class MOSSImageDiT(nn.Module):
             mask = torch.ones(encoder_hidden_states.shape[:2], dtype=torch.bool, device=hidden_states.device)
         times = torch.as_tensor(timestep, device=hidden_states.device, dtype=torch.float32).reshape(-1)
         times = times.expand(batch)
-        # the reference computes the sinusoid in float64 and feeds float32 into its MLP
-        half = self.freq_dim // 2
-        freq = 10000 ** (-torch.arange(half, device=times.device, dtype=torch.float64) / half)
-        phase = times.double()[:, None] * freq
-        embedding = torch.cat((phase.cos(), phase.sin()), -1).float()
+        embedding = _time_embedding(times, self.freq_dim)
         time = self.time_embedding(embedding.to(self._io_dtype(self.time_embedding[0]))).float()
         mod = self.shared_block_modulation(time.to(self._io_dtype(self.shared_block_modulation))).view(batch, 6, -1)
         head = self.video_head_modulation(time.to(self._io_dtype(self.video_head_modulation))).view(batch, 2, -1)
@@ -323,10 +333,7 @@ class MOSSImageDiT(nn.Module):
         mask = encoder_attention_mask.to(dev).bool()
         L = encoder_hidden_states.shape[1]
         times = torch.as_tensor(timestep, device=dev, dtype=torch.float32).reshape(-1).expand(batch)
-        half = self.freq_dim // 2
-        freq = 10000 ** (-torch.arange(half, device=dev, dtype=torch.float64) / half)
-        phase = times.double()[:, None] * freq
-        embedding = torch.cat((phase.cos(), phase.sin()), -1).float()
+        embedding = _time_embedding(times, self.freq_dim)
         time = self.time_embedding(embedding.to(self._io_dtype(self.time_embedding[0]))).float()
         mod = self.shared_block_modulation(time.to(self._io_dtype(self.shared_block_modulation))).view(batch, 6, -1)
         head = self.video_head_modulation(time.to(self._io_dtype(self.video_head_modulation))).view(batch, 2, -1)
@@ -378,6 +385,15 @@ def _files(path):
     return [path]
 
 
+def require_unquantized(path):
+    """Check even renamed files and shards before loading any weights or decoding ComfyUI quantisation."""
+    from safetensors import safe_open
+    for f in _files(path):
+        with safe_open(f, "pt") as fh:
+            if any(k.endswith(".comfy_quant") for k in fh.keys()):
+                raise ValueError("Apple MPS requires BF16 MOSS-Image weights. INT8 ConvRot is unsupported.")
+
+
 def read_state_dict(path, dtype=torch.bfloat16, plain=False) -> dict:
     """The DiT's tensors under this module's names, from any released layout:
     * ComfyUI's single file (Comfy-Org/MOSS-Image diffusion_models/moss_image_*_bf16): bare keys, q/k/v fused into
@@ -425,10 +441,13 @@ def read_state_dict(path, dtype=torch.bfloat16, plain=False) -> dict:
 
 def load_moss_dit(path, device="cuda", dtype=torch.bfloat16, config=None, plain=False) -> MOSSImageDiT:
     """Load with a strict key match (no silent drops, as the reference's load_training_state_dict)."""
+    if torch.device(device).type == "mps":
+        require_unquantized(path)
     with torch.device("meta"):
         model = MOSSImageDiT(**(config or MOSS_CONFIG))
     sd = read_state_dict(path, dtype, plain)
     missing, unexpected = model.load_state_dict(sd, strict=False, assign=True)
+    del sd
     if missing or unexpected:
         raise ValueError(f"MOSS-Image DiT keys mismatch: missing {missing[:8]} ({len(missing)}), "
                          f"unexpected {unexpected[:8]} ({len(unexpected)})")

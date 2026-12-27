@@ -168,6 +168,8 @@ def load_base(driver, path, device, precision="bf16", blocks_to_swap=0, supports
     send_only: a LoRA run on a frozen, fully checkpointed base - a driver with send_only_block_swap streams its
     blocks host -> device only (the training caller decides; previews and helpers keep the classic swap)."""
     swap = int(blocks_to_swap or 0)
+    if torch.device(device).type == "mps" and (precision != "bf16" or swap):
+        raise ValueError("Apple MPS requires a resident BF16 model with Block Swap off.")
     own = driver.load_planned(path, device, precision, swap)
     if own is not None:                               # the driver loads its own tiers (H3: ConvRot int8 / NF4 / HQQ rings)
         return own

@@ -77,21 +77,34 @@ def _batched(key, v):
     return v if v.dim() == (3 if key == "qwen" else 2) else v[None]
 
 
-def _t5_tokenizer():
+def _t5_tokenizer(root=None):
     """The T5 vocabulary straight from its tokenizer.json (its post-processor appends </s>): the repo's
     tokenizer_config.json is written by a newer transformers than Fizgig pins and does not load in it."""
     from transformers import PreTrainedTokenizerFast
     from fizgig.utils.hf_cache import cached_file
-    return PreTrainedTokenizerFast(tokenizer_file=cached_file(HELPER, "t5_tokenizer/tokenizer.json"),
+    from fizgig.anima.paths import tokenizer_root
+    root = root or tokenizer_root()
+    file = "t5_tokenizer/tokenizer.json"
+    return PreTrainedTokenizerFast(tokenizer_file=str(root / file) if root else cached_file(HELPER, file),
                                    eos_token="</s>", pad_token="<pad>", unk_token="<unk>")
 
 
-def _tokenizers():
-    """(Qwen tokenizer, T5 tokenizer) from the cached helper files (the model download fetches them), the Hub only
-    when they aren't cached: a plain from_pretrained asks the Hub on every load, so caching needed the internet (#397)."""
-    from transformers import AutoTokenizer
+def _qwen_tokenizer(root):
+    from transformers import AutoTokenizer, PreTrainedTokenizerFast
     from fizgig.utils.hf_cache import from_pretrained_cache_first
-    return from_pretrained_cache_first(AutoTokenizer, HELPER, subfolder="tokenizer"), _t5_tokenizer()
+    if root:
+        folder = root / "tokenizer"
+        if (folder / "tokenizer_config.json").is_file():
+            return AutoTokenizer.from_pretrained(str(folder), local_files_only=True)
+        return PreTrainedTokenizerFast(tokenizer_file=str(folder / "tokenizer.json"))
+    return from_pretrained_cache_first(AutoTokenizer, HELPER, subfolder="tokenizer")
+
+
+def _tokenizers(text_encoder=None):
+    """Local Qwen/T5 pair first, then Fizgig's normal cache-first helper files."""
+    from fizgig.anima.paths import tokenizer_root
+    root = tokenizer_root(text_encoder)
+    return _qwen_tokenizer(root), _t5_tokenizer(root)
 
 
 class _TextEncoder:
@@ -100,10 +113,11 @@ class _TextEncoder:
     def __init__(self, path, device):
         from safetensors.torch import load_file
         from transformers import Qwen3Config, Qwen3Model
-        self.tok, self.t5 = _tokenizers()
+        self.tok, self.t5 = _tokenizers(path)
         model = Qwen3Model(Qwen3Config(**QWEN3_06B))
         sd = {k[len("model."):] if k.startswith("model.") else k: v for k, v in load_file(path).items()}
         missing, unexpected = model.load_state_dict(sd, strict=False)
+        del sd
         if missing or [k for k in unexpected if not k.startswith("lm_head")]:
             raise RuntimeError(f"Qwen3 0.6B file does not match: missing {missing[:5]}, unexpected {unexpected[:5]}")
         # fp32, as ComfyUI runs it: in bf16 the first token (Qwen's very large activation) is 16% off and the rest ~1%
@@ -121,10 +135,11 @@ class _TextEncoder:
         return out
 
     def unload(self):
-        self.model.to("cpu")
+        from fizgig.utils.device import empty_device_cache
+        if torch.device(self.device).type != "mps":
+            self.model.to("cpu")
         del self.model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        empty_device_cache(self.device)
 
 
 from fizgig.training.frozen_block_stream import FrozenBlockStreamDriver
@@ -168,7 +183,9 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
         return load_vae(path, input_channels=3, device=device, disable_mmap=True).to(device)
 
     def load_text_encoder(self, path, device):
-        return _TextEncoder(path, device)
+        encoder = _TextEncoder(path, device)
+        self._t5_fast = encoder.t5
+        return encoder
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -387,10 +404,10 @@ class AnimaDriver(FrozenBlockStreamDriver, FamilyDriver):
     @torch.no_grad()
     def decode(self, vae, latents, width, height):
         from PIL import Image
-        dev = next(vae.parameters()).device
+        parameter = next(vae.parameters())
         if latents.dim() == 4:
             latents = latents.unsqueeze(2)
-        pixels = vae.decode_to_pixels(latents.to(dev, torch.bfloat16))                # [0, 1], (B, C, H, W)
+        pixels = vae.decode_to_pixels(latents.to(parameter.device, parameter.dtype))  # [0, 1], (B, C, H, W)
         arr = (pixels[0].float().permute(1, 2, 0).clamp(0, 1) * 255.0).round().byte().cpu().numpy()
         return Image.fromarray(arr)
 

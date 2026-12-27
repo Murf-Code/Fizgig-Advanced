@@ -341,16 +341,36 @@ def _validate_bnb_layout(name, owners, states, block_size):
                 raise RuntimeError(f"[resume] bitsandbytes block count mismatch: {i}/{key}")
 
 
+def _capture_torch_rng():
+    import torch
+    rng = {"torch": torch.get_rng_state()}
+    if torch.cuda.is_available():
+        rng["cuda"] = torch.cuda.get_rng_state_all()
+    if torch.backends.mps.is_available():
+        rng["mps"] = torch.mps.get_rng_state()
+    return rng
+
+
+def torch_rng_restorers(label, rng=None):
+    """Capture torch RNGs for restore_all, or use a checkpoint's available streams."""
+    import torch
+    if rng is None:
+        rng = _capture_torch_rng()
+    actions = [(f"{label} CPU RNG", lambda: torch.set_rng_state(rng["torch"]))]
+    if "cuda" in rng and torch.cuda.is_available():
+        actions.append((f"{label} CUDA RNG", lambda: torch.cuda.set_rng_state_all(rng["cuda"])))
+    if "mps" in rng and torch.backends.mps.is_available():
+        actions.append((f"{label} MPS RNG", lambda: torch.mps.set_rng_state(rng["mps"])))
+    return actions
+
+
 def capture_global_rng():
     """Checkpoint global RNGs using only primitives and tensors (weights_only safe)."""
     import random
     import numpy as np
-    import torch
     n = np.random.get_state()
-    rng = {"torch": torch.get_rng_state(), "python": random.getstate(),
-           "numpy": (n[0], n[1].tolist(), n[2], n[3], n[4])}
-    if torch.cuda.is_available():
-        rng["cuda"] = torch.cuda.get_rng_state_all()
+    rng = _capture_torch_rng()
+    rng.update(python=random.getstate(), numpy=(n[0], n[1].tolist(), n[2], n[3], n[4]))
     return rng
 
 
@@ -358,10 +378,8 @@ def restore_global_rng(rng):
     """Legacy torch-only checkpoints remain supported."""
     import random
     import numpy as np
-    import torch
-    torch.set_rng_state(rng["torch"])
-    if "cuda" in rng and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(rng["cuda"])
+    for _, restore in torch_rng_restorers("resume", rng):
+        restore()
     if "python" in rng:
         random.setstate(rng["python"])
     if "numpy" in rng:

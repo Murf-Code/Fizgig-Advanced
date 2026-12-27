@@ -50,14 +50,19 @@ def checked_clip_grad_norm(parameters, max_norm, where):
     if not max_norm:
         return None
     # This path is exceptional. FP64 avoids overflow from squaring FP32/BF16 values.
-    norm = math.hypot(*(float(torch.linalg.vector_norm(g.detach(), dtype=torch.float64))
+    # MPS has no FP64 storage. Only this recovery path needs a host calculation.
+    def for_fp64(g):
+        return g.cpu() if g.device.type == "mps" else g
+
+    norm = math.hypot(*(float(torch.linalg.vector_norm(for_fp64(g), dtype=torch.float64))
                         for _, g in grads))
     if not math.isfinite(norm):
         raise NumericalError(f"[numerical safety] gradient norm overflow ({where}); training stopped")
     factor = min(1.0, float(max_norm) / (norm + 1e-6))
     for _, g in grads:
-        g.copy_((g.double() * factor).to(g.dtype))
-    return torch.tensor(norm, dtype=torch.float64, device=params[0].device)
+        g.copy_((for_fp64(g).double() * factor).to(g.dtype))
+    device = params[0].device
+    return torch.tensor(norm, dtype=torch.float64, device="cpu" if device.type == "mps" else device)
 
 
 def require_finite_score(value, where):

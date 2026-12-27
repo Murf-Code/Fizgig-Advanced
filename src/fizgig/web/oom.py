@@ -18,7 +18,7 @@ import sys
 MAX_TRIES = 3
 
 GPU_MARKS = ("cuda out of memory", "torch.outofmemoryerror", "outofmemoryerror", "hip out of memory",
-             "cublas_status_alloc_failed", "cudnn_status_alloc_failed")
+             "mps backend out of memory", "cublas_status_alloc_failed", "cudnn_status_alloc_failed")
 RAM_MARKS = ("defaultcpuallocator: can't allocate memory", "defaultcpuallocator: not enough memory", "memoryerror",
              "paging file is too small", "os error 1455", "cannot allocate memory", "std::bad_alloc")
 PLAN_LINE = re.compile(r"\[precision\] Auto plan: (\w+), block swap (-?\d+)")

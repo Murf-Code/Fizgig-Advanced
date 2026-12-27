@@ -127,7 +127,8 @@ def test_live_prompt_partial_park_is_fatal():
 
 def test_preview_cleanup_still_unparks(tmp_path, monkeypatch):
     events = []
-    def empty_cache():
+    def empty_cache(device):
+        assert torch.device(device).type == "cpu"
         events.append("cache")
         if events.count("cache") == 2:
             raise RuntimeError("cleanup failed")
@@ -138,7 +139,7 @@ def test_preview_cleanup_still_unparks(tmp_path, monkeypatch):
                              unpark_after_preview=lambda *_: events.append("unpark"))
     preview = train._CheckpointPreviews(driver, "checkpoint", "cpu", cache_mode="off")
     preview._lora_file = str(tmp_path / "preview.safetensors")
-    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    monkeypatch.setattr(train, "empty_device_cache", empty_cache)
     with pytest.raises(StateRestorationError):
         preview.render(object(), SimpleNamespace(save=lambda *a, **kw: None), None, None)
     assert "unpark" in events

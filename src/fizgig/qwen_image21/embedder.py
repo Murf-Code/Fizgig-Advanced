@@ -108,7 +108,8 @@ class Qwen21TextEncoder:
         if int8:
             n = _int8_weights(model, "language_model.layers.", self.device)
             logger.info(f"[text encoder] 8-bit weights: {n} language-model Linears (low-VRAM card); matmuls stay bf16")
-        self.model = model.to(self.device).eval().requires_grad_(False)
+        from fizgig.families.macos import place_text_encoder
+        self.model = place_text_encoder(model, self.device).eval().requires_grad_(False)
         # Number of leading system-turn tokens to drop (the reference derives it from the tokenized system message).
         sys_ids = self.tokenizer(f"<|im_start|>system\n{SYS_PROMPT}<|im_end|>\n", add_special_tokens=False).input_ids
         self.drop_idx = len(sys_ids)
@@ -118,7 +119,13 @@ class Qwen21TextEncoder:
         """-> list of [L_i, 4096] tensors (variable length, padding removed), in the model dtype, on CPU."""
         prompts = [prompts] if isinstance(prompts, str) else list(prompts)
         texts = [TEMPLATE_T2I.format(p if p else " ") for p in prompts]
-        tok = self.tokenizer(texts, padding=True, padding_side="left", return_tensors="pt").to(self.device)
+        tok = self.tokenizer(texts, padding=True, padding_side="left", return_tensors="pt")
+        extra = {}
+        if self.device.type == "mps":
+            mask = tok.attention_mask
+            positions = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
+            extra = dict(position_ids=positions[None].expand(4, -1, -1).to(self.device), use_cache=False)
+        tok = tok.to(self.device)
         lm = getattr(self.model.model, "language_model", self.model.model)
         # hidden_states[-1] must be the last decoder layer BEFORE the final RMSNorm (what the DiT was trained on).
         # transformers 4.x already returns that; the hook makes it hold on 5.x too.
@@ -126,7 +133,7 @@ class Qwen21TextEncoder:
         try:
             # the base model, not the LM wrapper: same hidden states, no vocabulary-wide logits
             out = self.model.model(input_ids=tok.input_ids, attention_mask=tok.attention_mask,
-                                   output_hidden_states=True)
+                                   output_hidden_states=True, **extra)
         finally:
             handle.remove()
         hs = out.hidden_states[-1]
@@ -164,6 +171,11 @@ class Qwen21TextEncoder:
         return out.hidden_states[-1][0][self.drop_idx:].to("cpu"), (ids == pad_id).to("cpu")
 
     def unload(self):
-        self.model.to("cpu")
+        from fizgig.utils.device import clean_memory_on_device, empty_device_cache
+        if self.device.type != "mps":
+            self.model.to("cpu")
         del self.model
-        torch.cuda.empty_cache()
+        if torch.device(self.device).type == "mps":
+            clean_memory_on_device(self.device)  # Release cycles from Accelerate hooks and their file mappings.
+        else:
+            empty_device_cache(self.device)
