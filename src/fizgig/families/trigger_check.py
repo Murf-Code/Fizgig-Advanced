@@ -38,7 +38,11 @@ def _tokenizer(family):
             kind, repo, sub = _SPECS[family]
             from fizgig.utils.hf_cache import from_pretrained_cache_first
             kw = {"subfolder": sub} if sub else {}
-            if repo is None:
+            if family == "anima":
+                from fizgig.anima.driver import _qwen_tokenizer
+                from fizgig.anima.paths import tokenizer_root
+                _TOK[family] = _qwen_tokenizer(tokenizer_root())
+            elif repo is None:
                 from transformers import AutoTokenizer
                 from fizgig.krea2.embedder import _bundled_tokenizer_dir
                 _TOK[family] = AutoTokenizer.from_pretrained(_bundled_tokenizer_dir())

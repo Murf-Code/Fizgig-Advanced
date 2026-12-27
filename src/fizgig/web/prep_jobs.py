@@ -691,7 +691,7 @@ def quick_check(kind, who):
     if who == "drawn" and kind not in charmask.DRAWN_KINDS:
         return "That one needs photos of real people: the character finder can't tell clothes from fur."
     if who != "drawn" and not automask.available():
-        return "Making masks needs the ai-edge-litert package: run the updater (update_fizgig) to add it."
+        return automask.runtime_help()
     if who != "photo" and not charmask.available():
         return "The character finder needs onnxruntime: run the updater (update_fizgig) to add it."
     if who != "photo" and not charmask.find_model(MODELS_DIR):

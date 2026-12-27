@@ -2,6 +2,10 @@
 __version__ = "0.1.0"
 
 import os as _os
+import sys as _sys
+# Read by PyTorch at import time. Allow individual unsupported MPS operations on CPU.
+if _sys.platform == "darwin":
+    _os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 # No telemetry: onnxruntime's Linux builds (1.29+) report a device ID and machine details to Microsoft unless this is
 # set, and Hugging Face's libraries send usage pings. Set before anything loads them; an existing value wins.
 # The Windows builds' own switch is utils.ort_telemetry.off(), called where onnxruntime loads.

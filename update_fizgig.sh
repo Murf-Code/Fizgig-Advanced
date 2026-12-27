@@ -1,9 +1,11 @@
 #!/bin/bash
-# Updates Fizgig (NVIDIA): git pull, then the dependencies. All the logic lives in update_fizgig.py.
+# Updates Fizgig (NVIDIA or Apple Silicon). All the logic lives in update_fizgig.py.
 # AMD ROCm on Linux: run ./install_fizgig_rocm.sh again instead - this one installs CUDA packages.
 cd "$(dirname "$0")"
 if [ ! -x venv/bin/python ]; then
-    git pull
+    if [[ "$OSTYPE" != darwin* ]]; then
+        git pull
+    fi
     echo
     echo "WARNING: venv not found - run python3 install_fizgig.py to set it up."
     exit 1

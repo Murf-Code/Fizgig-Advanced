@@ -385,6 +385,17 @@ def main():
     except (AttributeError, ValueError):
         pass
     rocm = "--rocm" in sys.argv[1:]
+    if sys.platform == "darwin":
+        if rocm:
+            fail("The macOS version uses Apple Metal (MPS). Run without --rocm.")
+        if os.path.exists(os.path.join(HERE, ".git")):
+            if run(["git", "pull", "--ff-only"]):
+                fail("Could not update the Git checkout. Your Python environment is unchanged.")
+        else:
+            print("Refreshing dependencies only. To update the code, install the latest macOS source archive.")
+        from install_fizgig import check_macos, install_macos
+        check_macos()
+        return install_macos()
     if rocm and LINUX:            # the ROCm path below is Windows's (its bitsandbytes wheel, rocm_env.bat)
         fail("On Linux, update an AMD ROCm install by running ./install_fizgig_rocm.sh again.")
     print("Updating Fizgig (AMD ROCm)..." if rocm else "Updating Fizgig...")

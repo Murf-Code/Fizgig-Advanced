@@ -418,7 +418,9 @@ async function bootOnce() {
   $("imageFolder").value = S.imageFolder;
   for (const sel of document.querySelectorAll(".family-pick")) {     // Start's, Samples' and Training's: one choice
     sel.innerHTML = "";
-    for (const f of S.schema.families) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
+    for (const f of S.schema.families) {
+      if (S.schema.order.includes(f.key)) sel.append(el("option", {value: f.key, text: f.gui_label || f.display_name}));
+    }
   }
   await chooseFamily(st.family && S.schema.order.includes(st.family) ? st.family : S.schema.order[0], false, st);
   startupTimings.family = startupClock() - phase;
@@ -3412,6 +3414,7 @@ function segmentedMoveGlow(e) {
 
 function buildVramVisualizer() {
   const panel = el("section",{class:"optimizer-vram",id:"trainingMemoryVisualizer","aria-label":"Memory visualizer"});
+  if (S.schema?.mps) return panel;  // the server provides a single unified-memory note
   const total = el("div",{class:"total-vram-content"});
   const optimizer = el("div",{class:"optimizer-vram-content"});
   const ram = el("div",{class:"system-ram-content"});
@@ -4059,6 +4062,10 @@ function renderOptimizerVram(plan, kind) {
   const panel = document.querySelector("#trainingMemoryVisualizer");
   if (!panel) return;
   panel.hidden = false;
+  if (S.schema?.mps) {
+    if (plan?.reason) panel.replaceChildren(el("div", {class:"field-hint", text:plan.reason}));
+    return;
+  }
   const views = panel._memoryViews;
   if (!views) return;
   if (retained && panel._displayedMemoryPlan === plan) {
@@ -4582,8 +4589,10 @@ function renderPrefs() {
   host.append(dataFolderCard());
   host.append(outputFolderCard());
   host.append(foldersCard());
-  host.append(inferenceCard());
-  host.append(vramReclaimCard());
+  if (!S.schema.mps) {
+    host.append(inferenceCard());
+    host.append(vramReclaimCard());
+  }
   host.append(captionerCard());
   const gpuCard = gpuPickCard();
   if (gpuCard) host.append(gpuCard);
@@ -6068,6 +6077,7 @@ async function pollRun(signal) {
   const ftRun = r.values && r.values.FAMILY_KIND && /fine-tune/i.test(String(r.values.FAMILY_KIND));
   const nowOk = !!(r.running && r.stage === "Training" && runDesc && !runDesc.no_pause && !ftRun);
   for (const id of ["btnSampleNow", "btnSaveNow", "btnReclaimNow"]) $(id).style.display = nowOk ? "" : "none";
+  if (S.schema.mps) $("btnReclaimNow").style.display = "none";
   if (!nowOk) {clearTimeout($("runNowSay")._noticeTimer);$("runNowSay").textContent = "";}
   // Move to…: a LoRA run training or paused here goes on on another computer, and comes back the same way
   const mv = r.move || null, moving = mv && ["moving", "back", "moved"].includes(mv.state);
@@ -6542,11 +6552,11 @@ function statusRows(s, onPod) {
   rows.push({kind:"device",value:s.device_name});
   if (s.util !== undefined && s.util !== null) meter("GPU", `${Math.round(s.util)}%` +
     (s.temp ? ` · ${Math.round(s.temp)}°C` : ""), s.util / 100, s.temp >= 85);
-  meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
+  if (!s.unified_memory) meter("VRAM", `${gb(s.vram[0])} / ${gb(s.vram[1])} GB`, s.vram[1] ? s.vram[0] / s.vram[1] : 0,
     s.vram[1] && s.vram[0] / s.vram[1] > 0.95);
   if (showSharedGpuRam(s)) rows.push({kind:"shared",label:"Shared GPU RAM",value:gb(s.shared_gpu_bytes)+" GB",
     title:"Windows shared GPU memory (all adapters). High dedicated VRAM use plus shared allocations may indicate memory pressure, but pinned staging and other programs can also contribute."});
-  meter("RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
+  meter(s.unified_memory ? "Unified RAM" : "RAM", `${gb(s.ram[0])} / ${gb(s.ram[1])} GB`, s.ram[1] ? s.ram[0] / s.ram[1] : 0,
     s.ram[1] && s.ram[0] / s.ram[1] > 0.95);
   const d = s.disk;
   if (d && d.total) {
@@ -11756,7 +11766,7 @@ function maskBlocked(r) {
   if ($("maskRmbg").checked) return maskRmbgBlocked(r);
   if ($("maskSam").checked) return (r.sam || {}).path ? "" : "Download SAM 3.1 first.";
   const who = maskWho(), kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
-  if (who !== "drawn" && !r.available) return "Needs the ai-edge-litert package (run update_fizgig).";
+  if (who !== "drawn" && !r.available) return r.runtime_help || "Needs the ai-edge-litert package (run update_fizgig).";
   if (who !== "photo" && !(r.chars || {}).path) return "Download the character finder first.";
   if (who === "drawn" && !(r.drawn_kinds || {})[kind]) return "Pick one of the choices a character finder can make.";
   return "";
@@ -11842,8 +11852,9 @@ function maskShow(r) {
   if (wm) document.querySelectorAll('input[name="maskKind"]').forEach((i) => { i.checked = false; });
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   const sam = $("maskSam").checked, who = maskWho(), rb = $("maskRmbg").checked;
-  $("maskInfo").textContent = !r.available && !sam && !rb && !wm && who !== "drawn" ? "Making masks needs an update: run update_fizgig to add its one new " +
-    "package (ai-edge-litert)." : r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
+  $("maskInfo").textContent = !r.available && !sam && !rb && !wm && who !== "drawn" ?
+    r.runtime_help || "Needs the ai-edge-litert package (run update_fizgig)." :
+    r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
   const subj = $("maskSubject");
   subj.disabled = wm || rb || !r.baselines || !r.faces || (!sam && (kind === "not_faces" || kind === "background"));
   if (subj.disabled) subj.checked = false;

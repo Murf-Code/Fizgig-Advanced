@@ -211,6 +211,11 @@ def _aborted(e):
     return bool(names & {"RenderCancelled", "SampleAborted", "PreviewAborted"})
 
 
+def _release_render_cache(engine):
+    from fizgig.utils.device import empty_device_cache
+    empty_device_cache(getattr(engine, "device", None) or "cuda")
+
+
 def _render(c):
     gen = c["gen"]
     eng = S["engine"]
@@ -252,18 +257,21 @@ def _render(c):
                     emit(ev="nolora", gen=gen, aborted=_aborted(e), msg="" if _aborted(e) else str(e))
             # every model (pictures and songs as clips): the render's cached memory goes back to the card between
             # renders, the model staying loaded - room for whatever else runs beside Studio
-            import torch
-            torch.cuda.empty_cache()
+            _release_render_cache(eng)
     except Exception as e:
         if _aborted(e):
             emit(ev="aborted", gen=gen)
         else:
             msg = str(e)
-            emit(ev="error", where="render", gen=gen,
-                 msg=(("Out of VRAM for this clip: fewer frames, a smaller canvas, or Base: Stream blocks (the exact "
-                       "base with room for the biggest clips)." if getattr(S["desc"], "video_workbench", False) else
-                       "Out of VRAM for this preview: a smaller Width / Height, or more inference block swap in Preferences.")
-                      if "out of memory" in msg.lower() else msg), trace=traceback.format_exc()[-2000:])
+            if "out of memory" in msg.lower():
+                if str(getattr(eng, "device", "")).startswith("mps"):
+                    msg = "Not enough unified memory for this preview. Lower Width and Height or close other apps."
+                elif getattr(S["desc"], "video_workbench", False):
+                    msg = ("Out of VRAM for this clip: fewer frames, a smaller canvas, or Base: Stream blocks "
+                           "(the exact base with room for the biggest clips).")
+                else:
+                    msg = "Out of VRAM for this preview: a smaller Width / Height, or more inference block swap in Preferences."
+            emit(ev="error", where="render", gen=gen, msg=msg, trace=traceback.format_exc()[-2000:])
 
 
 def _cond(eng, c, width, height, frames):
@@ -1042,15 +1050,15 @@ def cmd_frank_export(c):
 
 def cmd_reset(_c):
     with _engine_lock:
-        if S["engine"] is not None:
-            S["engine"].reset()
+        eng = S["engine"]
+        if eng is not None:
+            eng.reset()
         S["engine"] = S["desc"] = None
         S["frank_active"] = False
     try:
         import gc
-        import torch
         gc.collect()
-        torch.cuda.empty_cache()
+        _release_render_cache(eng)
     except Exception:
         pass
     emit(ev="reset")
@@ -1071,8 +1079,7 @@ def cmd_map(c):
                 pic = im.convert("RGB")
             emit(ev="status", text="Making the maps…")
             res = eng.lora_map(_state(c["state"]), pic, trigger=c.get("trigger") or "", blocks=bool(c.get("blocks")))
-            import torch
-            torch.cuda.empty_cache()
+            _release_render_cache(eng)
         emit(ev="map", gen=gen, rid=c.get("rid"), with_blocks=bool(c.get("blocks")), **res)
         emit(ev="status", text="Ready.")
     except Exception as e:
@@ -1098,12 +1105,15 @@ def main():
         import faulthandler
         faulthandler.dump_traceback_later(int(os.environ["FIZGIG_STUDIO_DUMP"]), exit=False, file=sys.stderr)
     here = os.path.dirname(os.path.abspath(__file__))
-    for p in (os.path.abspath(os.path.join(here, "..", "..")), os.path.abspath(os.path.join(here, "..", "..", ".."))):
-        if p not in sys.path:
-            sys.path.insert(0, p)
+    # Direct execution also needs the package ahead of the repository's fizgig.py launcher.
+    src = os.path.abspath(os.path.join(here, "..", ".."))
+    sys.path.insert(0, src)
+    if os.path.dirname(src) not in sys.path:
+        sys.path.append(os.path.dirname(src))
     # the heavy libraries load HERE, on the main thread, before it waits on stdin: loading a native library on a
     # command thread while the main thread sits in a blocking pipe read deadlocks on Windows (numpy hung for ever)
     emit(ev="status", text="Starting the Studio worker…")
+    import fizgig  # noqa: F401 - initialize Metal environment before PyTorch
     import numpy  # noqa: F401
     import torch  # noqa: F401
     import fizgig.families.workbench  # noqa: F401

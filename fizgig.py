@@ -1,5 +1,5 @@
-"""Fizgig: the web UI in its own app window (the default, --app), or served for a web browser (--web; --open
-opens the browser on it). Options for --web: python fizgig.py --web --help."""
+"""Fizgig: the web UI in its own app window (--app), or served for a web browser
+(--web; --open opens it). macOS defaults to the browser. See python fizgig.py --web --help."""
 import os
 import sys
 
@@ -13,7 +13,9 @@ sys.path.insert(0, os.path.join(HERE, "src"))
 # - Intel OpenMP's thread pool sleeps instead of spinning 200 ms after every parallel region: training's small
 #   per-step CPU work kept every core at 100% doing nothing (#18).
 #   ROCm reads its own name, PYTORCH_HIP_ALLOC_CONF, and ignores the CUDA one (#341).
-if sys.platform != "win32" and os.environ.get("FIZGIG_NO_EXPANDABLE") != "1":
+if sys.platform == "darwin":
+    os.environ.setdefault("FIZGIG_GPU_BACKEND", "mps")
+elif sys.platform != "win32" and os.environ.get("FIZGIG_NO_EXPANDABLE") != "1":
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     if os.environ.get("FIZGIG_GPU_BACKEND") == "rocm":
         os.environ.setdefault("PYTORCH_HIP_ALLOC_CONF", "expandable_segments:True")
@@ -27,6 +29,8 @@ user_data.migrate()                       # Fizgig 7's loose files into user_dat
 
 
 def main():
+    if sys.platform == "darwin" and not {"--app", "--web"}.intersection(sys.argv[1:]):
+        sys.argv[1:1] = ["--web", "--open"]
     if "--web" in sys.argv[1:]:
         startup_profile.mark("server.import-start")
         from fizgig.web.server import main as web

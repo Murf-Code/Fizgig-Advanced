@@ -159,7 +159,10 @@ def install_requirements(requirements_path, venv_dir, python_path=None):
         # shell=False (list form) throughout — extra_index_url/torch_specs/link_mode_args all
         # come from this repo's own requirements.txt or uv's own `cache dir` output, not from
         # anything a caller passes through unsanitized.
-        if extra_index_url and torch_specs:
+        # Apple Silicon gets MPS in the ordinary PyPI wheels. The CUDA index has
+        # no Mac builds and its mirrors can override the shared package pins.
+        mac = sys.platform == "darwin"
+        if extra_index_url and torch_specs and not mac:
             subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
                 [str(python_path), "-m", "uv", "pip", "install", *link_mode_args,
                  "--extra-index-url", extra_index_url, "--index-strategy", "unsafe-best-match",
@@ -170,9 +173,12 @@ def install_requirements(requirements_path, venv_dir, python_path=None):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write("\n".join(other_lines) + "\n")
+            # On Mac, keep the install inside this venv even if another is active.
+            # All dependencies ship wheels, so require them to avoid local builds.
+            mac_args = ["--python", str(python_path), "--only-binary", ":all:"] if mac else []
             subprocess.run(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit
                 [str(python_path), "-m", "uv", "pip", "install", *link_mode_args,
-                 "-r", filtered_path],
+                 *mac_args, "-r", filtered_path],
                 check=True, env=build_env)
         finally:
             try:

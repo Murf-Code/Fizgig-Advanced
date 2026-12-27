@@ -50,6 +50,15 @@ KINDS = {
 BACKGROUND, HAIR, BODY, FACE, CLOTHES, OTHER = range(6)
 
 
+def runtime_help():
+    """Shown only if the optional LiteRT interpreter cannot load."""
+    import sys
+    if sys.platform == "darwin":
+        return ("Automatic photo masks need LiteRT. Its Mac library targets macOS 15.2 or later. "
+                "You can still use existing masks or paint your own.")
+    return "Making masks needs the ai-edge-litert package: run the updater (update_fizgig) to add it."
+
+
 def available():
     """Whether the segmenter's runtime (ai-edge-litert) is installed here."""
     try:

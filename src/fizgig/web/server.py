@@ -36,7 +36,8 @@ from urllib.parse import parse_qs, urlparse
 from fizgig.dataset.masks import is_mask_file, mask_for_stem, indexed_sub_masks
 from fizgig.families import form, launch
 from fizgig.families.registry import get as get_family, training_families
-from fizgig.web import captions, history, oom, push_notifications
+from fizgig.web import captions, history, macos, oom, push_notifications
+from fizgig.utils.gpu_backend import mps_requested
 from fizgig.web import queue as webqueue
 from fizgig.web import prep_jobs
 from fizgig.families import refmod
@@ -157,6 +158,8 @@ def _has_nvidia(rows=None):
 
 def list_gpus():
     """[{index, name, total_gb, used_gb, uuid}] from nvidia-smi (unchanged). On ROCm launch only, AMD fallback (#188)."""
+    if mps_requested():
+        return []  # Apple Silicon has no dedicated VRAM or selectable CUDA cards.
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,uuid,utilization.gpu,"
                               "temperature.gpu,power.draw,power.limit", "--format=csv,noheader,nounits"],
@@ -211,19 +214,21 @@ def _poll_stats_loop():
         import psutil
     except ImportError:
         psutil = None
+    unified = mps_requested()
     nvml = None
-    try:
-        import pynvml
-        pynvml.nvmlInit()
-        nvml = pynvml
-    except Exception:
-        pass
+    if not unified:
+        try:
+            import pynvml
+            pynvml.nvmlInit()
+            nvml = pynvml
+        except Exception:
+            pass
     while True:
         vu = vt = 0
-        name = "GPU"
-        extra = {}
-        want = str(os.environ.get("CUDA_VISIBLE_DEVICES") or load_prefs().get("cuda_device") or "").split(",")[0]
-        want = want.strip()
+        name = "Apple Silicon · MPS" if unified else "GPU"
+        extra = {"unified_memory": True} if unified else {}
+        want = "" if unified else str(os.environ.get("CUDA_VISIBLE_DEVICES") or
+                                      load_prefs().get("cuda_device") or "").split(",")[0].strip()
         try:
             if nvml is not None:
                 h = (nvml.nvmlDeviceGetHandleByUUID(want) if want.startswith("GPU-") else
@@ -234,13 +239,13 @@ def _poll_stats_loop():
                 name = name.decode("utf-8", "ignore") if isinstance(name, bytes) else name
         except Exception:
             pass
-        if not vt:                                   # no pynvml: nvidia-smi, as the desktop status bar falls back
+        if not vt and not unified:                   # no pynvml: nvidia-smi, as the desktop status bar falls back
             r = _chosen_gpu(list_gpus(), want)
             if r:
                 name, vu, vt = r["name"], int(r["used_gb"] * 2 ** 30), int(r["total_gb"] * 2 ** 30)
                 extra = {k: r.get(k) for k in ("util", "temp", "power", "power_limit") if r.get(k) is not None}
         # ROCm launch only - never typeperf/amd-smi on the NVIDIA path even if nvidia-smi is missing (#188).
-        if not vt and _rocm_launch():
+        if not vt and not unified and _rocm_launch():
             try:
                 from fizgig.utils.vram_monitor import amd_gpu_name, read_amd_gpu_vram
                 hit = read_amd_gpu_vram()
@@ -500,12 +505,21 @@ SETTING_PREFS = ("lora_output_dir", "profiles_dir", "cache_dir", "input_lora_dir
                  "inference_blocks_to_swap", "inference_int8", "inference_sageattention", "lan_discovery", "update_check", "blur_nsfw_samples") + tuple(launch.RECLAIM_PREF_DEFAULTS)
 
 
-def load_prefs() -> dict:
+def _saved_prefs() -> dict:
     p = {**PREF_DEFAULTS, **user_data.read_training_prefs(
         PREFS_FILE, default_margin=launch.RECLAIM_PREF_DEFAULTS["vram_margin_gb"])}
     # Normalize legacy bool strings so Preferences reflects the trainer's state (upstream f246dbe80).
     for key in ("send_only_block_swap", "pin_block_swap", "blur_nsfw_samples"):
         p[key] = "0" if str(p.get(key, "0")).strip().lower() in ("false", "0", "off", "no", "") else "1"
+    return p
+
+
+def load_prefs() -> dict:
+    """Resolve local Mac model defaults without saving discovered paths over user preferences."""
+    p = _saved_prefs()
+    if mps_requested():
+        from fizgig.anima.paths import browser_defaults
+        return browser_defaults(p)
     return p
 
 
@@ -568,7 +582,7 @@ def _char_info():
 def update_prefs(changes: dict):
     """Only the given keys, read fresh and written atomically: the desktop app may be open on the same files."""
     with _lock:
-        p = load_prefs()
+        p = _saved_prefs()
         p.update(changes)
         _write_json(PREFS_FILE, p)
 
@@ -808,7 +822,7 @@ def _studio_desc(key):
     d = get_family(key)
     if d is None or d not in studio.families():
         raise ValueError("Repair Studio doesn't offer that model here yet.")
-    return d
+    return macos.browser_family(d)
 
 
 def _studio_samples(desc):
@@ -1315,8 +1329,10 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
 def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=None):
     """models: {pref key: path} in place of Preferences' (a run moved here trains on the files it was checked on)."""
     if family_key == refmod.KEY:
+        if mps_requested():
+            raise ValueError("RefMod training is unavailable on Apple MPS.")
         return _refmod_plan(values, image_folder)
-    desc = get_family(family_key)
+    desc = macos.browser_family(get_family(family_key))
     if desc is None:
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()
@@ -1996,6 +2012,11 @@ def _oom_recover(kind, stage_name, plan):
     """A run ran out of memory (oom.classify's kind): carry it on by itself when web/oom.py says so - a Continue from
     its newest save, or a fresh restart a step lighter - logged plainly and kept on its record. False when it
     stops here (the advice and what was tried are in the log); the caller then lets the queue move on."""
+    if mps_requested():
+        # CUDA's automatic retries increase block swap or quantize the base. Neither is available here.
+        append_log("Apple Silicon shares memory between the CPU and GPU. Close other apps, lower Target Megapixels "
+                   "or batch size, or use smaller previews before trying again.\n")
+        return False
     rid = _run.get("history_id")
     rec = history.get(rid) or {}
     tries = [t for t in (rec.get("oom") or []) if isinstance(t, dict)]
@@ -2419,6 +2440,9 @@ def pod_storage():
 def gpu_env(env, prefs=None):
     """env with the GPU chosen in Preferences (cuda_device), as the desktop app runs everything: one set where Fizgig
     was started wins. Training, captions, Studio, Profiler and Extract all use it."""
+    if mps_requested():
+        env["FIZGIG_GPU_BACKEND"] = "mps"
+        return env
     p = prefs if prefs is not None else load_prefs()
     want = str(p.get("cuda_device") or "").strip()
     if not want and p.get("helper_local_gpu") not in (None, ""):
@@ -3289,6 +3313,9 @@ def about_info() -> dict:
     if on_pod():
         how = ("Fizgig updates itself every time this rented GPU starts again - stop and start the pod (RunPod) or "
                "restart the instance (Vast.ai) to get the latest.")
+    elif mps_requested():
+        how = ("Close Fizgig, get the updated macOS source and run python3.12 install_fizgig.py "
+               "in the updated folder.")
     elif os.name == "nt":
         how = f"To update: close Fizgig and run {'update_fizgig_rocm.bat' if rocm else 'update_fizgig.bat'}."
     else:
@@ -3811,6 +3838,8 @@ def _caption_gpu_check(need_gb):
         mine = _run["proc"] is not None and _run["proc"].poll() is None
     if not mine:
         return
+    if mps_requested():
+        raise ValueError("Pause training or wait for it to finish before captioning on Apple Silicon.")
     g = _chosen_gpu(list_gpus(), os.environ.get("CUDA_VISIBLE_DEVICES") or load_prefs().get("cuda_device"))
     if g is None:
         free = 0.0
@@ -4174,7 +4203,7 @@ class Handler(BaseHTTPRequestHandler):
             desc = _preset_family((qs.get("family") or [""])[0])
             if desc is None:
                 return self.json({"error": "unknown family"}, 400)
-            built = [n for n, _ in (desc.presets or ())]
+            built = [n for n, _ in macos.builtin_presets(desc)]
             return self.json({"builtin": built, "user": [n for n in user_presets(desc) if n not in built]})
         if path == "/api/prompt_sets":           # the Samples tab's saved prompt sets
             return self.json({"sets": prompt_sets()})
@@ -4288,7 +4317,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": "no picture"}, 404)
             return self._stream(p, attachment=False)
         if path == "/api/studio/render_choice":     # the workbench's render choice, and Studio's note with it
-            desc = get_family((qs.get("family") or [""])[0])
+            desc = macos.browser_family(get_family((qs.get("family") or [""])[0]))
             if desc is None:
                 return self.json({"render_choice": None})
             sm = _studio_samples(desc) if desc.workbench_follows_samples else None
@@ -4398,6 +4427,7 @@ class Handler(BaseHTTPRequestHandler):
             pics = automask.pictures(folder) if folder and os.path.isdir(folder) else []
             have = sum(1 for p in pics if mask_for_stem(folder, os.path.splitext(os.path.basename(p))[0]))
             return self.json({"kinds": automask.KINDS, "available": automask.available(),
+                              "runtime_help": automask.runtime_help(),
                               "model_here": os.path.isfile(automask.model_path(user_data.MODELS_DIR)),
                               "model_mb": automask.MODEL_MB, "pictures": len(pics), "with_mask": have,
                               "baselines": bool(prep_jobs.look_baselines(folder)) if folder else False,
@@ -5318,7 +5348,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/form/state":
                 if b.get("family") == refmod.KEY:
                     return self.json(form.refmod_state(b.get("values") or {}, b.get("image_folder") or ""))
-                desc = get_family(b.get("family", ""))
+                desc = macos.browser_family(get_family(b.get("family", "")))
                 if desc is None:
                     return self.json({"error": "unknown family"}, 400)
                 prefs = load_prefs()
@@ -5369,6 +5399,9 @@ class Handler(BaseHTTPRequestHandler):
                                               bool(vals.get("FAMILY_MULTI_PERSON")))
                     st["placeholders"] = mpn.pop("__placeholders", {})
                     st["notes"].update(mpn)
+                if mps_requested():
+                    macos.configure_state(st, vals, pin_error)
+                    return self.json(st)
                 # Start still needs authoritative forced values and visibility.
                 # Only the initial hidden view can omit the display estimates.
                 if b.get("defer_preview") is True:
@@ -5468,7 +5501,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"ok": True, "sets": prompt_sets()})
             if path == "/api/preset":
                 desc = _preset_family(b.get("family", ""))
-                preset = dict(desc.presets or ()).get(b.get("name")) if desc else None
+                preset = dict(macos.builtin_presets(desc)).get(b.get("name")) if desc else None
                 if preset is None and desc is not None and b.get("name") in user_presets(desc):
                     try:                             # one you saved, in either app
                         preset = user_data.read_json(os.path.join(PRESETS_DIR, desc.gui_label, b["name"] + ".json"))
@@ -5765,7 +5798,9 @@ class Handler(BaseHTTPRequestHandler):
                             live[k] = float(b[k]) if k in ("cfg", "turbo") else int(float(b[k]))
                     except (TypeError, ValueError):
                         pass
-                desc = get_family(fam or "")
+                desc = macos.browser_family(get_family(fam or ""))
+                if mps_requested():
+                    live.pop("turbo", None)
                 lk = desc.preview_look() if desc is not None and "look" in b else None
                 if lk is not None:      # the SFT look tick: its file's path when ticked ("" = off), at its strength
                     live["look"] = launch.look_path(desc, {"models": {lk.pref_key: pref_path(load_prefs(),
@@ -5783,6 +5818,8 @@ class Handler(BaseHTTPRequestHandler):
                 what = str(b.get("what") or "")
                 if what not in ("sample", "save", "reclaim"):
                     raise ValueError("Unknown request.")
+                if what == "reclaim" and mps_requested():
+                    raise ValueError("Manual VRAM reclaim is unavailable on Apple MPS.")
                 with _lock:
                     running = _run["proc"] is not None and _run["proc"].poll() is None and _run["stage"] == "Training"
                     out, fam, vals = _run["output_dir"], _run["family"], dict(_run["values"])
@@ -6069,7 +6106,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Wait for the current Image Prep or detector conversion job to finish.")
                     def activate(key, new):
                         with _lock:
-                            p = load_prefs()
+                            p = _saved_prefs()
                             p["detector_off"] = [x for x in (p.get("detector_off") or []) if x != key]
                             if new:
                                 p["detector_" + key] = ""  # use the newly installed default file
@@ -6328,7 +6365,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Wait for the current Image Prep or detector installation job.")
                     def register(changes):
                         with _lock:
-                            p = load_prefs()
+                            p = _saved_prefs()
                             p.update(prep_jobs.save_face_settings(changes))
                             _write_json(PREFS_FILE, p)
                     return self.json(detector_import.start(b.get("path"), b.get("target"), register))
@@ -6348,7 +6385,7 @@ class Handler(BaseHTTPRequestHandler):
                             path = detectors.resolve_model_file(b["detector_add"].get("path"))
                             if not detectors.usable(path):
                                 raise ValueError("The selected ONNX detector could not be loaded.")
-                        p = load_prefs()
+                        p = _saved_prefs()
                         p.update(ch)
                         _write_json(PREFS_FILE, p)
                     return self.json(prep_jobs.face_settings())

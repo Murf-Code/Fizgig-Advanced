@@ -39,6 +39,8 @@ import torch
 
 from fizgig.families.driver import FamilyDriver
 from fizgig.families.lora import FamilyLoRA
+from fizgig.utils.device import empty_device_cache
+from fizgig.utils.gpu_backend import default_device, mps_requested
 
 logger = logging.getLogger(__name__)
 
@@ -124,11 +126,11 @@ class WorkbenchEngine:
         self.pipeline = None
         self.dit = self.vae = self.net = None
         self.te_path = None
-        self.device = "cuda"
+        self.device = "mps" if mps_requested() else "cuda"
         self.speed = None                   # the SpeedLoRA previews use, or None (default sampling)
         # comfy-kitchen's INT8 attention for this family's renders (description.int8_attention; the Profiler turns it
         # off for its measurements)
-        self.int8_attention = bool(getattr(description, "int8_attention", False))
+        self.int8_attention = self.device == "cuda" and bool(getattr(description, "int8_attention", False))
         self.lowmem = False
 
         self.primary_network = None         # the FamilyLoRA once a primary is attached (the tabs test for None)
@@ -223,7 +225,7 @@ class WorkbenchEngine:
         return s
 
     # ---- models -------------------------------------------------------------------------------------
-    def ensure_pipeline(self, dit_path, vae_path, text_encoder_path, speed_lora_path="", device="cuda",
+    def ensure_pipeline(self, dit_path, vae_path, text_encoder_path, speed_lora_path="", device=None,
                         lowmem=None, precision="auto", blocks_to_swap=0, preview_sampling=None,
                         speed_on_checkpoint=False, look_lora_path="", look_strength=1.0, **_ignored):
         """Load the DiT (resident) and the VAE once; the text encoder loads per new prompt. speed_lora_path: the
@@ -241,6 +243,15 @@ class WorkbenchEngine:
         if preview_sampling is not None and not self.speed_on_checkpoint:
             speed_lora_path = ""
         from fizgig.families.train import _small_card_previews
+        device = device or default_device()
+        if torch.device(device).type == "mps":
+            from fizgig.families.macos import model_problem
+            issue = model_problem(self.desc.key, precision, blocks_to_swap,
+                                  alternate_preview=bool(speed_lora_path or preview_sampling))
+            if issue:
+                raise ValueError(issue)
+            precision, blocks_to_swap, lowmem = "bf16", 0, False
+            self.int8_attention = False
         self.device = device
         self.te_path = text_encoder_path
         self.dit_path = dit_path  # Keep original checkpoint path for low-RAM restore/export
@@ -572,7 +583,7 @@ class WorkbenchEngine:
             quant.move(self.dit, where)
             if where == "cpu":
                 gc.collect()
-                torch.cuda.empty_cache()
+                empty_device_cache(self.device)
 
     @property
     def reference_kind(self):
@@ -641,9 +652,9 @@ class WorkbenchEngine:
         need = [p for p in prompts if (p,) + tag not in self._prompt_cache]
         if need:
             te_gb = self.driver.text_encoder_gb(self.te_path)
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()             # the last render's cached blocks are not in use
-            park = self.lowmem or _free_vram_gb() < te_gb + 2.0
+            empty_device_cache(self.device)
+            # On unified memory a CPU copy would compete with the same working set.
+            park = self.lowmem or (torch.device(self.device).type == "cuda" and _free_vram_gb() < te_gb + 2.0)
             if park:
                 self._park_dit("cpu")
             try:
@@ -666,7 +677,7 @@ class WorkbenchEngine:
                     self.driver.unload_text_encoder(te)
                     del te
                     gc.collect()
-                    torch.cuda.empty_cache()
+                    empty_device_cache(self.device)
             finally:
                 if park:
                     self._park_dit(self.device)
@@ -1353,8 +1364,7 @@ class WorkbenchEngine:
         self._invalidate_activation_cache()
         self._act_modules = None
         gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        empty_device_cache(self.device)
         try:
             from fizgig.utils.device import flush_reserved_vram, report_cuda_leak
             report_cuda_leak(f"{self.desc.key}-workbench-reset")
