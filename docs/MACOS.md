@@ -1,6 +1,6 @@
 # Fizgig Advanced for Apple Silicon
 
-This experimental port runs the local browser interface and uses PyTorch's Metal Performance Shaders (MPS) backend for **standard LoRA training on Anima Base v1.0 and SDXL**. The Mac version is based on [Fizgig Advanced's development branch](https://github.com/Murf-Code/Fizgig-Advanced/tree/2ef3ae73a40126af6a64c9280cae35dbaa78fadd). The public release and its Git update instructions do not include these local changes.
+This experimental port runs the local browser interface and uses PyTorch's Metal Performance Shaders (MPS) backend for **standard image LoRA training**. The Mac version is based on [Fizgig Advanced's development branch](https://github.com/Murf-Code/Fizgig-Advanced/tree/2ef3ae73a40126af6a64c9280cae35dbaa78fadd). The public release and its Git update instructions do not include these local changes.
 
 ## Install and open
 
@@ -15,6 +15,25 @@ This experimental port runs the local browser interface and uses PyTorch's Metal
 The first launch creates `venv`, downloads dependencies and checks a BF16 forward and backward pass on Metal. It opens your default browser on the local address shown in Terminal, usually `http://127.0.0.1:8081/`. Keep Terminal open. To stop Fizgig, finish or pause any training job, then press Control-C in Terminal. Closing the browser tab alone leaves the server running.
 
 On later launches, open **Fizgig.command** in Finder or repeat the Terminal command. For separate steps, use `python3.12 install_fizgig.py` and `./launch_fizgig_browser.sh`. Use `venv/bin/python fizgig.py --web` to serve without opening a tab.
+
+## Image models
+
+Use the matching **Model Paths** section in Preferences. The training and Studio menus offer these eight experimental profiles. The validation command accepts the keys in the second column.
+
+| Model | Key | Weights to select |
+|---|---|---|
+| [Anima Base v1.0](ANIMA.md) | `anima` | Base DiT, Qwen3 0.6B and Qwen-Image VAE |
+| [SDXL](SDXL.md) | `sdxl` | Single SDXL checkpoint with both CLIP encoders and VAE |
+| [Anima 2.9B](ANIMA.md) | `anima_29b` | 40-block DiT, same encoder and VAE as Base |
+| [Z-Image Turbo](ZIMAGE.md) | `zimage` | Turbo DiT, Qwen3 4B, FLUX.1 VAE and frozen Fizgig training adapter |
+| [Z-Image Base](ZIMAGE.md) | `zimage_base` | Base DiT, Qwen3 4B and FLUX.1 VAE |
+| [Flux 3 Image Klein](FLUX3.md) | `flux3` | Base DiT, Qwen3-VL 4B and FLUX.2 VAE |
+| [Qwen Image 2.1](QWEN_IMAGE.md) | `qwen_image21` | BF16 DiT, Qwen3-VL 8B, 2.1 RGBA VAE and frozen Fizgig v2 training adapter |
+| [MOSS-Image](MOSS_IMAGE.md) | `moss_image` | Base DiT, Qwen3.5 9B and FLUX.2 small VAE |
+
+Use BF16 diffusion models and text encoders. The frozen adapters for Z-Image Turbo and Qwen Image 2.1 are active during training by default. They stay out of previews and exported LoRAs. Each model generates previews from its own training weights. An image LoRA needs its matching base.
+
+**Validation status.** An earlier working copy passed full Anima Base and miniature SDXL checks on an M1 Pro. The six additional profiles have miniature Linux CPU results only. Full-size peak memory and speed on Metal remain unmeasured. Start with the [offline validation command](../LOCAL_VALIDATION.md) for your model.
 
 ## Use your existing Anima models
 
@@ -43,11 +62,13 @@ export FIZGIG_ANIMA_TOKENIZERS="$HOME/stable-diffusion/models/training/anima-bas
 HF_HUB_OFFLINE=1 bash Fizgig.command --anima-root "$HOME/stable-diffusion/models"
 ```
 
-Anima's split weights total about 5.6 GB. See [Anima's license details](ANIMA.md) before using these non-commercial weights.
+For Anima 2.9B, put `Anima-2.9B-preview-v1.safetensors` in the same `diffusion_models` directory. Both versions can share the tokenizers. Each version has separate Preferences entries.
+
+Anima Base's split weights total about 5.6 GB. See [Anima's license details](ANIMA.md) before using these non-commercial weights.
 
 ## Check your Mac before downloading a checkpoint
 
-For an offline Anima run with miniature models and local tokenizers, run `bash Fizgig.command --validate --family anima`. For the equivalent SDXL test, use `bash Fizgig.command --validate --family sdxl`. The [local validation guide](../LOCAL_VALIDATION.md) covers both full-size workflows. The following command runs the original shorter SDXL smoke test.
+For an offline Anima run with miniature models and local tokenizers, run `bash Fizgig.command --validate --family anima`. For the equivalent SDXL test, use `bash Fizgig.command --validate --family sdxl`. Substitute any model key from the table above. The [local validation guide](../LOCAL_VALIDATION.md) covers full-size workflows. The following command runs the original shorter SDXL smoke test.
 
 ```bash
 bash Fizgig.command --check
@@ -60,15 +81,17 @@ This also works as the first command after extraction. Once the dependencies are
 1. Choose **Anima Base v1.0** and verify all three files in **Preferences**. For **SDXL**, set **SDXL checkpoint** to a single SDXL `.safetensors` file and leave the VAE and text encoder overrides blank. The first SDXL run may need internet access for configuration and tokenizer files.
 2. On **Start**, choose a folder with a few images and matching caption files such as `photo.png` and `photo.txt`. Check them in Caption Workbench. Use a new output name.
 3. In **Training**, choose **Anima Character** and set alpha to 8 to follow the [M1 Pro reference run](../LOCAL_VALIDATION.md#separate-m1-pro-reference-run). The Character preset defaults to alpha 16. Keep rank 16, learning rate 0.0001, batch size 1 and 0.5 megapixels. A square input gives 704 × 704 training. For SDXL use **SDXL Standard** at rank 16, alpha 8. Set one epoch for this check. Add one prompt on **Samples** and use 512 × 512.
-4. Start training. Look for the Apple MPS message in the training log. After the epoch, check **Runs & outputs** for the exported LoRA. In Studio, select the same family and load that LoRA for a preview.
+4. For any of the six additional profiles, choose a matching Mac preset and start with one image per step at 0.25 megapixels. Keep the default frozen training adapter where offered.
+5. Start training. Look for the Apple MPS message in the training log. After the epoch, check **Runs & outputs** for the exported LoRA. In Studio, select the same family and load that LoRA for a preview.
 
 ## Memory and supported features
 
-- The CPU and GPU share physical memory. The sidebar reports system-wide unified RAM. A typical SDXL checkpoint alone occupies about 7 GB on disk. Keep additional space for Python packages, caches, checkpoints and saved states. Full-size memory use and speed on a Mac have not been measured.
+- The CPU and GPU share physical memory. The sidebar reports system-wide unified RAM. A typical SDXL checkpoint alone occupies about 7 GB on disk. Keep additional space for Python packages, caches, checkpoints and saved states. Qwen Image 2.1 and MOSS-Image each require about 30–34 GB of model files on disk before optional downloads. Disk size alone cannot predict peak memory.
 - If memory runs low, close other large apps, keep batch size at 1, try 0.25 megapixels and turn off sample generation. Leave PyTorch's memory limits in place. MPS can use CPU fallback for individual unsupported operations, which may be slower.
 - Training uses BF16 base weights, FP32 LoRA parameters and AdamW. The Mac presets disable block swapping, compilation and automatic recaptioning. The CUDA memory planner and automatic retries are skipped. A saved CUDA preset may require choosing a Mac preset before starting.
-- Anima Base and SDXL previews and Studio use the same MPS backend. Anima Turbo, alternate preview checkpoints and Anima 2.9B are unavailable on Mac. Caption editing and image preparation are available in the browser. Optional captioners can run on CPU. The LiteRT library for automatic photo masks targets macOS 15.2 or later. You can use existing masks or paint them manually if it fails to load.
-- Other training families, LoKR, sliders, full fine-tuning, quantized bases, 8-bit optimizers, video Studio and multi-GPU training are outside this version's supported Mac workflow.
+- The text encoder normally runs before the diffusion model loads. New prompts during training or in Studio can need both models at once. For Z-Image, Flux 3 and Qwen Image 2.1, the app streams encoder weights from memory-mapped files when space is tight. MOSS-Image reads layers from disk by default and runs its triangular solves and high-precision timestep calculations on CPU. Keep weights on a fast local drive. These choices can slow prompt changes.
+- Studio and training previews use MPS with the same base. Alternate preview checkpoints, preview acceleration LoRAs, edit pairs and reference images are unavailable. Caption editing and image preparation are available in the browser. Optional captioners can run on CPU. The LiteRT library for automatic photo masks targets macOS 15.2 or later. You can use existing masks or paint them manually if it fails to load.
+- Flux 2 Klein 9B, Fibo 2, Krea 2, Vimoo, ACE-Step and both MiniMax profiles remain outside Mac training. LoKR, sliders, full fine-tuning, quantized bases, 8-bit optimizers, video Studio and multi-GPU training are also unavailable.
 
 ## Troubleshooting and updates
 

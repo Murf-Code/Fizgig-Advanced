@@ -59,7 +59,7 @@ def main():
     vae = a.vae or prefs.get(d.pref_for("vae") or "", "")
     ok = True
     for repo, pats in d.helper_files:
-        if d.key == "anima":
+        if d.key in ("anima", "anima_29b"):
             from fizgig.anima.paths import tokenizer_root
             if tokenizer_root(te):
                 print("Anima Qwen and T5 tokenizers found locally")

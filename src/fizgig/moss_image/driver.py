@@ -151,10 +151,14 @@ class MOSSImageDriver(FamilyDriver):
         from fizgig.moss_image.embedder import MOSSTextEncoder, TOKENIZER_REPO, ensure_chat_template, from_file_wanted
         from transformers import AutoTokenizer
         tok = ensure_chat_template(self.from_pretrained(AutoTokenizer, TOKENIZER_REPO, subfolder="tokenizer"))
-        stream = free_vram_gb() < 18.0
-        # streamed on a computer without the RAM to hold it (16 / 24 GB): read from the file, a layer at a time
+        # Avoid holding the full 15 GB encoder beside the DiT in unified memory during previews.
+        if torch.device(device).type == "mps":
+            stream = from_file = from_file_wanted(unified_memory=True)
+        else:
+            stream = free_vram_gb() < 18.0
+            from_file = stream and from_file_wanted()
         return MOSSTextEncoder(path, device=device, stream=stream, tokenizer=tok,
-                               keep_in_ram=self.keep_text_encoder, from_file=stream and from_file_wanted())
+                               keep_in_ram=self.keep_text_encoder, from_file=from_file)
 
     def text_encoder_gb(self, path):
         """The language model alone once it has loaded (the file also holds the vision tower and heads)."""
@@ -169,7 +173,8 @@ class MOSSImageDriver(FamilyDriver):
         """The shared text cache, with the dataset's captions in large groups so a streamed encoder moves each layer
         to the GPU once per group rather than once per 8 captions."""
         if stage == "text" and args.batch_size is None:
-            args.batch_size = 4096
+            # Bound a Mac batch's returned states to 1 GiB even at 4096 tokens per caption.
+            args.batch_size = 32 if torch.device(device).type == "mps" else 4096
         return False
 
     def unload_text_encoder(self, te):

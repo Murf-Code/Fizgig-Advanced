@@ -27,8 +27,9 @@ def tokenizer_pair(folder):
         )
 
 
-def prepare_anima(stack, root):
-    files = split_paths(root)
+def prepare_anima(stack, root, family="anima"):
+    from fizgig.families.registry import get
+    files = split_paths(root, family)
     for path in files.values():
         path.parent.mkdir(parents=True, exist_ok=True)
     tokenizers = root / "training/anima-base-v1.0"
@@ -38,11 +39,11 @@ def prepare_anima(stack, root):
                   num_attention_heads=4, num_key_value_heads=2, head_dim=32)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(2026)
-        dit = tiny_dit("cpu")
-        save_file({"net." + k: v for k, v in dit.state_dict().items() if "pos_embedder" not in k}, files["anima_dit"])
+        dit = tiny_dit("cpu", get(family).n_blocks)
+        save_file({"net." + k: v for k, v in dit.state_dict().items() if "pos_embedder" not in k}, files[f"{family}_dit"])
         qwen = Qwen3Model(Qwen3Config(**config)).bfloat16()
-        save_file({"model." + k: v for k, v in qwen.state_dict().items()}, files["anima_text_encoder"])
-        save_file(tiny_vae("cpu").state_dict(), files["anima_vae"])
+        save_file({"model." + k: v for k, v in qwen.state_dict().items()}, files[f"{family}_text_encoder"])
+        save_file(tiny_vae("cpu").state_dict(), files[f"{family}_vae"])
     stack.enter_context(patch.object(model, "Anima", create_dit))
     stack.enter_context(patch.object(driver, "QWEN3_06B", config))
     stack.enter_context(patch.object(driver, "QWEN_PAD", 0))

@@ -10,6 +10,8 @@ Schedule: t from 1 (noise) to 0 (clean), shifted by alpha (6.93 in the reference
 Base: Euler on the velocity, CFG on a two-sample pack [unconditional, conditional] (unconditional = the empty prompt).
 Distilled: a flow map - each step jumps to the next time, told the target time, no CFG.
 """
+from contextlib import nullcontext
+
 import torch
 
 from fizgig.flux3.model import IN_CHANNELS, MODES, Packed
@@ -17,6 +19,11 @@ from fizgig.flux3.model import IN_CHANNELS, MODES, Packed
 ALPHA = 6.93                  # pipeline.py Pipeline.generate default
 IMAGE_ROPE_SCALE = 0.5        # pipeline.py
 DOWNSAMPLING_RATIO = 16
+
+
+def model_autocast(device):
+    """Keep FP32 latents for updates and use BF16 for the DiT projections."""
+    return torch.autocast(device.type, dtype=torch.bfloat16) if device.type in ("cuda", "mps") else nullcontext()
 
 
 def schedule(steps: int, alpha: float = ALPHA) -> torch.Tensor:
@@ -116,7 +123,7 @@ def sample(dit, txt, height, width, *, steps, seed, cfg=1.0, neg_txt=None, noise
     text = [text_item(neg_txt, device), text_item(txt, device)] if use_cfg else [text_item(txt, device)]
     packed = pack([[t, cond, (x, ids)] for t in text])
     n = len(sched) - 1
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=x.is_cuda):
+    with model_autocast(device):
         for step in range(n):
             if on_step is not None:
                 on_step(step, n)

@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-**Apple Silicon** users should follow the [Mac setup guide](MACOS.md) for split model files, local tokenizers and standard LoRA training on Anima Base v1.0. The other training modes, Turbo options and GPU estimates below cover the CUDA and ROCm versions.
+**Apple Silicon** users should follow the [Mac setup guide](MACOS.md) for split model files, local tokenizers and standard LoRA training on Anima Base v1.0 and Anima 2.9B. The other training modes, Turbo options and GPU estimates below cover the CUDA and ROCm versions.
 
 Anima is CircleStone Labs' 2B model for anime and illustration. Fizgig trains it on **Anima Base v1.0**: LoRAs, LoKRs and slider LoRAs from an 8 GB card, and full fine-tunes from 8 GB too. Every workbench tool works on it: Studio, LoRA Royale, the Profiler and Extract. Saved LoRAs load in ComfyUI's standard LoRA loader.
 

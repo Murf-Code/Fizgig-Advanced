@@ -12,6 +12,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
+PRESET_RANKS = {
+    "anima": [16, 16, 32], "sdxl": [16, 32], "anima_29b": [16, 16, 32],
+    "zimage": [8, 16, 16], "zimage_base": [8, 16, 16], "flux3": [16, 16, 32],
+    "qwen_image21": [8, 8, 16, 16], "moss_image": [16, 16, 32, 32],
+}
 
 
 def require(condition, message):
@@ -47,44 +52,61 @@ def check_server(proc, port, images, split):
     require(token and "<title>Fizgig" in page, "Missing Fizgig page or session token")
     headers["X-Fizgig-Token"] = token.group(1)
     schema = request("/api/schema")
-    require(schema["mps"] and schema["order"] == ["anima", "sdxl"], "Expected the Mac training models")
+    require(schema["mps"] and schema["order"] == list(PRESET_RANKS), "Expected the Mac training models")
     models = request("/api/prefs")["models"]
     require(all(models[k] == str(path) for k, path in split.items()), "Local Anima split files not detected")
     # Plan commands only. Placeholder model files and a copy of the app icon suffice.
     (images / "icon.png").write_bytes(request("/icon-512.png"))
     (images / "icon.txt").write_text("Fizgig icon")
-    for family, ranks in (("anima", [16, 16, 32]), ("sdxl", [16, 32])):
-        form = next(f["form"] for f in schema["families"] if f["key"] == family)
-        check_plan(request, family, form, ranks, images, split)
+    studio = request("/api/studio/families")["families"]
+    require([f["key"] for f in studio] == schema["order"], "Studio and training model lists differ")
+    for family, ranks in PRESET_RANKS.items():
+        desc = next(f for f in schema["families"] if f["key"] == family)
+        paths = {}
+        for file in desc["model_files"]:
+            if file["required"] or file["role"] == "training_adapter":
+                key = file["pref_key"]
+                path = split.get(key, images.parent / f"{key}.safetensors")
+                path.touch()
+                paths[key] = str(path)
+        request("/api/prefs", {"changes": paths})
+        prefs = request("/api/prefs")["models"]
+        require(all(prefs[k] == path for k, path in paths.items()), f"{family} failed to save model paths")
+        check_plan(request, family, desc["form"], ranks, images, paths)
+        layout = request(f"/api/studio/layout?family={family}")
+        require(layout["key"] == family and layout["size"] == "512" and not layout["reference_kind"]
+                and not layout["dit_fast"] and not layout["turbo_preview"], f"Unexpected {family} Studio settings")
+    blocked = request("/api/plan", {"family": "krea2", "values": {}, "image_folder": str(images)})
+    require(not blocked["stages"] and any("MPS" in p for p in blocked["problems"]), "Expected Krea 2 rejection")
     stats = request("/api/stats")
     require(stats["unified_memory"] and "MPS" in stats["device_name"] and stats["ram"][1] > 0
             and stats["vram"] == [0, 0], "Expected unified RAM in device stats")
 
 
-def check_plan(request, family, form, ranks, images, split):
+def check_plan(request, family, form, ranks, images, paths):
     defaults = {r["key"]: r["default"] for s in form["sections"] for r in s["rows"]}
     presets = request(f"/api/presets?family={family}")["builtin"]
     require(presets == [p["name"] for p in form["presets"]] and len(presets) == len(ranks), f"{family} presets differ")
-    for name, rank in zip(reversed(presets), reversed(ranks)):  # plan with the default rank 16
+    for name, rank in zip(presets, ranks):
         values = request("/api/preset", {"family": family, "name": name, "values": defaults})["values"]
         require(int(values["NETWORK_DIM"]) == rank and values["OPTIMIZER_TYPE"] == "adamw"
                 and values["BATCH_SIZE"] == "1", f"Wrong defaults for {name}")
         state = request("/api/form/state", {"family": family, "values": values})
         require(state["kind"] == "standard" and state["vram_plan"]["unavailable"], "Unexpected CUDA planner")
 
-    payload = {"family": family, "values": values, "image_folder": str(images)}
-    plan = request("/api/plan", payload)
-    require(not plan["problems"] and plan["stages"], f"{family} plan failed: {plan['problems']}")
-    command = plan["stages"][-1]["cmd"]
-    for option, value in (("--precision", "bf16"), ("--optimizer_type", "adamw"), ("--compile_blocks", "off")):
-        require(command[command.index(option) + 1] == value, f"Unexpected {option}")
-    if family == "anima":
-        for flag, key in (("--dit", "anima_dit"), ("--vae", "anima_vae"), ("--text_encoder", "anima_text_encoder")):
-            require(command[command.index(flag) + 1] == str(split[key]), f"Incorrect path for {key}")
-        require("--speed_lora" not in command and "--preview_checkpoint" not in command, "Expected Base previews")
-        for stage, key in (("latents", "anima_vae"), ("text", "anima_text_encoder")):
-            cache = next(s["cmd"] for s in plan["stages"] if stage in s["cmd"])
-            require(cache[cache.index("--model") + 1] == str(split[key]), f"Incorrect cache file for {stage}")
+        payload = {"family": family, "values": values, "image_folder": str(images)}
+        plan = request("/api/plan", payload)
+        require(not plan["problems"] and plan["stages"], f"{family} plan failed: {plan['problems']}")
+        command = plan["stages"][-1]["cmd"]
+        for option, value in (("--precision", "bf16"), ("--optimizer_type", "adamw"), ("--compile_blocks", "off")):
+            require(command[command.index(option) + 1] == value, f"Unexpected {option}")
+        require(all(path in command for path in paths.values()), f"{family} missing training model or adapter")
+        require(not {"--speed_lora", "--preview_checkpoint", "--preview_int8", "--look_lora"} & set(command),
+                f"Unexpected {family} preview override")
+        if family == "anima":
+            for stage, key in (("latents", "anima_vae"), ("text", "anima_text_encoder")):
+                cache = next(s["cmd"] for s in plan["stages"] if stage in s["cmd"])
+                require(cache[cache.index("--model") + 1] == paths[key], f"Incorrect cache file for {stage}")
     values["OPTIMIZER_TYPE"] = "adamw8bit"
     blocked = request("/api/plan", payload)
     require(not blocked["stages"] and any("AdamW" in issue for issue in blocked["problems"]),
@@ -96,8 +118,6 @@ def main():
         profile = Path(temp)
         images = profile / "Test images"
         images.mkdir()
-        checkpoint = profile / "example.safetensors"
-        checkpoint.touch()
         models = profile / "Mac models"
         split = {"anima_dit": models / "diffusion_models/anima-base-v1.0.safetensors",
                  "anima_text_encoder": models / "text_encoders/qwen_3_06b_base.safetensors",
@@ -105,7 +125,7 @@ def main():
         for path in split.values():
             path.parent.mkdir(parents=True)
             path.touch()
-        prefs = {"update_check": "0", "lan_discovery": "0", "sdxl_checkpoint": str(checkpoint),
+        prefs = {"update_check": "0", "lan_discovery": "0",
                  "lora_output_dir": str(profile / "exports"), "cache_dir": str(profile / "cache")}
         (profile / "prefs.json").write_text(json.dumps(prefs))
         env = {k: v for k, v in os.environ.items() if not k.startswith("FIZGIG_")}
@@ -126,7 +146,8 @@ def main():
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-    print("HTTP checks passed for Anima split models, SDXL, presets, planning, optimizer rejection and unified RAM.")
+    print("HTTP checks passed for presets, model paths, planning, Studio, MPS restrictions and unified RAM.")
+    print("Models checked:", ", ".join(PRESET_RANKS))
     print("Safari rendering and Metal execution require separate checks.")
 
 

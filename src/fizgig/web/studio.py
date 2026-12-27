@@ -501,7 +501,8 @@ def load(desc, primary, donor, kw, settings, status, turbo, canvas=None, studio_
                     return
                 _S["status"] = status
             _send({"cmd": "load", "family": desc.key, "plan": kw, "primary": primary, "donor": donor or "",
-                   "turbo": bool(turbo), "preview_settings": settings, "status": status, "canvas": canvas}, proc=proc)
+                   "turbo": bool(turbo) and not mps_requested(), "preview_settings": settings,
+                   "status": status, "canvas": canvas}, proc=proc)
         except Exception as e:
             with _lock:
                 if current():
@@ -560,7 +561,7 @@ def donor(path):
 def settings(turbo=None, preview_settings=None, render_options=None):
     c = {"cmd": "settings"}
     if turbo is not None:
-        c["turbo"] = bool(turbo)
+        c["turbo"] = bool(turbo) and not mps_requested()
     if preview_settings is not None:
         c["preview_settings"] = preview_settings
     if render_options is not None:
@@ -569,6 +570,8 @@ def settings(turbo=None, preview_settings=None, render_options=None):
 
 
 def render(state, extra=None, *, worker=None):
+    if mps_requested() and state.get("ref_image_path"):
+        raise ValueError("Apple MPS Studio previews do not support reference images.")
     extra = dict(extra or {})
     setup = extra.pop("_setup", None)
     """Render this slider state: now if nothing renders, else it waits (replacing any older wait) and the render
@@ -1101,7 +1104,7 @@ def plan_video(desc, prefs, pref_path, checkpoint="", base="", refmod=False):
     problems = [f"{labels.get(r, r)} isn't set (or isn't where Preferences says). Set it on the Preferences tab."
                 for r in roles if not path(r) or not os.path.exists(path(r))]
     if mps_requested():
-        problems.append("Video Studio is unavailable on Apple MPS. Use Anima Base or SDXL in Studio.")
+        problems.append("Video Studio is unavailable on Apple MPS. Choose a still image model in Studio.")
     sp = desc.preview_speed()
     turbo = path("speed_lora") or (look(sp.pref_key) if sp is not None and sp.pref_key else "")
     cache = look("cache_dir")

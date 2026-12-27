@@ -1214,7 +1214,7 @@ def _refmod_post(what, b):
 
 def _files_family(key):
     """The family whose files a model runs on: RefMod runs on MiniMax H3's."""
-    return get_family("minimax" if key == refmod.KEY else key)
+    return macos.browser_family(get_family("minimax" if key == refmod.KEY else key))
 
 
 def _refmod_plan(values, image_folder):
@@ -1332,7 +1332,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         if mps_requested():
             raise ValueError("RefMod training is unavailable on Apple MPS.")
         return _refmod_plan(values, image_folder)
-    desc = macos.browser_family(get_family(family_key))
+    desc = macos.browser_family(get_family(family_key), planning=True)
     if desc is None:
         raise ValueError(f"Unknown family: {family_key}")
     prefs = load_prefs()

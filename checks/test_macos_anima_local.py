@@ -77,6 +77,7 @@ def test_local_pair_precedes_hub(monkeypatch, tmp_path):
     tok, t5 = driver._tokenizers()
     monkeypatch.setattr(trigger_check, "_TOK", {})
     assert trigger_check.fast_tokenizer("anima")("green").input_ids == [4]
+    assert trigger_check.fast_tokenizer("anima_29b")("green").input_ids == [4]
     assert tok("green").input_ids == [4]
     assert t5("green").input_ids == [5, 1]
     monkeypatch.delenv("FIZGIG_ANIMA_TOKENIZERS")
@@ -129,3 +130,43 @@ def test_anima_browser_commands_execute(tmp_path, monkeypatch):
         assert all(torch.isfinite(t).all() for t in weights.values())
         assert sum(k.endswith("lora_up.weight") and bool(t.any()) for k, t in weights.items()) > 0
         assert list((out / "sample").glob("*.png"))
+
+
+@pytest.mark.parametrize("family,adapter", [
+    ("anima_29b", False), ("zimage", True), ("zimage_base", False),
+    ("flux3", False), ("qwen_image21", True), ("moss_image", False),
+])
+def test_full_image_validation_paths(family, adapter, tmp_path, monkeypatch):
+    args = ["macos_e2e.py", "--family", family, "--output", str(tmp_path)]
+    if family == "anima_29b":
+        files = paths.split_paths(tmp_path, family)
+        args.extend(["--anima-root", str(tmp_path), "--tokenizers", str(tmp_path)])
+        tokenizer_pair(tmp_path)
+        assert files["anima_29b_dit"].name == "Anima-2.9B-preview-v1.safetensors"
+    else:
+        files = {key: tmp_path / f"{key}.safetensors" for key in ("dit", "text_encoder", "vae")}
+        if adapter:
+            files["training_adapter"] = tmp_path / "adapter.safetensors"
+        for key, path in files.items():
+            args.extend(["--" + key.replace("_", "-"), str(path)])
+    for path in files.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    monkeypatch.setattr(sys, "argv", args)
+
+    def inspect_settings(root, selected, target, report, stage):
+        assert selected == {key: str(path) for key, path in files.items()}
+        assert report["family"] == family and report["training_side"] == 512
+        assert target == "mps" and report["mps_fallback"] == "0"
+        raise StopIteration
+
+    monkeypatch.setattr(macos_e2e, "run", inspect_settings)
+    with patch.dict(os.environ):
+        os.environ.pop("PYTORCH_ENABLE_MPS_FALLBACK", None)
+        with pytest.raises(StopIteration):
+            macos_e2e.main()
+        if adapter:
+            del args[-2:]
+            with pytest.raises(SystemExit) as err:
+                macos_e2e.main()
+            assert err.value.code == 2

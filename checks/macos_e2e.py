@@ -120,7 +120,7 @@ def check_state(output, epoch, target):
     return state
 
 
-def compare_runs(first, resumed):
+def compare_runs(first, resumed, up):
     import torch
     from PIL import Image
     from safetensors.torch import load_file
@@ -136,7 +136,7 @@ def compare_runs(first, resumed):
         entries = [json.loads(s) for s in log.read_text().splitlines()]
         losses.append(next(e["v"] for e in entries if e.get("k") == "val" and e["s"] == 2))
         with Image.open(next((output / "sample").glob("validation_e000002_*.png"))) as image:
-            previews.append((image.size, image.convert("RGB").tobytes()))
+            previews.append((image.size, image.convert("RGBA").tobytes()))
     opt_a, opt_b = (
         torch.load(state / "optimizer.pt", weights_only=True, map_location="cpu")["state"] for state in final
     )
@@ -153,7 +153,7 @@ def compare_runs(first, resumed):
             "Nonfinite LoRA tensor",
         )
         require(
-            any(t.any() for k, t in model.items() if k.endswith("lora_up.weight")),
+            any(t.any() for k, t in model.items() if k.endswith(f".{up}.weight")),
             "No LoRA update",
         )
     peak = max(float((a[k].float() - b[k].float()).abs().max()) for k in a)
@@ -191,6 +191,11 @@ def run(root, files, target, report, stage):
     stage("Web server")
     subprocess.run([sys.executable, str(ROOT / "checks/macos_web_e2e.py")], check=True)
     from fizgig.families import cache, train
+    from fizgig.families.registry import get
+
+    desc = get(family)
+    driver = type(desc.load_driver())
+    anima = family in ("anima", "anima_29b")
     if family == "sdxl":
         stage("SDXL smoke")
         subprocess.run(
@@ -199,40 +204,68 @@ def run(root, files, target, report, stage):
         )
         from fizgig.sdxl.driver import SDXLDriver
         owner, method = SDXLDriver, "_unet"
-    else:
+    elif anima:
         from fizgig.anima.model import Anima
         owner, method = Anima, "forward_mini_train_dit"
 
     config = dataset(root, report["training_side"], report["batch_size"])
     checks = {"training": 0, "inference": 0}
     report["unet_calls" if family == "sdxl" else "dit_calls"] = checks
-    original = getattr(owner, method)
 
-    def observed_forward(self, *args, **kwargs):
-        dit, x = (self, args[0]) if family == "anima" else args[:2]
+    def observe(dit, x):
+        if family == "flux3":
+            x = x.data["image"]
+        elif isinstance(x, list):  # Z-Image
+            x = x[0]
         require(
             next(dit.parameters()).device.type == x.device.type == target,
             "Unexpected training or inference device",
         )
         checks["training" if torch.is_grad_enabled() else "inference"] += 1
-        return original(self, *args, **kwargs)
 
     with ExitStack() as stack:
         if target == "cpu":
             stack.enter_context(patch.object(train, "default_device", return_value="cpu"))
             stack.enter_context(patch.object(cache, "default_device", return_value="cpu"))
-        if family == "anima":
+        if anima:
             if tiny:
                 stage("Prepare miniature split files")
                 from macos_anima_fixture import prepare_anima
-                files, folder = prepare_anima(stack, root / "models")
+                files, folder = prepare_anima(stack, root / "models", family)
                 os.environ["FIZGIG_ANIMA_TOKENIZERS"] = str(folder)
-            checkpoint, te, vae = (files[k] for k in ("anima_dit", "anima_text_encoder", "anima_vae"))
-        else:
+            checkpoint, te, vae = (files[f"{family}_{role}"] for role in ("dit", "text_encoder", "vae"))
+        elif family == "sdxl":
             if tiny:
                 use_tiny_models(stack, SDXLDriver)
             checkpoint = te = vae = files.get("sdxl_checkpoint", "tiny")
-        stack.enter_context(patch.object(owner, method, observed_forward))
+        else:
+            if tiny:
+                from macos_image_fixture import prepare_image, training_adapter
+                prepare_image(stack, family, driver, target)
+                report["text_features"] = "fixed"
+                if desc.training_adapter:
+                    files["training_adapter"] = training_adapter(desc, root)
+            checkpoint, te, vae = (files.get(k, "tiny") for k in ("dit", "text_encoder", "vae"))
+
+        report["training_adapter"] = bool(files.get("training_adapter"))
+        if anima or family == "sdxl":
+            original = getattr(owner, method)
+
+            def observed_forward(self, *args, **kwargs):
+                dit, x = (self, args[0]) if anima else args[:2]
+                observe(dit, x)
+                return original(self, *args, **kwargs)
+
+            stack.enter_context(patch.object(owner, method, observed_forward))
+        else:
+            load = driver.load_dit
+
+            def observed_load(self, path, device):
+                dit = load(self, path, device)
+                dit.register_forward_pre_hook(lambda mod, args: observe(mod, args[0]))
+                return dit
+
+            stack.enter_context(patch.object(driver, "load_dit", observed_load))
         for kind in ("latents", "text"):
             stage("Cache " + kind)
             with patch.object(
@@ -261,6 +294,7 @@ def run(root, files, target, report, stage):
             "validation_loss": True,
             "validation_timesteps": 1,
             "validation_images": 1,
+            "training_adapter": files.get("training_adapter"),
             "te_path": te,
             "vae_path": vae,
             "sample_prompts": ["green"],
@@ -292,7 +326,7 @@ def run(root, files, target, report, stage):
                 torch.mps.synchronize()
                 torch.mps.empty_cache()
         stage("Compare exported weights")
-        report["resume"] = compare_runs(first, resumed)
+        report["resume"] = compare_runs(first, resumed, desc.lora.up)
         stage("Reload exported LoRA")
         from macos_lora_reload import verify_reload
 
@@ -302,13 +336,19 @@ def run(root, files, target, report, stage):
 
 
 def main():
+    # Fizgig sets the fallback policy at import time. Validate on Metal unless explicitly overridden.
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "0")
+    from fizgig.families.macos import SUPPORTED_FAMILIES
+    from fizgig.families.registry import get
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--family", choices=("sdxl", "anima"), help="Without weights, run a tiny offline test.")
+    parser.add_argument("--family", choices=SUPPORTED_FAMILIES, help="Without weights, run a tiny offline test.")
     parser.add_argument("--checkpoint", type=Path, help="Use a full local SDXL .safetensors checkpoint.")
     parser.add_argument("--anima-root", type=Path, help="Local Anima models directory containing the split weights.")
-    parser.add_argument("--dit", type=Path, help="Anima Base v1.0 DiT file")
-    parser.add_argument("--text-encoder", type=Path, help="Qwen3 0.6B base file")
-    parser.add_argument("--vae", type=Path, help="Qwen-Image VAE file")
+    parser.add_argument("--dit", type=Path, help="Local BF16 diffusion model")
+    parser.add_argument("--text-encoder", type=Path, help="Local BF16 text encoder")
+    parser.add_argument("--vae", type=Path, help="Local VAE")
+    parser.add_argument("--training-adapter", type=Path, help="Frozen adapter for Z-Image Turbo or Qwen Image 2.1")
     parser.add_argument("--tokenizers", type=Path, help="Directory with tokenizer/ and t5_tokenizer/")
     parser.add_argument("--output", type=Path, default=ROOT / "user_data" / "validation")
     parser.add_argument(
@@ -317,21 +357,33 @@ def main():
         help="Linux development check with tiny models only.",
     )
     args = parser.parse_args()
-    anima = any((args.anima_root, args.dit, args.text_encoder, args.vae, args.tokenizers))
-    family = args.family or ("anima" if anima else "sdxl")
-    if args.cpu_control and (args.checkpoint or anima or sys.platform != "linux"):
+    split = any((args.anima_root, args.dit, args.text_encoder, args.vae, args.tokenizers, args.training_adapter))
+    family = args.family or ("anima" if split else "sdxl")
+    anima = family in ("anima", "anima_29b")
+    if args.cpu_control and (args.checkpoint or split or sys.platform != "linux"):
         parser.error("CPU control is reserved for tiny Linux tests.")
-    if (args.checkpoint and family != "sdxl") or (anima and family != "anima"):
-        parser.error("Use --checkpoint for SDXL or --anima-root for Anima.")
+    if (args.checkpoint and family != "sdxl") or (split and family == "sdxl"):
+        parser.error("Use --checkpoint only for SDXL, split files for the other families.")
+    if (args.anima_root or args.tokenizers) and not anima:
+        parser.error("--anima-root and --tokenizers are only for the two Anima models.")
+    if args.training_adapter and not get(family).training_adapter:
+        parser.error("--training-adapter is only for Z-Image Turbo and Qwen Image 2.1.")
     files = {"sdxl_checkpoint": args.checkpoint} if args.checkpoint else {}
-    if anima:
-        # Set the M1 Pro reference default before even the first Fizgig import.
-        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "0")
+    if split and not anima:
+        if not all((args.dit, args.text_encoder, args.vae)):
+            parser.error("Provide all three of --dit, --text-encoder and --vae.")
+        files = {"dit": args.dit, "text_encoder": args.text_encoder, "vae": args.vae}
+        if get(family).training_adapter:
+            if not args.training_adapter:
+                parser.error(f"Provide --training-adapter for full {family} validation.")
+            files["training_adapter"] = args.training_adapter
+    if split and anima:
         from fizgig.anima.paths import split_paths, tokenizer_root
         if args.anima_root:
-            files = split_paths(args.anima_root)
+            files = split_paths(args.anima_root, family)
             os.environ["FIZGIG_ANIMA_MODELS"] = str(args.anima_root.expanduser().resolve())
-        for key, value in (("anima_dit", args.dit), ("anima_text_encoder", args.text_encoder), ("anima_vae", args.vae)):
+        for role in ("dit", "text_encoder", "vae"):
+            key, value = f"{family}_{role}", getattr(args, role)
             if value:
                 files[key] = value
             if key not in files:
@@ -339,7 +391,7 @@ def main():
         if args.tokenizers:
             os.environ["FIZGIG_ANIMA_TOKENIZERS"] = str(args.tokenizers.expanduser().resolve())
         try:
-            folder = tokenizer_root(files["anima_text_encoder"])
+            folder = tokenizer_root(files[f"{family}_text_encoder"])
         except FileNotFoundError as exc:
             parser.error(str(exc))
         if not folder:
@@ -354,7 +406,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix=family + "-", dir=args.output.resolve()))
     os.environ["FIZGIG_USER_DATA"] = str(root / "settings")
     os.environ["FIZGIG_GPU_BACKEND"] = "mps"
-    if not args.checkpoint:
+    if not files or anima:
         os.environ["HF_HUB_OFFLINE"] = "1"
     report = {
         "platform": platform.system(),
@@ -364,7 +416,7 @@ def main():
         "target": target,
         "family": family,
         "model": "full" if files else "tiny",
-        "training_side": 704 if files else 64,
+        "training_side": (704 if family in ("anima", "sdxl") else 512) if files else 64,
         "batch_size": 1,
         "training": training_settings(tiny=not files),
         "mps_fallback": os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK", "1") if target == "mps" else None,

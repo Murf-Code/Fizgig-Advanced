@@ -21,13 +21,15 @@ def verify_reload(checkpoint: str, lora: str, device: str, out_dir: Path, *, fam
     seed = 42
     weights = load_file(lora)
     require_finite_tensors(weights.items(), f"exported {family} LoRA")
-    expected = sum(key.endswith(".lora_up.weight") for key in weights)
-    if not expected or expected != sum(key.endswith(".lora_down.weight") for key in weights):
+    desc = get(family)
+    expected = sum(key.endswith(f".{desc.lora.up}.weight") for key in weights)
+    if not expected or expected != sum(key.endswith(f".{desc.lora.down}.weight") for key in weights):
         raise RuntimeError(f"Missing or incomplete {family} LoRA weight pairs")
     del weights
 
     # Release each component before loading the next to conserve unified memory.
-    driver = get(family).load_driver()
+    driver = desc.load_driver()
+    driver.set_options({})
     te = driver.load_text_encoder(text_encoder or checkpoint, device)
     try:
         cond, neg = driver.encode_text(te, ["green", "red"])
@@ -43,9 +45,11 @@ def verify_reload(checkpoint: str, lora: str, device: str, out_dir: Path, *, fam
     latents = {}
     for label in ("base", "adapted"):
         net.set_enabled("export", label == "adapted")
-        z = driver.generate(unet, cond, size, size, steps=steps, seed=seed, cfg=3, neg_cond=neg)
+        z = driver.generate(unet, cond, size, size, steps=steps, seed=seed, cfg=desc.preview_cfg, neg_cond=neg)
         require_finite(z, f"{label} preview latents")
         latents[label] = z.float().cpu()
+    if tiny and torch.equal(latents["base"], latents["adapted"]):
+        raise RuntimeError(f"Reloaded {family} LoRA had no effect on the miniature model's latents")
     del net, unet, z
     empty_device_cache(device)
 
@@ -59,7 +63,7 @@ def verify_reload(checkpoint: str, lora: str, device: str, out_dir: Path, *, fam
             image = driver.decode(vae, z, size, size)
             if image.size != (size, size):
                 raise RuntimeError(f"Unexpected {label} preview size {image.size}")
-            pixels[label] = np.asarray(image, dtype=np.int16)
+            pixels[label] = np.asarray(image.convert("RGBA"), dtype=np.int16)
             image.save(out_dir / f"{label}.png")
     finally:
         hook.remove()

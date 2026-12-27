@@ -1,6 +1,6 @@
 ## Fizgig Advanced 1.7
 
-**Apple Silicon Macs** can train standard LoRAs with **Anima Base v1.0** and **SDXL** in this experimental version. On macOS 14+ with Python 3.12, open Terminal in this folder and run `bash Fizgig.command`. For an existing Anima installation, use `bash Fizgig.command --anima-root /path/to/models`. [Mac setup and limitations](docs/MACOS.md)
+**Apple Silicon Macs** have experimental image LoRA support for Anima Base v1.0, Anima 2.9B, SDXL, Z-Image Turbo and Base, Flux 3 Image Klein, Qwen Image 2.1 and MOSS-Image. On macOS 14+ with Python 3.12, open Terminal in this folder and run `bash Fizgig.command`. For an existing Anima installation, use `bash Fizgig.command --anima-root /path/to/models`. [Mac setup and limitations](docs/MACOS.md)
 
 Fizgig Advanced builds on [shootthesound/Fizgig](https://github.com/shootthesound/Fizgig), with added training, dataset and Studio tools. **Version 1.7** introduces **Caption Workbench**, live image/caption re-caching, visual per-image training-loss statuses, Krea 2 Text-fusion calibration and experimental block-based model blending. It builds on the Fizgig v9.7.6 base used for Advanced 1.6, with selected newer upstream 9.8.x features and fixes.
 
@@ -139,7 +139,7 @@ https://github.com/user-attachments/assets/2db82d0d-e7ed-4f60-a79c-d2ac1f4984ac
 
 ## Supported models
 
-The table below describes the CUDA and ROCm versions. Local training on Apple Silicon covers standard Anima Base v1.0 and SDXL LoRAs with BF16 and AdamW.
+The table below describes the CUDA and ROCm versions. The [Apple Silicon model list](docs/MACOS.md#image-models) covers standard image LoRAs with BF16 and AdamW. The six newer profiles still need native Metal validation.
 
 | Model | Trains on | LoRA | LoKR | Slider / Edit LoRA | Full fine-tune | Smallest card | Guide |
 |---|---|---|---|---|---|---|---|

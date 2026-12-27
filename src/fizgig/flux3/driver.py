@@ -42,7 +42,8 @@ class Flux3Driver(FamilyDriver):
         INT8 weights (about 4.5 GB)."""
         from fizgig.families.quant import free_vram_gb
         from fizgig.flux3.embedder import Flux3TextEncoder
-        return Flux3TextEncoder(path, device=device, int8=free_vram_gb() < 11.0)
+        int8 = torch.device(device).type != "mps" and free_vram_gb() < 11.0
+        return Flux3TextEncoder(path, device=device, int8=int8)
 
     def unload_text_encoder(self, te):
         te.unload()
@@ -186,7 +187,7 @@ class Flux3Driver(FamilyDriver):
             ids = ids.index_select(0, keep.to(ids.device))
         packed = S.pack([[S.text_item(cond["tokens"], device), ref, (xt, ids)]])
         packed.timesteps["image"].fill_(t)
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=xt.is_cuda):
+        with S.model_autocast(device):
             if dit.flow_map:   # a distilled DiT predicts the jump to a target time; training uses the Base
                 raise RuntimeError("Flux 3 trains on the Base checkpoint, not the distilled one")
             return dit(packed)
@@ -276,7 +277,7 @@ class Flux3Driver(FamilyDriver):
                          for c, xt in zip(cond["items"], xts)])
         for (a, b), (t, _) in zip(packed.mode_indices["image"], ts):
             packed.timesteps["image"][a:b] = t
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=latents.is_cuda):
+        with S.model_autocast(device):
             if dit.flow_map:
                 raise RuntimeError("Flux 3 trains on the Base checkpoint, not the distilled one")
             pred = dit(packed)

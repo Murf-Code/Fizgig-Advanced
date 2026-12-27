@@ -23,7 +23,11 @@ QWEN21_CONFIG = dict(patch_size=1, in_channels=64, out_channels=64, num_layers=3
 
 
 def apply_rotary_emb_complex(x: torch.Tensor, freqs_cis: torch.Tensor) -> torch.Tensor:
-    """x [B, S, H, D]; freqs_cis complex [S, D/2], or [B, S, D/2] (a batch whose captions differ in length)."""
+    """x [B, S, H, D]; rotations [S, D/2] or [B, S, D/2], with a real/imaginary pair per entry on MPS."""
+    if not freqs_cis.is_complex():
+        cos, sin = freqs_cis.unsqueeze(-3).unbind(-1)
+        a, b = x.float().unflatten(-1, (-1, 2)).unbind(-1)
+        return torch.stack((a * cos - b * sin, a * sin + b * cos), -1).flatten(-2).type_as(x)
     x_c = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
     return torch.view_as_real(x_c * freqs_cis.unsqueeze(-2 if freqs_cis.dim() == 3 else 1)).flatten(3).type_as(x)
 
@@ -176,6 +180,8 @@ def _sdpa(q, k, v, mask=None):
     workbench render takes comfy-kitchen's INT8 kernel where no mask excludes a token (fizgig/modules/int8_attention)."""
     from fizgig.modules import int8_attention as _i8a
     qt, kt, vt = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+    if q.device.type == "mps":
+        return F.scaled_dot_product_attention(qt, kt, vt, attn_mask=mask).transpose(1, 2)
     out = _i8a.attend(qt, kt, vt, mask)
     if out is None:
         if mask is not None:
@@ -279,6 +285,10 @@ class Rope3D(nn.Module):
         """text_valid: optional [joint_len] weights (1 real, 0 padded, in between while prompt travel fades a token
         in). The image's frame position then starts after the real text only - fractionally while tokens fade - so a
         padded prompt places the image exactly as the unpadded prompt does, and travel moves it smoothly."""
+        # Keep the complex lookup table on the host. Only the selected real pairs go to Metal.
+        if torch.device(device).type == "mps":
+            rotations = self.forward(img_shapes, image_pad_mask.cpu(), "cpu", text_valid)
+            return torch.view_as_real(rotations).to(device)
         self.freqs = [f.to(device) for f in self.freqs]
         frame, img_h, img_w = [], [], []
         cursor, position = 0, 0
@@ -552,6 +562,8 @@ def load_qwen21_dit(path, device="cuda", dtype=torch.bfloat16, config=None, keep
     # ComfyUI's attention-kernel hint ({"attention": "comfy_kitchen_int8"}, the 9 Oct 2026 Turbo int8 upload): no
     # weights, and attention here runs in bf16 - dropped, so the earlier upload and this one both load
     sd = {k: v for k, v in sd.items() if not k.endswith(".comfy_attention.config")}
+    if torch.device(device).type == "mps" and any(k.endswith(".comfy_quant") for k in sd):
+        raise ValueError("Apple MPS requires the BF16 Qwen Image 2.1 checkpoint. INT8 ConvRot is unsupported.")
     rot = _take_convrot(sd)
     sd = convert_comfy_state_dict(sd)
     sd = {k: v.to(dtype) for k, v in sd.items()}
@@ -562,6 +574,7 @@ def load_qwen21_dit(path, device="cuda", dtype=torch.bfloat16, config=None, keep
                                                                   "convrot_groupsize": r}, out_dtype=dtype)
         rot = {}
     missing, unexpected = model.load_state_dict(sd, strict=False, assign=True)
+    del sd
     if rot:
         from fizgig.minimax.convrot import ConvRotInt8Linear
         for name, (q, sc, r) in rot.items():

@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-**Apple Silicon** users can run `bash Fizgig.command` from this source folder. See the [macOS guide](MACOS.md) for the experimental Anima Base v1.0 and SDXL LoRA workflows. The CUDA and ROCm hardware estimates below apply to Windows and Linux.
+**Apple Silicon** users can run `bash Fizgig.command` from this source folder. See the [macOS guide](MACOS.md) for the experimental image LoRA workflows and model list. The CUDA and ROCm hardware estimates below apply to Windows and Linux.
 
 ## No GPU? Rent one
 
@@ -19,7 +19,7 @@ Fizgig ships as a ready-made cloud image: the whole app in a browser tab, not a 
 - **GPU** — NVIDIA RTX 30 / 40 / 50-series, or **AMD Radeon** with ROCm (RDNA1 through RDNA4, Strix Point / Halo, Instinct MI300+). **Klein 9B** trains on 10 GB (the 4-bit base below 16 GB), **Flux 3 Image Klein** and **Krea 2** train on 8 GB, **Fibo 2.0** on 12 GB, **MiniMax H3** on 16 GB, **Qwen Image 2.1** on 10 GB — see [VRAM guidance](#vram-guidance). The fp8 Base's VRAM savings apply on NVIDIA Ada+; on AMD, NF4 and INT8 are the primary quant paths.
 - **NVIDIA driver** — 555+ on Windows, 550+ on Linux (CUDA 12.8 wheels).
 - **AMD ROCm** — **Windows:** `install_fizgig_rocm.bat` (supported path; launcher and installer improvements by [@scryptio](https://github.com/scryptio)). **Linux:** `./install_fizgig_rocm.sh`, **highly experimental**: newer gfx such as RDNA4, a desktop compositor sharing the training GPU, and driver resets are common. Use Windows ROCm or NVIDIA Linux for production training. Optional system `amdrocm-amdsmi` gives accurate status-bar VRAM via `amd-smi`.
-- **OS** — Windows 10 / 11, Linux, or [macOS 14+ on Apple Silicon](MACOS.md) for experimental Anima Base and SDXL LoRA training.
+- **OS** — Windows 10 / 11, Linux, or [macOS 14+ on Apple Silicon](MACOS.md) for experimental image LoRA training.
 - **Python** — 3.11 – 3.13 (PyTorch 2.15 has no Python 3.10 build).
 - **System RAM** — 32 GB recommended; see [System RAM](#system-ram).
 - **Disk** — ~10 GB for the venv, plus ~40 GB for model files.

@@ -1679,7 +1679,8 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             desc.key, precision=precision, swap=blocks_to_swap, optimizer=optimizer_type,
             optimizer_args=optimizer_args, network=network_type, finetune=finetune,
             slider=slider_pairs or slider_prompts, compile_blocks=compile_blocks, recaption=auto_recaption,
-            alternate_preview=bool(speed_lora or preview_checkpoint or preview_int8))
+            edit=bool(sample_reference or sample_image),
+            alternate_preview=bool(speed_lora or preview_checkpoint or preview_int8 or preview_lora))
         if issue:
             raise ValueError(issue)
         if share_worker or adaptive_swap or int8_rotated_backward:
@@ -1983,6 +1984,12 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
             max_grad_norm = 0.0
 
     # ---- data ------------------------------------------------------------------------------------
+    def dataset_settings(path):
+        settings = load_user_config(path)
+        if device.type == "mps" and any(d.get("control_directory") for d in settings.get("datasets", [])):
+            raise ValueError("Apple MPS supports standard LoRA training without edit pairs.")
+        return settings
+
     _dataset_setup_at = time.monotonic()
     logger.info("[training] Preparing cached dataset...")
     shared_epoch = Value("i", 0)
@@ -2005,7 +2012,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     else:
         if not dataset_config:
             raise RuntimeError("--dataset_config is required (only a prompt-pair slider trains without a dataset)")
-        user_config = load_user_config(dataset_config)
+        user_config = dataset_settings(dataset_config)
         if batch_size_auto:
             _apply_auto_batch(desc, driver, user_config, precision, blocks_to_swap, dict(
                 dit=dit_path, retire_krea_nf4=retire_krea_nf4,
@@ -2358,7 +2365,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
     low_loader = low_group = None
     _low_order_gen = torch.Generator() if _staged_order else None
     if stage_dataset_config and not slider and not finetune and share_worker is None:
-        _lbp = BlueprintGenerator(ConfigSanitizer()).generate(load_user_config(stage_dataset_config),
+        _lbp = BlueprintGenerator(ConfigSanitizer()).generate(dataset_settings(stage_dataset_config),
                                                               argparse.Namespace(), architecture=arch)
         low_group = generate_dataset_group_by_blueprint(_lbp.dataset_group, training=True, num_timestep_buckets=None,
                                                         shared_epoch=shared_epoch)
@@ -3020,7 +3027,7 @@ def _train_family(family, dit_path, dataset_config, output_dir, output_name, *, 
         downloading), off and on CPU between previews. False = previews without it. path / strength: the live
         override's, when the Samples tab's tick turned it on after the run started."""
         path, strength = path or preview_lora, strength or preview_lora_strength
-        if not path or look_said[0] == "bad":
+        if device.type == "mps" or not path or look_said[0] == "bad":
             return False
         if net.has(LOOK):
             return True

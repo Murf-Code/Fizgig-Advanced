@@ -247,11 +247,13 @@ class WorkbenchEngine:
         if torch.device(device).type == "mps":
             from fizgig.families.macos import model_problem
             issue = model_problem(self.desc.key, precision, blocks_to_swap,
-                                  alternate_preview=bool(speed_lora_path or preview_sampling))
+                                  alternate_preview=bool(speed_lora_path or preview_sampling or look_lora_path
+                                                         or speed_on_checkpoint))
             if issue:
                 raise ValueError(issue)
             precision, blocks_to_swap, lowmem = "bf16", 0, False
             self.int8_attention = False
+            self.driver.keep_text_encoder = False
         self.device = device
         self.te_path = text_encoder_path
         self.dit_path = dit_path  # Keep original checkpoint path for low-RAM restore/export
@@ -588,7 +590,7 @@ class WorkbenchEngine:
     @property
     def reference_kind(self):
         """How a reference picture reaches this family's previews: "vision", "edit" or "" (the description's)."""
-        return self.desc.reference_kind
+        return "" if torch.device(self.device).type == "mps" else self.desc.reference_kind
 
     @staticmethod
     def _state_reference(state):

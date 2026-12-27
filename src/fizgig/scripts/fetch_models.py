@@ -150,6 +150,7 @@ def _described_families():
     descriptions (model_files), never from a hand-written list here. Not part of --all (opt-in)."""
     try:
         sys.path.insert(0, os.path.join(REPO_DIR, "src"))
+        from fizgig.families.macos import model_files
         from fizgig.families.registry import FAMILIES as _REG
     except Exception:
         return {}
@@ -160,7 +161,7 @@ def _described_families():
         if not d.training_ready:
             continue
         ws = []
-        for f in d.model_files:
+        for f in model_files(d):
             if not (f.repo and f.path and f.bulk_fetch):
                 continue
             w = Weight(f.pref_key, f.repo, f.path, f.size_gb, f.label + (" — " + f.note if f.note else ""),

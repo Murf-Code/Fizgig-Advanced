@@ -11,8 +11,9 @@ from PIL import Image
 
 from fizgig.anima.paths import split_paths
 from fizgig.families.anima import ANIMA
-from fizgig.families.sdxl import SDXL
-from fizgig.web import batch_plan, native_pick, oom, schema, server
+from fizgig.families.macos import SUPPORTED_FAMILIES
+from fizgig.families.registry import get
+from fizgig.web import batch_plan, native_pick, oom, schema, server, studio
 
 
 def _request(path, payload=None):
@@ -26,8 +27,9 @@ def _request(path, payload=None):
     return handler._get() if payload is None else handler._post()
 
 
-@pytest.mark.parametrize("desc, ranks", [(ANIMA, [16, 16, 32]), (SDXL, [16, 32])])
-def test_mac_browser_preset_round_trip_and_training_plan(monkeypatch, tmp_path, desc, ranks):
+@pytest.mark.parametrize("key", SUPPORTED_FAMILIES)
+def test_mac_browser_preset_round_trip_and_training_plan(monkeypatch, tmp_path, key):
+    desc = get(key)
     monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
     monkeypatch.setattr(server, "load_prefs", dict)
     monkeypatch.setattr(server, "load_state", dict)
@@ -36,7 +38,7 @@ def test_mac_browser_preset_round_trip_and_training_plan(monkeypatch, tmp_path, 
     monkeypatch.setattr(batch_plan, "line", lambda *a, **kw: pytest.fail("probed CUDA auto batch"))
     original = dict(desc.presets[0][1])
     data = schema.get_schema()
-    assert data["mps"] and data["order"] == ["anima", "sdxl"]
+    assert data["mps"] and data["order"] == list(SUPPORTED_FAMILIES)
     family = next(f for f in data["families"] if f["key"] == desc.key)
     form = family["form"]
     rows = {r["key"]: r for s in form["sections"] for r in s["rows"]}
@@ -45,7 +47,11 @@ def test_mac_browser_preset_round_trip_and_training_plan(monkeypatch, tmp_path, 
     assert "Auto" not in rows["BATCH_SIZE"]["choices"]
     presets = _request(f"/api/presets?family={desc.key}")["builtin"]
     assert presets == [p["name"] for p in form["presets"]]
-    assert [p["values"]["NETWORK_DIM"] for p in form["presets"]] == ranks
+    assert "Apple MPS" in family["prefs_title"]
+    assert presets and rows["FAMILY_KIND"]["choices"] == ["Standard LoRA"]
+    assert not {"SAMPLE_CHECKPOINT", "FAMILY_TURBO_STRENGTH", "FAMILY_TURBO_ON", "FAMILY_PREVIEW_LOOK",
+                "SAMPLE_REFERENCE", "FAMILY_EDIT_DIR"} & rows.keys()
+    assert all(float(p["values"]["DATASET_MEGAPIXELS"]) <= 0.5 for p in form["presets"])
     defaults = {key: row["default"] for key, row in rows.items()}
     for name in reversed(presets):  # leave the Mac default selected for launch
         values = _request("/api/preset", {"name": name, "family": desc.key, "values": defaults})["values"]
@@ -62,29 +68,72 @@ def test_mac_browser_preset_round_trip_and_training_plan(monkeypatch, tmp_path, 
     images.mkdir()
     Image.new("RGB", (512, 512), "blue").save(images / "blue.png")
     (images / "blue.txt").write_text("a blue square")
-    models = {f.pref_key: str(tmp_path / f"{f.pref_key}.safetensors") for f in desc.model_files if f.required}
-    for path in models.values():
+    saved = {f.pref_key: str(tmp_path / f"{f.pref_key}.safetensors") for f in desc.model_files}
+    for path in saved.values():
         Path(path).touch()
-    if desc is ANIMA:
-        assert set(family["model_keys"]) == set(models)
-        assert "SAMPLE_CHECKPOINT" not in rows and "FAMILY_TURBO_STRENGTH" not in rows
-        # Saved CUDA preview settings must not add a second checkpoint or Turbo LoRA.
-        monkeypatch.setattr(server, "load_prefs", lambda: {
-            "anima_turbo_dit": models["anima_dit"], "anima_turbo_lora": models["anima_dit"], "inference_int8": "1"})
-        values.update(SAMPLE_CHECKPOINT=True, FAMILY_TURBO_STRENGTH="1")
-    _, _, plan = server._plan(desc.key, values, str(images), models=models)
+    # Old preferences and draft values must not re-enable optional preview weights.
+    saved.update(inference_int8="1", inference_blocks_to_swap="8")
+    monkeypatch.setattr(server, "load_prefs", lambda: saved)
+    values.update(SAMPLE_CHECKPOINT=True, FAMILY_TURBO_STRENGTH="1", FAMILY_PREVIEW_LOOK=True)
+    expected = {f.pref_key for f in desc.model_files if f.role in ("dit", "text_encoder", "vae", "training_adapter")}
+    assert set(family["model_keys"]) == expected
+    _, _, plan = server._plan(desc.key, values, str(images))
     assert not plan.problems
     cmd = plan.stages[-1].cmd
     for flag, expected in (("--optimizer_type", "adamw"), ("--precision", "bf16"),
                            ("--compile_blocks", "off"), ("--sample_width", "512"), ("--sample_height", "512")):
         assert cmd[cmd.index(flag) + 1] == expected
     assert "--auto_recaption" not in cmd
-    if desc is ANIMA:
-        assert "--speed_lora" not in cmd and "--preview_checkpoint" not in cmd and "--preview_int8" not in cmd
-        for flag, path in (("--dit", "anima_dit"), ("--text_encoder", "anima_text_encoder"), ("--vae", "anima_vae")):
-            assert cmd[cmd.index(flag) + 1] == models[path]
-        for stage, path in zip(plan.stages, ["anima_vae", "anima_text_encoder"]):
-            assert stage.cmd[stage.cmd.index("--model") + 1] == models[path]
+    assert not {"--speed_lora", "--preview_checkpoint", "--preview_int8", "--look_lora"} & set(cmd)
+    if desc.training_adapter:
+        assert cmd[cmd.index("--training_adapter") + 1] == saved[desc.training_adapter]
+    samples = {"turbo": "1", "checkpoint": True, "look": saved[desc.pref_for("dit")]}
+    kw, settings, _, problems = studio.plan(desc, saved, server.pref_path, samples=samples)
+    assert not problems
+    assert (kw["device"], kw["precision"], kw["blocks_to_swap"]) == ("mps", "bf16", 0)
+    assert not kw["speed_lora_path"] and not kw["use_checkpoint_sampling"] and not kw.get("look_lora_path")
+    assert not settings or settings["turbo"] == "0"
+    for role in ("dit", "vae", "text_encoder"):
+        path = saved[desc.pref_for(role)]
+        assert kw[f"{role}_path"] == path
+        assert cmd[cmd.index(f"--{role}") + 1] == path
+    if desc.edit_training:
+        for override in ({"FAMILY_KIND": "edit"}, {"SAMPLE_REFERENCE": str(images / "blue.png")}):
+            _, _, blocked = server._plan(desc.key, {**values, **override}, str(images))
+            assert not blocked.stages and any("MPS" in p for p in blocked.problems)
+        state = _request("/api/form/state", {"family": desc.key, "values": dict(values, SAMPLE_REFERENCE="old.png")})
+        assert state["force"]["SAMPLE_REFERENCE"] == ""
+
+
+def test_mac_studio_blocks_stale_settings(monkeypatch):
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
+    send = Mock()
+    monkeypatch.setattr(studio, "_send", send)
+    studio.settings(turbo=True)
+    send.assert_called_once_with({"cmd": "settings", "turbo": False})
+    with pytest.raises(ValueError, match="reference images"):
+        studio.render({"ref_image_path": "saved.png"})
+
+
+@pytest.mark.parametrize("family", ["flux3", "moss_image"])
+def test_prompt_helper_only_selects_bf16_on_mps(monkeypatch, tmp_path, family):
+    from fizgig import user_data
+    from fizgig.utils import hf_public
+    from fizgig.web import helpers
+
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
+    monkeypatch.setattr(user_data, "MODELS_DIR", str(tmp_path))
+    monkeypatch.setattr(helpers, "_remote", {})
+    monkeypatch.setattr(helpers, "_srv", lambda: server)
+    monkeypatch.setattr(server, "load_prefs", dict)
+    monkeypatch.setattr(server, "update_prefs", Mock())
+    desc = get(family)
+    te = next(f for f in desc.model_files if f.role == "text_encoder")
+    assert len(helpers._builds(desc, "text_encoder")) == 1
+    fetch = Mock(return_value=str(tmp_path / Path(te.path).name))
+    monkeypatch.setattr(hf_public, "download", fetch)
+    helpers._light_text_encoder(family)
+    fetch.assert_called_once_with(repo_id=te.repo, filename=te.path, local_dir=str(tmp_path))
 
 
 def test_anima_local_model_discovery_preserves_explicit_prefs(monkeypatch, tmp_path):
@@ -97,6 +146,10 @@ def test_anima_local_model_discovery_preserves_explicit_prefs(monkeypatch, tmp_p
         path.parent.mkdir(parents=True)
         path.touch()
     assert all(server.load_prefs()[key] == str(path) for key, path in paths.items())
+    larger = split_paths(tmp_path / "split_files", "anima_29b")
+    assert not server.load_prefs().get("anima_29b_dit")
+    larger["anima_29b_dit"].touch()
+    assert all(server.load_prefs()[key] == str(path) for key, path in larger.items())
     custom = tmp_path / "chosen.safetensors"
     custom.touch()
     server.update_prefs({"anima_dit": str(custom)})
@@ -107,17 +160,18 @@ def test_anima_local_model_discovery_preserves_explicit_prefs(monkeypatch, tmp_p
     assert not server.load_prefs().get("anima_vae")
 
 
-def test_mac_live_previews_use_base_and_ignore_cuda_overrides(monkeypatch, tmp_path):
+@pytest.mark.parametrize("key", ("anima", "qwen_image21", "moss_image", "flux3", "zimage_base"))
+def test_mac_live_previews_use_base_and_ignore_cuda_overrides(monkeypatch, tmp_path, key):
     monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
     turbo = tmp_path / "turbo.safetensors"
     turbo.touch()
-    monkeypatch.setattr(server, "load_prefs", lambda: {"anima_turbo_dit": str(turbo)})
+    monkeypatch.setattr(server, "load_prefs", lambda: {f.pref_key: str(turbo) for f in get(key).model_files})
     monkeypatch.setattr(server, "_run", {"proc": Mock(poll=Mock(return_value=None)),
-                                         "family": "anima", "output_dir": str(tmp_path)})
-    payload = {"on": True, "prompts": "blue", "steps": 20, "turbo": 1.0, "checkpoint": True}
+                                         "family": key, "output_dir": str(tmp_path)})
+    payload = {"on": True, "prompts": "blue", "steps": 20, "turbo": 1.0, "checkpoint": True, "look": True}
     assert _request("/api/run/sample_override", payload)["ok"]
     saved = json.loads((tmp_path / ".sample_override.json").read_text())
-    assert saved["steps"] == 20 and "turbo" not in saved and "checkpoint" not in saved
+    assert saved["steps"] == 20 and not {"turbo", "checkpoint", "look"} & saved.keys()
     assert "MPS" in _request("/api/run/now", {"what": "reclaim"})["error"]
 
 

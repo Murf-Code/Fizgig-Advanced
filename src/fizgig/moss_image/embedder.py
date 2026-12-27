@@ -118,8 +118,12 @@ def chunk_gated_delta_rule(query, key, value, g, beta, chunk_size=64):
     ut_system = (k_beta @ key.transpose(-1, -2)) * pairwise
     intra = (query @ key.transpose(-1, -2)) * pairwise
     decayed_k_beta = k_beta * cum_decay.exp().unsqueeze(-1)
-    new_values = torch.linalg.solve_triangular(ut_system, v_beta, upper=False, unitriangular=True)
-    k_cumdecay = torch.linalg.solve_triangular(ut_system, decayed_k_beta, upper=False, unitriangular=True)
+    # MPS lacks the unit-triangular solve used in Qwen3.5's gated delta rule. Keep the rest on device.
+    if query.device.type == "mps":
+        ut_system, v_beta, decayed_k_beta = ut_system.cpu(), v_beta.cpu(), decayed_k_beta.cpu()
+    new_values = torch.linalg.solve_triangular(ut_system, v_beta, upper=False, unitriangular=True).to(query.device)
+    k_cumdecay = torch.linalg.solve_triangular(ut_system, decayed_k_beta, upper=False,
+                                             unitriangular=True).to(query.device)
     state = torch.zeros(batch_size, num_v_heads, k_head_dim, v_head_dim, dtype=new_values.dtype,
                         device=new_values.device)
     out = torch.zeros_like(new_values)
@@ -338,16 +342,19 @@ def _decode_w4a8(sd, base, conf, dtype):
     return w
 
 
-def from_file_wanted(total_ram_gb=None):
+def from_file_wanted(total_ram_gb=None, *, unified_memory=False):
     """Whether a streamed encoder reads its layers from the file at each pass instead of holding the whole file in
     RAM (about 17 GB): on computers with less than 30 GB (16 and 24 GB), where holding it crashed or leaned on the
-    paging file. The DiT's file is read with plain reads then too (model.read_state_dict). FIZGIG_TE_FROM_FILE=1 / 0
+    paging file. On Apple Silicon the encoder shares RAM with the DiT, so stream by default even at 32 GB.
+    The DiT's file is read with plain reads on low RAM too (model.read_state_dict). FIZGIG_TE_FROM_FILE=1 / 0
     forces it either way."""
     import os
     import psutil
     force = os.environ.get("FIZGIG_TE_FROM_FILE", "").strip()
     if force in ("0", "1"):
         return force == "1"
+    if unified_memory:
+        return True
     total = psutil.virtual_memory().total / 1024 ** 3 if total_ram_gb is None else total_ram_gb
     return total < 30.0
 
@@ -403,6 +410,10 @@ class MOSSTextEncoder:
 
     def __init__(self, model_path, device="cuda", dtype=torch.bfloat16, int8=False, tokenizer=None, cfg=QWEN35_9B,
                  stream=False, keep_in_ram=False, from_file=False):
+        self.device = torch.device(device)
+        if self.device.type == "mps":
+            from fizgig.moss_image.model import require_unquantized
+            require_unquantized(model_path)
         with torch.device("meta"):
             wrapper = _Wrapper(cfg)
         self.from_file = bool(from_file and stream and not int8)
@@ -413,12 +424,12 @@ class MOSSTextEncoder:
             sd = (_kept_state_dict(model_path, dtype) if keep_in_ram and not int8 and torch.cuda.is_available()
                   else read_text_state_dict(model_path, dtype))
         missing, unexpected = wrapper.load_state_dict(sd, strict=False, assign=True)
+        del sd
         if self.from_file:
             missing = [k for k in missing if not k.startswith("language_model.layers.")]
         if missing or unexpected:
             raise ValueError(f"{model_path}: not the Qwen3.5-9B text encoder - missing {missing[:5]} "
                              f"({len(missing)}), unexpected {unexpected[:5]} ({len(unexpected)})")
-        self.device = torch.device(device)
         if int8:
             from fizgig.qwen_image21.embedder import _int8_weights
             n = _int8_weights(wrapper, "language_model.layers.", self.device)
@@ -426,8 +437,7 @@ class MOSSTextEncoder:
         self.stream = bool(stream) and not int8
         model = wrapper.language_model.eval().requires_grad_(False)
         if self.from_file:
-            logger.info("[text encoder] streamed from the file a layer at a time (this computer's RAM can't hold "
-                        "the whole encoder)")
+            logger.info("[text encoder] streamed from the file a layer at a time to limit RAM use")
         if self.stream:
             model.norm.to(self.device)      # the embedding and the layers stay on the CPU between passes
         else:
@@ -440,9 +450,9 @@ class MOSSTextEncoder:
         self.tokenizer = ensure_chat_template(tokenizer)
 
     def unload(self):
+        from fizgig.utils.device import empty_device_cache
         self.model = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        empty_device_cache(self.device)
 
     def template(self, prompt: str) -> str:
         return self.tokenizer.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,

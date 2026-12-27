@@ -810,7 +810,8 @@ def problems(desc, inputs):
                     raise ValueError
             except (TypeError, ValueError):
                 errors.append("Slider anchor strength must be a number above 0")
-    need = [f for f in desc.model_files if f.required]
+    from fizgig.families.macos import model_files
+    need = [f for f in model_files(desc) if f.required]
     if desc.training_adapter and inputs.get("FAMILY_TRAINING_ADAPTER", True):
         need += [f for f in desc.model_files if f.pref_key == desc.training_adapter]
     for f in need:
@@ -1858,7 +1859,7 @@ def _preview_flags(desc, st, plan, cmd):
                 neg = _s(sm.get("negative")) or _s(desc.preview_negative)
                 if neg:
                     out += ["--sample_negative", neg]
-        look = desc.preview_look()
+        look = None if mps_requested() else desc.preview_look()
         if look is not None and st.get("FAMILY_PREVIEW_LOOK") and "--preview_checkpoint" not in out:
             # on the training model's previews only; a file still downloading is picked up at a later preview
             out += ["--preview_lora", look_path(desc, st), "--preview_lora_strength", f"{desc.preview_look_strength:g}"]
@@ -2526,6 +2527,8 @@ def start_problems(desc, inputs):
                 optimizer=v.get("OPTIMIZER_TYPE"), optimizer_args=v.get("OPTIMIZER_ARGS"),
                 network="lokr" if _s(v.get("NETWORK_TYPE")).lower().startswith("lokr") else "lora",
                 finetune=ft_on(desc, v), slider=slider_on(desc, v), compile_blocks=v.get("COMPILE_BLOCKS"),
+                edit=(edit_on(desc, v) or v.get("FAMILY_KIND") == "edit"
+                      or (desc.reference_kind and (v.get("samples") or {}).get("reference"))),
                 recaption=v.get("captioner") and (v.get("loss_watch") or {}).get("recaption"))
         except ValueError as exc:
             return [str(exc)]

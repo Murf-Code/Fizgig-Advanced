@@ -1,4 +1,4 @@
-"""Local Anima Base split models and tokenizer layout. Safe in the torch-free browser process."""
+"""Local Anima split models and tokenizer layout. Safe in the torch-free browser process."""
 
 import os
 from pathlib import Path
@@ -19,18 +19,24 @@ def model_root():
     return Path(__file__).resolve().parents[4] / "models"
 
 
-def split_paths(root):
+def split_paths(root, family="anima"):
+    """Both versions share text and VAE files but have distinct preference keys and DiTs."""
     root = Path(root).expanduser().absolute()
-    if not (root / WEIGHTS["anima_dit"]).is_file() and (root / "split_files").is_dir():
+    weights = dict(WEIGHTS)
+    if family == "anima_29b":
+        weights["anima_dit"] = "diffusion_models/Anima-2.9B-preview-v1.safetensors"
+    if not (root / weights["anima_dit"]).is_file() and (root / "split_files").is_dir():
         root = root / "split_files"
-    return {key: root / path for key, path in WEIGHTS.items()}
+    return {key.replace("anima", family, 1): root / path for key, path in weights.items()}
 
 
 def browser_defaults(prefs):
     """Keep explicit preferences, and offer a complete local split set on first launch."""
-    files = split_paths(model_root())
-    if all(path.is_file() for path in files.values()):
-        return {**prefs, **{k: str(p) for k, p in files.items() if not prefs.get(k)}}
+    root = model_root()
+    for family in ("anima", "anima_29b"):
+        files = split_paths(root, family)
+        if all(path.is_file() for path in files.values()):
+            prefs = {**prefs, **{k: str(p) for k, p in files.items() if not prefs.get(k)}}
     return prefs
 
 

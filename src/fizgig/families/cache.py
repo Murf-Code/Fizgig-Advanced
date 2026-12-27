@@ -296,6 +296,8 @@ def main():
                                                                architecture=desc.arch_id)
     datasets = generate_dataset_group_by_blueprint(blueprint.dataset_group).datasets
     pairs = any(getattr(ds, "has_control", False) for ds in datasets)
+    if device.type == "mps" and (pairs or args.slider):
+        raise SystemExit("Apple MPS supports standard LoRA training without edit pairs or sliders.")
     if pairs and args.slider and not desc.slider_training:
         raise SystemExit(f"{desc.display_name} has no slider training")
     if pairs and not args.slider and not driver.supports_references:

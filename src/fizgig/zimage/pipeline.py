@@ -34,9 +34,19 @@ class TextEncoder:
         # when the Hub rate-limits the machine
         self.tok = (from_pretrained_cache_first(AutoTokenizer, tokenizer) if tokenizer
                     else from_pretrained_cache_first(AutoTokenizer, HELPER, subfolder="tokenizer"))
-        model = Qwen3Model(Qwen3Config(**QWEN3_4B))
+        metal = torch.device(device).type == "mps"
+        if metal:
+            # Avoid a second, FP32 copy of the 4B encoder in unified memory.
+            from accelerate import init_empty_weights
+            if int8:
+                raise ValueError("Z-Image on MPS requires the BF16 Qwen3-4B text encoder.")
+            with init_empty_weights():
+                model = Qwen3Model(Qwen3Config(**QWEN3_4B))
+        else:
+            model = Qwen3Model(Qwen3Config(**QWEN3_4B))
         sd = {k[len("model."):] if k.startswith("model.") else k: v for k, v in load_file(path).items()}
-        missing, unexpected = model.load_state_dict(sd, strict=False)
+        missing, unexpected = model.load_state_dict(sd, strict=False, assign=metal)
+        del sd
         if missing or [k for k in unexpected if not k.startswith("lm_head")]:
             raise RuntimeError(f"not Z-Image's Qwen3-4B file: missing {missing[:5]}, unexpected {unexpected[:5]}")
         model = model.to(dtype)
@@ -44,7 +54,8 @@ class TextEncoder:
             from fizgig.qwen_image21.embedder import _int8_weights
             n = _int8_weights(model, "layers.", device)
             print(f"[text encoder] 8-bit weights: {n} Linears (low-VRAM card); matmuls stay bf16", flush=True)
-        self.model = model.to(device).eval().requires_grad_(False)
+        from fizgig.families.macos import place_text_encoder
+        self.model = place_text_encoder(model, device).eval().requires_grad_(False)
         self.device = device
 
     def template(self, prompt):
@@ -64,10 +75,14 @@ class TextEncoder:
         return out
 
     def unload(self):
-        self.model.to("cpu")
+        from fizgig.utils.device import clean_memory_on_device, empty_device_cache
+        if torch.device(self.device).type != "mps":
+            self.model.to("cpu")
         del self.model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        if torch.device(self.device).type == "mps":
+            clean_memory_on_device(self.device)  # Release cycles from Accelerate hooks and their file mappings.
+        else:
+            empty_device_cache(self.device)
 
 
 def load_vae(path, device, dtype=torch.float32, config=HELPER):

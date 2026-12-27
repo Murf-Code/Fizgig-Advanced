@@ -1,4 +1,4 @@
-"""Mac backend selection, Anima and SDXL launch paths, and resume checks."""
+"""Mac backend selection, image LoRA launch paths, and resume checks."""
 import json
 import sys
 
@@ -8,6 +8,7 @@ from PIL import Image
 
 from fizgig.families import launch
 from fizgig.families.anima import ANIMA
+from fizgig.families.registry import get
 from fizgig.families.sdxl import SDXL
 from fizgig.utils import gpu_backend
 
@@ -31,7 +32,10 @@ def test_device_selection(monkeypatch):
     assert gpu_backend.default_device(allow_cpu=True) == "mps"
 
 
-@pytest.mark.parametrize("family", [ANIMA, SDXL], ids=["anima", "sdxl"])
+MAC_MODELS = ("anima", "sdxl", "anima_29b", "zimage", "zimage_base", "flux3", "qwen_image21", "moss_image")
+
+
+@pytest.mark.parametrize("family", [get(key) for key in MAC_MODELS], ids=MAC_MODELS)
 @pytest.mark.parametrize("form,cli,message", [
     ({"FAMILY_PRECISION": launch.PRECISION_LABELS["nf4"]}, {"precision": "nf4"}, "BF16"),
     ({"blocks_swap": "8"}, {"blocks_to_swap": 8}, "Block Swap"),
@@ -52,14 +56,56 @@ def test_unsupported_settings_fail_before_caching_or_training(monkeypatch, famil
         train._train_family(family.key, "x", "x", "out", "test", **cli)
 
 
+@pytest.mark.parametrize("key", ["klein", "fibo2", "krea2", "vimoo", "acestep15xl", "minimax", "minimax_image"])
+def test_unsupported_models_rejected_before_loading(key, monkeypatch):
+    from fizgig.families import train
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    plan = launch.plan(get(key), {})
+    assert not plan.stages and "unavailable for Apple MPS" in plan.problems[0]
+    with pytest.raises(ValueError, match="unavailable for Apple MPS"):
+        train._train_family(key, "x", "x", "out", "test")
+
+
+@pytest.mark.parametrize("key", ["flux3", "qwen_image21"])
+def test_edit_requests_rejected_before_loading(key, monkeypatch):
+    from fizgig.families import train
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    for st in ({"FAMILY_EDIT": True}, {"samples": {"reference": "a.png"}}):
+        assert "edit pairs" in launch.start_problems(get(key), st)[0]
+    with pytest.raises(ValueError, match="reference"):
+        train._train_family(key, "x", "x", "out", "test", sample_reference=["a.png"])
+
+
+def test_downloads_match_mac_training_models(monkeypatch):
+    from fizgig.families.macos import model_files
+    from fizgig.scripts import fetch_models
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
+    downloads = fetch_models._described_families()
+    for key in MAC_MODELS:
+        desc = get(key)
+        files = model_files(desc)
+        roles = {f.role for f in files}
+        assert roles <= {"dit", "vae", "text_encoder", "training_adapter"}
+        assert bool(desc.training_adapter) == ("training_adapter" in roles)
+        if key == "moss_image":
+            assert not any(f.alt_path for f in files)
+        paths = {w.pref_key for w in downloads[key]}
+        assert not paths.intersection(f.pref_key for f in desc.model_files if f.role not in roles)
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "cuda")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert model_files(get("moss_image")) == get("moss_image").model_files
+
+
 def test_anima_split_files_and_base_previews(tmp_path, monkeypatch):
     from fizgig.families.macos import SUPPORTED_FAMILIES, model_problem
     from fizgig.families.workbench import WorkbenchEngine
     from fizgig.web import studio
 
     monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
-    assert tuple(d.key for d in studio.families()) == SUPPORTED_FAMILIES == ("anima", "sdxl")
-    assert model_problem("anima_29b")
+    assert tuple(d.key for d in studio.families()) == SUPPORTED_FAMILIES == MAC_MODELS
+    assert all(not model_problem(key) for key in MAC_MODELS)
     models = {f.pref_key: str(tmp_path / (f.pref_key + ".safetensors")) for f in ANIMA.model_files}
     for key in models:
         (tmp_path / (key + ".safetensors")).touch()
@@ -99,7 +145,8 @@ def test_anima_unsupported_acceleration_fails_before_model_load(monkeypatch):
 
     monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
-    for option in ({"preview_checkpoint": "turbo"}, {"speed_lora": "speed"}, {"preview_int8": True}):
+    for option in ({"preview_checkpoint": "turbo"}, {"speed_lora": "speed"}, {"preview_int8": True},
+                   {"preview_lora": "look"}):
         with pytest.raises(ValueError, match="Turbo"):
             train._train_family("anima", "x", "x", "out", "test", **option)
     with pytest.raises(ValueError, match="Turbo"):
