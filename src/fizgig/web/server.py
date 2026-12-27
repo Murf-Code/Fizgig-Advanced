@@ -606,6 +606,12 @@ def pref_path(prefs, key) -> str:
     return v if not v or os.path.isabs(v) else os.path.normpath(os.path.join(BASE_DIR, v))
 
 
+def _caption_text_encoder(family):
+    """Anima can store tokenizers beside the encoder selected in Preferences."""
+    if family in ("anima", "anima_29b"):
+        return pref_path(load_prefs(), get_family(family).pref_for("text_encoder"))
+
+
 PRESETS_DIR = user_data.PRESETS_DIR
 
 
@@ -6421,22 +6427,25 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/captions/trigger_check":     # a trigger word against the model's own tokenizer
                 from fizgig.families import trigger_check
                 try:
-                    r = trigger_check.check(str(b.get("family") or ""), str(b.get("trigger") or ""),
-                                            str(b.get("cls") or ""), [str(o) for o in b.get("others") or []])
+                    family = str(b.get("family") or "")
+                    r = trigger_check.check(family, str(b.get("trigger") or ""), str(b.get("cls") or ""),
+                                            [str(o) for o in b.get("others") or []],
+                                            text_encoder=_caption_text_encoder(family))
                 except Exception as e:                     # the tokenizer couldn't be fetched (offline, first use)
                     r = {"error": f"Couldn't load this model's tokenizer: {e}"}
                 return self.json(r, 400 if r.get("error") else 200)
             if path == "/api/captions/caption_tokens":
                 from fizgig.families.trigger_check import count_caption_tokens
                 try:
-                    count = count_caption_tokens(str(b.get("family") or ""), b.get("caption"))
+                    family = str(b.get("family") or "")
+                    count = count_caption_tokens(family, b.get("caption"), text_encoder=_caption_text_encoder(family))
                 except Exception as exc:
                     return self.json({"error": str(exc)}, 400)
                 return self.json({"tokens": count})
             if path == "/api/captions/tag_tokens":
                 from fizgig.families.trigger_check import count_tag_tokens
-                tags = b.get("tags")
-                counts = count_tag_tokens(str(b.get("family") or ""), tags)
+                family = str(b.get("family") or "")
+                counts = count_tag_tokens(family, b.get("tags"), text_encoder=_caption_text_encoder(family))
                 return self.json({"counts": counts})
             if path == "/api/captions/static":
                 _, folder, clips, photos, voice = _caption_args(b)

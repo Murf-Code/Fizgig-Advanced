@@ -75,7 +75,6 @@ def test_local_pair_precedes_hub(monkeypatch, tmp_path):
     tokenizer_pair(local)
     monkeypatch.setenv("FIZGIG_ANIMA_TOKENIZERS", str(local))
     tok, t5 = driver._tokenizers()
-    monkeypatch.setattr(trigger_check, "_TOK", {})
     assert trigger_check.fast_tokenizer("anima")("green").input_ids == [4]
     assert trigger_check.fast_tokenizer("anima_29b")("green").input_ids == [4]
     assert tok("green").input_ids == [4]

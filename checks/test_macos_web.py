@@ -136,6 +136,43 @@ def test_prompt_helper_only_selects_bf16_on_mps(monkeypatch, tmp_path, family):
     fetch.assert_called_once_with(repo_id=te.repo, filename=te.path, local_dir=str(tmp_path))
 
 
+@pytest.mark.parametrize("family", ["anima", "anima_29b"])
+def test_offline_caption_tokenizers_follow_encoder_preferences(tmp_path, monkeypatch, family):
+    from macos_anima_fixture import tokenizer_pair
+    from tokenizers import Tokenizer
+
+    from fizgig.utils import hf_cache
+
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.delenv("FIZGIG_ANIMA_TOKENIZERS", raising=False)
+    monkeypatch.delenv("FIZGIG_ANIMA_MODELS", raising=False)
+    monkeypatch.setattr(server, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(server, "PREFS_FILE", str(tmp_path / "prefs.json"))
+    monkeypatch.setattr(hf_cache, "from_pretrained_cache_first", lambda *a, **kw: pytest.fail("Unexpected Hub lookup"))
+
+    def query(endpoint, **payload):
+        return _request("/api/captions/" + endpoint, {"family": family, **payload})
+
+    # The first encoder has its own local pair, outside the default model directory.
+    # Switching Preferences while the server is running must also switch vocabularies.
+    for name, count in (("first encoder", 2), ("second encoder", 1)):
+        folder = tmp_path / name
+        tokenizer_pair(folder)
+        if count == 1:
+            file = folder / "tokenizer/tokenizer.json"
+            tokenizer = Tokenizer.from_file(str(file))
+            tokenizer.add_tokens(["green square"])
+            tokenizer.save(str(file))
+        encoder = folder / "qwen.safetensors"
+        encoder.touch()
+        path = str(encoder.relative_to(tmp_path) if count == 2 else encoder)
+        _request("/api/prefs", {"changes": {f"{family}_text_encoder": path}})
+        assert query("caption_tokens", caption="a green square") == {"tokens": count + 1}
+        assert query("tag_tokens", tags=["green square"]) == {"counts": {"green square": count}}
+        assert query("trigger_check", trigger="a")["pieces"] == ["a"]
+
+
 def test_anima_local_model_discovery_preserves_explicit_prefs(monkeypatch, tmp_path):
     monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
     monkeypatch.setenv("FIZGIG_ANIMA_MODELS", str(tmp_path))

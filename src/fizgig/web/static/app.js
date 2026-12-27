@@ -20108,6 +20108,9 @@ function renderCaptionStudio(host,items,ext){
   // estimate is substituted if a model tokenizer is unavailable.
   const word=el("div",{class:"field-hint studio-caption-token-count",
     text:"Tokens: …","aria-live":"polite"});
+  // Anima can use a different local vocabulary when its encoder path changes in Preferences.
+  const tokenizerKey=(family=capFamily())=>family==="anima"||family==="anima_29b"
+    ?JSON.stringify([family,S.prefs?.[family+"_text_encoder"]||""]):family;
   const tokenCache=S.cap.studioCaptionTokenCache||
     (S.cap.studioCaptionTokenCache=new Map());
   const tokenPending=S.cap.studioCaptionTokenPending||
@@ -20125,13 +20128,14 @@ function renderCaptionStudio(host,items,ext){
     const revision=++tokenRevision;
     clearTimeout(tokenTimer);
     if(!caption.trim()){showTokenCount(0);return;}
-    const key=JSON.stringify([family,caption]);
+    const tokenizer=tokenizerKey(family);
+    const key=JSON.stringify([tokenizer,caption]);
     if(tokenCache.has(key)){showTokenCount(tokenCache.get(key));return;}
     word.textContent="Tokens: …";
     word.classList.remove("studio-token-over-limit");
     word.removeAttribute("title");
     tokenTimer=setTimeout(async()=>{
-      if(!word.isConnected||revision!==tokenRevision)return;
+      if(!word.isConnected||revision!==tokenRevision||tokenizerKey()!==tokenizer)return;
       let request=tokenPending.get(key);
       if(!request){
         request=api("/api/captions/caption_tokens",{family,caption})
@@ -20147,10 +20151,10 @@ function renderCaptionStudio(host,items,ext){
       }
       try{
         const count=await request;
-        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&capFamily()===family)
+        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&tokenizerKey()===tokenizer)
           showTokenCount(count);
       }catch(error){
-        if(word.isConnected&&revision===tokenRevision&&ta.value===caption){
+        if(word.isConnected&&revision===tokenRevision&&ta.value===caption&&tokenizerKey()===tokenizer){
           showTokenCount(null);
           word.title="Tokenizer unavailable: "+error.message;
         }
@@ -20542,12 +20546,12 @@ function renderCaptionStudio(host,items,ext){
   if(!tagIndex.searchRows)tagIndex.searchRows=
     tagIndex.sorted.map(([tag,count])=>[tag,count,tag.toLocaleLowerCase()]);
   const getTokenCounts=async()=>{
-    const cache=S.cap.studioTokenCounts;
-    if(cache?.family===capFamily()&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
+    const cache=S.cap.studioTokenCounts, family=capFamily(), tokenizer=tokenizerKey(family);
+    if(cache?.tokenizer===tokenizer&&cache?.items===S.cap.items&&cache?.rev===rev)return cache.counts;
     const top=tagIndex.sorted.slice(0,500).map(x=>x[0]);
-    const result=await api("/api/captions/tag_tokens",{family:capFamily(),tags:top});
+    const result=await api("/api/captions/tag_tokens",{family,tags:top});
     const counts=new Map(Object.entries(result.counts||{}).map(([tag,count])=>[tag.toLowerCase(),Number(count)]));
-    S.cap.studioTokenCounts={family:capFamily(),items:S.cap.items,rev,counts};
+    S.cap.studioTokenCounts={tokenizer,items:S.cap.items,rev,counts};
     return counts;
   };
   // Explicit, clickable suggestions: native datalist does not reliably
@@ -20677,7 +20681,7 @@ function renderCaptionStudio(host,items,ext){
   sortSelect.addEventListener("change",updateTagSort);
   sortDirection.addEventListener("change",updateTagSort);
   const sorting=currentSort();
-  const tokenMap=S.cap.studioTokenCounts?.family===capFamily()&&
+  const tokenMap=S.cap.studioTokenCounts?.tokenizer===tokenizerKey()&&
     S.cap.studioTokenCounts.items===S.cap.items&&S.cap.studioTokenCounts.rev===rev?
     S.cap.studioTokenCounts.counts:new Map();
   const tokenNumber=tag=>tokenMap.get(tag.toLowerCase())??Number.POSITIVE_INFINITY;
