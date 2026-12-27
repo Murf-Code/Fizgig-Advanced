@@ -33,7 +33,7 @@ Use the matching **Model Paths** section in Preferences. The training and Studio
 
 Use BF16 diffusion models and text encoders. The frozen adapters for Z-Image Turbo and Qwen Image 2.1 are active during training by default. They stay out of previews and exported LoRAs. Each model generates previews from its own training weights. An image LoRA needs its matching base.
 
-**Validation status.** An earlier working copy passed full Anima Base and miniature SDXL checks on an M1 Pro. The six additional profiles have miniature Linux CPU results only. Full-size peak memory and speed on Metal remain unmeasured. Start with the [offline validation command](../LOCAL_VALIDATION.md) for your model.
+**Validation status.** An earlier working copy passed full Anima Base and miniature SDXL checks on an M1 Pro. The six additional profiles have miniature Linux CPU results only. Memory use and speed for full-size runs on this revision still need testing on Metal. Start with the [offline validation command](../LOCAL_VALIDATION.md) for your model.
 
 ## Use your existing Anima models
 
@@ -80,7 +80,7 @@ This also works as the first command after extraction. Once the dependencies are
 
 1. Choose **Anima Base v1.0** and verify all three files in **Preferences**. For **SDXL**, set **SDXL checkpoint** to a single SDXL `.safetensors` file and leave the VAE and text encoder overrides blank. The first SDXL run may need internet access for configuration and tokenizer files.
 2. On **Start**, choose a folder with a few images and matching caption files such as `photo.png` and `photo.txt`. Check them in Caption Workbench. Use a new output name.
-3. In **Training**, choose **Anima Character** and set alpha to 8 to follow the [M1 Pro reference run](../LOCAL_VALIDATION.md#separate-m1-pro-reference-run). The Character preset defaults to alpha 16. Keep rank 16, learning rate 0.0001, batch size 1 and 0.5 megapixels. A square input gives 704 × 704 training. For SDXL use **SDXL Standard** at rank 16, alpha 8. Set one epoch for this check. Add one prompt on **Samples** and use 512 × 512.
+3. In **Training**, choose **Anima Standard** for the [one-epoch Safari check](../LOCAL_VALIDATION.md#separate-m1-pro-reference-run). It uses rank 16, alpha 8, AdamW at 0.0001, batch size 1 and 0.5 megapixels. A square input gives 704 × 704 training. For SDXL, choose **SDXL Standard** at rank 16, alpha 8 and set one epoch. Turn off previews for a shorter check, or add a prompt on **Samples** and use 512 × 512.
 4. For any of the six additional profiles, choose a matching Mac preset and start with one image per step at 0.25 megapixels. Keep the default frozen training adapter where offered.
 5. Start training. Look for the Apple MPS message in the training log. After the epoch, check **Runs & outputs** for the exported LoRA. In Studio, select the same family and load that LoRA for a preview.
 

@@ -42,6 +42,12 @@ def builtin_presets(desc):
     standard = [(name, values) for name, values in presets
                 if not any(values.get(key) for key in ("FAMILY_SLIDER", "FAMILY_FT", "FAMILY_EDIT"))
                 and values.get("OPTIMIZER_TYPE") != "polora"]
+    if desc.key == "anima":
+        from fizgig.families.anima import _preset as anima_preset
+
+        # Start with the one-epoch Safari reference run. Keep the longer recipes available.
+        standard.insert(0, ("✨ Anima Standard (rank 16, alpha 8, 1e-4)",
+                            {**anima_preset(16, 1e-4, epochs=1), "NETWORK_ALPHA": 8}))
     return [(name, {**values, **_FIXED, "OPTIMIZER_ARGS": "", "KREA2_AUTO_RECAPTION": False,
                     "BATCH_SIZE": "1", "DATASET_MEGAPIXELS": str(min(float(values["DATASET_MEGAPIXELS"]), 0.5))})
             for name, values in sorted(standard, key=lambda item: item[1]["NETWORK_DIM"])]

@@ -22,6 +22,8 @@ def verify_reload(checkpoint: str, lora: str, device: str, out_dir: Path, *, fam
     weights = load_file(lora)
     require_finite_tensors(weights.items(), f"exported {family} LoRA")
     desc = get(family)
+    # Match the M1 Pro reference renders without changing Studio's sampling defaults.
+    cfg = 3.0 if family == "anima" else desc.preview_cfg
     expected = sum(key.endswith(f".{desc.lora.up}.weight") for key in weights)
     if not expected or expected != sum(key.endswith(f".{desc.lora.down}.weight") for key in weights):
         raise RuntimeError(f"Missing or incomplete {family} LoRA weight pairs")
@@ -38,6 +40,8 @@ def verify_reload(checkpoint: str, lora: str, device: str, out_dir: Path, *, fam
     del te
     unet = driver.load_dit(checkpoint, device).eval()
     net = FamilyLoRA(unet, driver, device)
+    if family in ("anima", "anima_29b") and expected != len(net.targets):
+        raise RuntimeError(f"Expected all {len(net.targets)} {family} LoRA targets, found {expected}")
     loaded = net.add_file(lora, "export")
     if loaded != expected:
         raise RuntimeError(f"Reloaded {loaded} of {expected} exported {family} LoRA modules")
@@ -45,7 +49,7 @@ def verify_reload(checkpoint: str, lora: str, device: str, out_dir: Path, *, fam
     latents = {}
     for label in ("base", "adapted"):
         net.set_enabled("export", label == "adapted")
-        z = driver.generate(unet, cond, size, size, steps=steps, seed=seed, cfg=desc.preview_cfg, neg_cond=neg)
+        z = driver.generate(unet, cond, size, size, steps=steps, seed=seed, cfg=cfg, neg_cond=neg)
         require_finite(z, f"{label} preview latents")
         latents[label] = z.float().cpu()
     if tiny and torch.equal(latents["base"], latents["adapted"]):
@@ -69,7 +73,7 @@ def verify_reload(checkpoint: str, lora: str, device: str, out_dir: Path, *, fam
         hook.remove()
     diff = np.abs(pixels["base"] - pixels["adapted"])
     return {
-        "loaded_modules": loaded, "seed": seed, "steps": steps, "size": size,
+        "loaded_modules": loaded, "seed": seed, "steps": steps, "size": size, "cfg": cfg,
         "latent_mae": float((latents["base"] - latents["adapted"]).abs().mean()),
         "pixel_mae": float(diff.mean()), "changed_pixels": int(np.count_nonzero(diff.any(axis=-1))),
     }

@@ -9,7 +9,6 @@ from PIL import Image
 from fizgig.families import launch
 from fizgig.families.anima import ANIMA
 from fizgig.families.registry import get
-from fizgig.families.sdxl import SDXL
 from fizgig.utils import gpu_backend
 
 
@@ -207,15 +206,30 @@ def test_anima_studio_worker_reloads_and_renders(tmp_path, monkeypatch):
     assert studio_worker.S["engine"] is None
 
 
-def test_studio_ignores_saved_cuda_inference_preferences(tmp_path, monkeypatch):
+@pytest.mark.parametrize("key", MAC_MODELS)
+def test_studio_ignores_saved_cuda_inference_preferences(tmp_path, monkeypatch, key):
+    from fizgig.families import quant, workbench
     from fizgig.web import studio
+
     monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
-    path = tmp_path / "sdxl.safetensors"
-    path.touch()
-    prefs = {"sdxl_checkpoint": str(path), "inference_blocks_to_swap": "12", "inference_int8": True}
-    kw, _, _, problems = studio.plan(SDXL, prefs, lambda p, k: p.get(k, ""))
+    desc = get(key)
+    prefs = {"inference_blocks_to_swap": "12", "inference_int8": True}
+    for name in desc.required_pref_keys:
+        path = tmp_path / f"{name}.safetensors"
+        path.touch()
+        prefs[name] = str(path)
+    kw, _, _, problems = studio.plan(desc, prefs, dict.get)
     assert not problems
     assert (kw["device"], kw["precision"], kw["blocks_to_swap"]) == ("mps", "bf16", 0)
+    engine = workbench.WorkbenchEngine(desc)
+    # An explicit MPS load must also clear any previous CUDA attention setting.
+    engine.int8_attention = True
+    monkeypatch.setattr(quant, "load_base", lambda *a, **kw: (object(), 0))
+    monkeypatch.setattr(engine.driver, "load_vae", lambda *a: object())
+    monkeypatch.setattr(workbench, "FamilyLoRA", lambda *a, **kw: object())
+    engine.ensure_pipeline(**kw)
+    assert engine.precision == "bf16" and not engine.int8_attention
+    assert not engine.driver.keep_text_encoder
 
 
 def test_resume_keeps_adamw_moments_and_drops_cuda_flags(tmp_path):
@@ -300,12 +314,13 @@ def test_cache_train_preview_and_resume(tmp_path, monkeypatch):
     if metal:
         options.update(precision="auto", blocks_to_swap=-1)
     for epoch in (1, 2):
+        displayed.clear()
         train.train_family("sdxl", "tiny", str(cfg), str(out), "test", max_train_epochs=epoch, **options)
         if metal:
             # One step per epoch. Even the first progress update must show that step's loss.
             entries = [json.loads(line) for line in (out / ".fizgig_loss_test.jsonl").read_text().splitlines()]
             loss = next(e["l"] for e in entries if e["s"] == epoch and "l" in e)
-            assert float(displayed[-1]) == pytest.approx(loss, abs=0.000051)
+            assert float(displayed[0]) == pytest.approx(loss, abs=0.000051)
         state = out / f"test-{epoch:06d}-state"
         options["resume_state_dir"] = str(state)
         assert json.loads((state / "training_state.json").read_text())["global_step"] == epoch

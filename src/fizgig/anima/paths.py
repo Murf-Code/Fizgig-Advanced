@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from fizgig.utils.gpu_backend import mps_requested
+
 WEIGHTS = {
     "anima_dit": "diffusion_models/anima-base-v1.0.safetensors",
     "anima_text_encoder": "text_encoders/qwen_3_06b_base.safetensors",
@@ -57,7 +59,7 @@ def tokenizer_root(text_encoder=None):
             candidates.append(parent.parent)
             if parent.parent.name == "split_files":
                 candidates.append(parent.parent.parent)
-    if os.environ.get("FIZGIG_ANIMA_MODELS") or os.environ.get("FIZGIG_GPU_BACKEND") == "mps":
+    if os.environ.get("FIZGIG_ANIMA_MODELS") or mps_requested():
         candidates.append(model_root())
     for base in candidates:
         for root in (base / "training/anima-base-v1.0", base):

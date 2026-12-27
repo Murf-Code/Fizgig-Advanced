@@ -20,7 +20,8 @@ from fizgig.web import schema, server
 
 
 @pytest.mark.parametrize("fallback", [None, "1"])
-def test_full_anima_validation_settings(tmp_path, monkeypatch, fallback):
+@pytest.mark.parametrize("source", ["--anima-root", "--dit", "--checkpoint"])
+def test_full_anima_validation_settings(tmp_path, monkeypatch, fallback, source):
     """Inspect the real CLI's plan without invoking Metal or allocating full-size models."""
     models = tmp_path / "split files"
     split = paths.split_paths(models)
@@ -29,15 +30,20 @@ def test_full_anima_validation_settings(tmp_path, monkeypatch, fallback):
         path.touch()
     local = tmp_path / "local Diffusers"
     tokenizer_pair(local)
-    monkeypatch.setattr(sys, "argv", [
-        "macos_e2e.py", "--anima-root", str(models), "--tokenizers", str(local), "--output", str(tmp_path),
-    ])
+    args = ["macos_e2e.py", "--tokenizers", str(local), "--output", str(tmp_path)]
+    if source == "--anima-root":
+        args.extend([source, str(models)])
+    else:
+        args.extend(["--family", "anima", source, str(split["anima_dit"]),
+                     "--text-encoder", str(split["anima_text_encoder"]), "--vae", str(split["anima_vae"])])
+    monkeypatch.setattr(sys, "argv", args)
 
     class StopBeforeDeviceCheck(Exception):
         pass
 
     def inspect_settings(root, files, target, report, stage):
         assert files == {key: str(path.resolve()) for key, path in split.items()}
+        assert report["weights"] == {key: path.name for key, path in split.items()}
         assert os.environ["FIZGIG_ANIMA_TOKENIZERS"] == str(local.resolve())
         assert os.environ["HF_HUB_OFFLINE"] == "1"
         assert target == "mps"
@@ -60,6 +66,36 @@ def test_full_anima_validation_settings(tmp_path, monkeypatch, fallback):
             macos_e2e.main()
     report = json.loads(next(tmp_path.glob("anima-*/report.json")).read_text())
     assert report["status"] == "failed" and report["error_type"] == "StopBeforeDeviceCheck"
+
+
+def test_anima_validation_rejects_ambiguous_dit(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "macos_e2e.py", "--family", "anima", "--checkpoint", "a.safetensors", "--dit", "b.safetensors",
+    ])
+    with patch.dict(os.environ), pytest.raises(SystemExit) as err:
+        macos_e2e.main()
+    assert err.value.code == 2
+    assert "either --dit or --checkpoint" in capsys.readouterr().err
+
+
+def test_native_mac_tokenizers_before_backend_setup(monkeypatch, tmp_path):
+    # Validation resolves tokenizers before the worker backend is configured.
+    for name in ("FIZGIG_GPU_BACKEND", "FIZGIG_ANIMA_MODELS", "FIZGIG_ANIMA_TOKENIZERS"):
+        monkeypatch.delenv(name, raising=False)
+    models = tmp_path / "models"
+    monkeypatch.setattr(paths, "model_root", lambda: models)
+    sibling = models / "training/anima-base-v1.0"
+    tokenizer_pair(sibling)
+    encoder = tmp_path / "custom/text_encoders/encoder.safetensors"
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert paths.tokenizer_root(encoder) is None
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert paths.tokenizer_root(encoder) == sibling
+    local = encoder.parent.parent
+    tokenizer_pair(local)
+    assert paths.tokenizer_root(encoder) == local
+    monkeypatch.setenv("FIZGIG_ANIMA_TOKENIZERS", str(sibling))
+    assert paths.tokenizer_root(encoder) == sibling
 
 
 def test_local_pair_precedes_hub(monkeypatch, tmp_path):

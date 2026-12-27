@@ -91,7 +91,7 @@ def use_tiny_models(stack, driver):
         stack.enter_context(patch.object(driver, method, loader(factory)))
 
 
-def check_state(output, epoch, target):
+def check_state(output, epoch, target, architecture, preview):
     import torch
     from PIL import Image
 
@@ -108,6 +108,7 @@ def check_state(output, epoch, target):
         "Unexpected epoch or optimizer step",
     )
     require(meta["optimizer"] == "AdamW", "Expected AdamW")
+    require(meta["architecture"] == architecture, "Unexpected model architecture in training state")
     rng = torch.load(state / "rng.pt", weights_only=True, map_location="cpu")
     require(
         "training_generator" in rng and (target != "mps" or "mps" in rng),
@@ -116,11 +117,12 @@ def check_state(output, epoch, target):
     previews = list((output / "sample").glob(f"validation_e{epoch:06d}_*.png"))
     require(previews, f"No preview for epoch {epoch}")
     with Image.open(previews[0]) as image:
+        require(image.size == (preview, preview), f"Unexpected preview size {image.size}")
         image.verify()
     return state
 
 
-def compare_runs(first, resumed, up):
+def compare_runs(first, resumed, up, losses):
     import torch
     from PIL import Image
     from safetensors.torch import load_file
@@ -130,11 +132,13 @@ def compare_runs(first, resumed, up):
         json.loads((state / "training_state.json").read_text())["validation_snapshot"] for state in final
     ]
     require(snapshots[0] and snapshots[0] == snapshots[1], "Validation snapshot changed on resume")
-    losses, previews = [], []
-    for output in (first, resumed):
+    require(len(losses) == 2, "Expected one final validation loss per run")
+    previews = []
+    for output, loss in zip((first, resumed), losses):
         log = output / ".fizgig_loss_validation.jsonl"
         entries = [json.loads(s) for s in log.read_text().splitlines()]
-        losses.append(next(e["v"] for e in entries if e.get("k") == "val" and e["s"] == 2))
+        logged = next(e["v"] for e in entries if e.get("k") == "val" and e["s"] == 2)
+        require(logged == round(loss, 6), "Validation log does not match the measured loss")
         with Image.open(next((output / "sample").glob("validation_e000002_*.png"))) as image:
             previews.append((image.size, image.convert("RGBA").tobytes()))
     opt_a, opt_b = (
@@ -144,7 +148,14 @@ def compare_runs(first, resumed, up):
     moments = all(
         torch.equal(opt_a[k][key], opt_b[k][key]) for k in opt_a for key in ("exp_avg", "exp_avg_sq", "step")
     )
+    parameter_count = len(opt_a)
     del opt_a, opt_b
+    # Export conversion can obscure differences in the native training weights.
+    a, b = (load_file(state / "lora.safetensors") for state in final)
+    require(a and a.keys() == b.keys(), "Different native tensor sets after resume")
+    native_count = len(a)
+    native_match = all(torch.equal(a[k], b[k]) for k in a)
+    del a, b
     a, b = (load_file(root / "validation.safetensors") for root in (first, resumed))
     require(a and a.keys() == b.keys(), "Different LoRA tensor sets after resume")
     for model in (a, b):
@@ -160,6 +171,9 @@ def compare_runs(first, resumed, up):
     return {
         "validation_loss": losses,
         "identical_preview_pixels": previews[0] == previews[1],
+        "native_tensors": native_count,
+        "identical_native_weights": native_match,
+        "adamw_parameters": parameter_count,
         "identical_adamw_state": moments,
         "exported_tensors": len(a),
         "max_abs_export_delta": peak,
@@ -212,7 +226,7 @@ def run(root, files, target, report, stage):
     checks = {"training": 0, "inference": 0}
     report["unet_calls" if family == "sdxl" else "dit_calls"] = checks
 
-    def observe(dit, x):
+    def observe(dit, x, result):
         if family == "flux3":
             x = x.data["image"]
         elif isinstance(x, list):  # Z-Image
@@ -221,9 +235,21 @@ def run(root, files, target, report, stage):
             next(dit.parameters()).device.type == x.device.type == target,
             "Unexpected training or inference device",
         )
+        outputs = result if isinstance(result, (list, tuple)) else [result]
+        require(outputs and all(t.device.type == target for t in outputs), f"Unexpected {family} output device")
         checks["training" if torch.is_grad_enabled() else "inference"] += 1
 
+    # The public loss log rounds to six places. Compare the original values as well.
+    losses = []
+    add_validation = train.StepLog.add_validation
+
+    def observed_validation(self, step, epoch, loss, *args, **kwargs):
+        if step == 2:
+            losses.append(float(loss))
+        return add_validation(self, step, epoch, loss, *args, **kwargs)
+
     with ExitStack() as stack:
+        stack.enter_context(patch.object(train.StepLog, "add_validation", observed_validation))
         if target == "cpu":
             stack.enter_context(patch.object(train, "default_device", return_value="cpu"))
             stack.enter_context(patch.object(cache, "default_device", return_value="cpu"))
@@ -253,8 +279,9 @@ def run(root, files, target, report, stage):
 
             def observed_forward(self, *args, **kwargs):
                 dit, x = (self, args[0]) if anima else args[:2]
-                observe(dit, x)
-                return original(self, *args, **kwargs)
+                result = original(self, *args, **kwargs)
+                observe(dit, x, result)
+                return result
 
             stack.enter_context(patch.object(owner, method, observed_forward))
         else:
@@ -262,7 +289,7 @@ def run(root, files, target, report, stage):
 
             def observed_load(self, path, device):
                 dit = load(self, path, device)
-                dit.register_forward_pre_hook(lambda mod, args: observe(mod, args[0]))
+                dit.register_forward_hook(lambda mod, args, result: observe(mod, args[0], result))
                 return dit
 
             stack.enter_context(patch.object(driver, "load_dit", observed_load))
@@ -315,24 +342,25 @@ def run(root, files, target, report, stage):
                 "Unexpected training step count",
             )
             if output == first:
-                options["resume_state_dir"] = str(check_state(output, 1, target))
+                options["resume_state_dir"] = str(check_state(output, 1, target, desc.arch_id, preview))
                 # Resuming in a separate directory keeps both exports available for comparison.
                 resumed.mkdir()
                 for snapshot in first.glob(".fizgig_val_validation*.pt"):
                     shutil.copyfile(snapshot, resumed / snapshot.name)
-            check_state(output, 2, target)
+            check_state(output, 2, target, desc.arch_id, preview)
             gc.collect()
             if target == "mps":
                 torch.mps.synchronize()
                 torch.mps.empty_cache()
         stage("Compare exported weights")
-        report["resume"] = compare_runs(first, resumed, desc.lora.up)
+        report["resume"] = compare_runs(first, resumed, desc.lora.up, losses)
         stage("Reload exported LoRA")
         from macos_lora_reload import verify_reload
 
+        before = checks["inference"]
         report["reload"] = verify_reload(checkpoint, str(resumed / "validation.safetensors"), target, root,
                                          family=family, text_encoder=te, vae_path=vae, tiny=tiny)
-        require(checks["inference"] > 0, "No inference on the requested device")
+        require(checks["inference"] > before, "No reloaded inference on the requested device")
 
 
 def main():
@@ -343,7 +371,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--family", choices=SUPPORTED_FAMILIES, help="Without weights, run a tiny offline test.")
-    parser.add_argument("--checkpoint", type=Path, help="Use a full local SDXL .safetensors checkpoint.")
+    parser.add_argument("--checkpoint", type=Path, help="SDXL checkpoint or alias for --dit with --family anima.")
     parser.add_argument("--anima-root", type=Path, help="Local Anima models directory containing the split weights.")
     parser.add_argument("--dit", type=Path, help="Local BF16 diffusion model")
     parser.add_argument("--text-encoder", type=Path, help="Local BF16 text encoder")
@@ -357,13 +385,18 @@ def main():
         help="Linux development check with tiny models only.",
     )
     args = parser.parse_args()
+    # Accept commands from the original Anima Base validation script.
+    if args.family == "anima" and args.checkpoint:
+        if args.dit:
+            parser.error("Choose either --dit or --checkpoint for Anima Base.")
+        args.dit, args.checkpoint = args.checkpoint, None
     split = any((args.anima_root, args.dit, args.text_encoder, args.vae, args.tokenizers, args.training_adapter))
     family = args.family or ("anima" if split else "sdxl")
     anima = family in ("anima", "anima_29b")
     if args.cpu_control and (args.checkpoint or split or sys.platform != "linux"):
         parser.error("CPU control is reserved for tiny Linux tests.")
     if (args.checkpoint and family != "sdxl") or (split and family == "sdxl"):
-        parser.error("Use --checkpoint only for SDXL, split files for the other families.")
+        parser.error("Use --checkpoint for SDXL and split files for the other families.")
     if (args.anima_root or args.tokenizers) and not anima:
         parser.error("--anima-root and --tokenizers are only for the two Anima models.")
     if args.training_adapter and not get(family).training_adapter:
@@ -423,6 +456,8 @@ def main():
         "status": "incomplete",
         "stages": [],
     }
+    if files:
+        report["weights"] = {key: Path(path).name for key, path in files.items()}
     summary = root / "report.json"
     start = time.monotonic()
 
@@ -445,7 +480,8 @@ def main():
         losses = comparison["validation_loss"]
         match = (
             comparison["identical_exports"] and comparison["identical_adamw_state"]
-            and comparison["identical_preview_pixels"] and losses[0] == losses[1]
+            and comparison["identical_native_weights"] and comparison["identical_preview_pixels"]
+            and losses[0] == losses[1]
         )
         report["status"] = "passed" if match else "review_resume_differences"
     except BaseException as exc:

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
 PRESET_RANKS = {
-    "anima": [16, 16, 32], "sdxl": [16, 32], "anima_29b": [16, 16, 32],
+    "anima": [16, 16, 16, 32], "sdxl": [16, 32], "anima_29b": [16, 16, 32],
     "zimage": [8, 16, 16], "zimage_base": [8, 16, 16], "flux3": [16, 16, 32],
     "qwen_image21": [8, 8, 16, 16], "moss_image": [16, 16, 32, 32],
 }
@@ -72,7 +72,8 @@ def check_server(proc, port, images, split):
         request("/api/prefs", {"changes": paths})
         prefs = request("/api/prefs")["models"]
         require(all(prefs[k] == path for k, path in paths.items()), f"{family} failed to save model paths")
-        check_plan(request, family, desc["form"], ranks, images, paths)
+        by_role = {f["role"]: paths[f["pref_key"]] for f in desc["model_files"] if f["pref_key"] in paths}
+        check_plan(request, family, desc["form"], ranks, images, by_role)
         layout = request(f"/api/studio/layout?family={family}")
         require(layout["key"] == family and layout["size"] == "512" and not layout["reference_kind"]
                 and not layout["dit_fast"] and not layout["turbo_preview"], f"Unexpected {family} Studio settings")
@@ -98,15 +99,20 @@ def check_plan(request, family, form, ranks, images, paths):
         plan = request("/api/plan", payload)
         require(not plan["problems"] and plan["stages"], f"{family} plan failed: {plan['problems']}")
         command = plan["stages"][-1]["cmd"]
-        for option, value in (("--precision", "bf16"), ("--optimizer_type", "adamw"), ("--compile_blocks", "off")):
-            require(command[command.index(option) + 1] == value, f"Unexpected {option}")
-        require(all(path in command for path in paths.values()), f"{family} missing training model or adapter")
-        require(not {"--speed_lora", "--preview_checkpoint", "--preview_int8", "--look_lora"} & set(command),
-                f"Unexpected {family} preview override")
-        if family == "anima":
-            for stage, key in (("latents", "anima_vae"), ("text", "anima_text_encoder")):
-                cache = next(s["cmd"] for s in plan["stages"] if stage in s["cmd"])
-                require(cache[cache.index("--model") + 1] == paths[key], f"Incorrect cache file for {stage}")
+        expected = dict(paths, family=family, precision="bf16", optimizer_type="adamw", compile_blocks="off",
+                        sample_width="512", sample_height="512", network_dim=str(rank))
+        if family == "anima" and name == presets[0]:
+            expected["max_train_epochs"] = "1"
+            require(float(command[command.index("--network_alpha") + 1]) == 8, "Expected Anima Standard alpha 8")
+        for key, value in expected.items():
+            flag = "--" + key
+            require(flag in command and command[command.index(flag) + 1] == value, f"Unexpected {family} {flag}")
+        require(not {"--speed_lora", "--preview_checkpoint", "--preview_int8", "--look_lora", "--blocks_to_swap",
+                     "--batch_size_auto", "--auto_recaption"} & set(command), f"Unexpected CUDA options for {family}")
+        for stage, role in (("latents", "vae"), ("text", "text_encoder")):
+            cache = next(s["cmd"] for s in plan["stages"] if stage in s["cmd"])
+            require(cache[cache.index("--model") + 1] == paths.get(role, paths["dit"]),
+                    f"Incorrect {family} cache file for {stage}")
     values["OPTIMIZER_TYPE"] = "adamw8bit"
     blocked = request("/api/plan", payload)
     require(not blocked["stages"] and any("AdamW" in issue for issue in blocked["problems"]),

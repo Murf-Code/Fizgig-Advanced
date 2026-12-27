@@ -62,6 +62,12 @@ def test_mac_browser_preset_round_trip_and_training_plan(monkeypatch, tmp_path, 
         assert state["kind"] == "standard" and state["vram_plan"]["unavailable"]
         assert "KREA2_AUTO_RECAPTION" in state["hidden"]
     assert desc.presets[0][1] == original
+    if key == "anima":
+        assert "Anima Standard" in presets[0]
+        assert any("Anima Character" in name for name in presets)
+        assert int(values["NETWORK_DIM"]) == 16 and int(values["NETWORK_ALPHA"]) == 8
+        assert int(values["MAX_TRAIN_EPOCHS"]) == 1 and float(values["LEARNING_RATE"]) == 1e-4
+        assert values["DATASET_MEGAPIXELS"] == "0.5"
 
     # Start builds subprocess commands only. The checkpoint is never loaded.
     images = tmp_path / "photos"
@@ -83,7 +89,7 @@ def test_mac_browser_preset_round_trip_and_training_plan(monkeypatch, tmp_path, 
     for flag, expected in (("--optimizer_type", "adamw"), ("--precision", "bf16"),
                            ("--compile_blocks", "off"), ("--sample_width", "512"), ("--sample_height", "512")):
         assert cmd[cmd.index(flag) + 1] == expected
-    assert "--auto_recaption" not in cmd
+    assert not {"--auto_recaption", "--blocks_to_swap", "--batch_size_auto"} & set(cmd)
     assert not {"--speed_lora", "--preview_checkpoint", "--preview_int8", "--look_lora"} & set(cmd)
     if desc.training_adapter:
         assert cmd[cmd.index("--training_adapter") + 1] == saved[desc.training_adapter]
@@ -252,3 +258,14 @@ def test_mac_picker_requires_framework_python(monkeypatch, framework):
     if not framework:
         monkeypatch.setattr(native_pick.subprocess, "run", lambda *a, **kw: pytest.fail("launched Tk"))
         assert native_pick.pick("", True) == {"unavailable": True}
+        assert native_pick.pick("", False) == {"unavailable": True}
+
+
+def test_anima_local_tokenizers_reach_mps_worker(monkeypatch, tmp_path):
+    monkeypatch.setenv("FIZGIG_GPU_BACKEND", "mps")
+    monkeypatch.setenv("FIZGIG_ANIMA_TOKENIZERS", str(tmp_path))
+    popen = Mock()
+    monkeypatch.setattr(server.subprocess, "Popen", popen)
+    server._popen(["worker"])
+    env = popen.call_args.kwargs["env"]
+    assert env["FIZGIG_GPU_BACKEND"] == "mps" and env["FIZGIG_ANIMA_TOKENIZERS"] == str(tmp_path)

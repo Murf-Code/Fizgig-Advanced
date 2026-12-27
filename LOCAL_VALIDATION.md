@@ -30,6 +30,8 @@ On an Apple Silicon Mac with native arm64 Python 3.12 and macOS 14 or later, run
      --tokenizers "/path/to/training/anima-base-v1.0"
    ```
 
+   The original Mac validation command used `--family anima --checkpoint` for the DiT. This spelling still works in place of `--family anima --dit`.
+
 3. Verify the result before launching another job. Each run creates its own folder below `user_data/validation`. Use `--output "/path/to/results"` for a different parent folder. The path appears in Terminal.
 
 ## Anima 2.9B
@@ -64,8 +66,8 @@ For Z-Image Turbo and Qwen Image 2.1, also supply `--training-adapter` with the 
 ## Interpret the results
 
 - The runner starts an isolated local HTTP server and checks both model menus, presets, command plans, rejection of CUDA-only settings and unified RAM reporting. It then exercises the selected training backend directly through caching, training, previews, save, resume and reloading the exported LoRA.
-- Open `report.json`. Confirm the requested `family`, `target` of `mps`, `model` of `tiny` or `full`, the training settings and three training forwards. The runner compares final validation loss, exported tensors, AdamW state and epoch-two preview pixels after two uninterrupted epochs and after restarting at the end of epoch one. Exit code 2 with `review_resume_differences` means the comparison found differences. Check their magnitude and reproducibility. An incomplete report identifies the last stage started.
-- Inspect `base.png` and `adapted.png`. The reload check verifies adapter module coverage, finite values and image dimensions. Pixel differences show the effect of the adapter under a fixed seed. Two training steps are too few to evaluate learning quality.
+- Open `report.json`. Confirm the requested `family`, `target` of `mps`, `model` of `tiny` or `full`, the training settings and three training forwards. The runner checks the saved architecture and preview size, then compares full-precision final validation loss, native training weights, exported tensors, AdamW state and epoch-two preview pixels after two uninterrupted epochs and after restarting at the end of epoch one. Exit code 2 with `review_resume_differences` means the comparison found differences. Check their magnitude and reproducibility. An incomplete report identifies the last stage started.
+- Inspect `base.png` and `adapted.png`. The reload check verifies fresh inference on the requested device, adapter module coverage, finite values and image dimensions. For Anima Base it uses CFG 3, matching the M1 Pro reference renders. Pixel differences show the effect of the adapter under a fixed seed. Two training steps are too few to evaluate learning quality.
 - Record memory pressure and any CPU fallback warnings. Keep PyTorch's memory limits enabled. Peak process RSS in the report excludes subprocesses and is only one measure of unified memory use. Check the `mps_fallback` field. If an unsupported operation stops the strict run, record that failure before trying a separate run with `PYTORCH_ENABLE_MPS_FALLBACK=1`.
 
 ## Safari check
@@ -73,25 +75,27 @@ For Z-Image Turbo and Qwen Image 2.1, also supply `--training-adapter` with the 
 With the previous run finished, start a separate session using a temporary preferences folder.
 
 ```bash
-FIZGIG_USER_DATA="$(mktemp -d)" bash Fizgig.command --anima-root "$HOME/stable-diffusion/models"
+PYTORCH_ENABLE_MPS_FALLBACK=0 FIZGIG_USER_DATA="$(mktemp -d)" bash Fizgig.command --anima-root "$HOME/stable-diffusion/models"
 ```
 
-Visit the printed loopback URL in Safari. Check the file and folder pickers, the Anima Character preset, SDXL selection and the Unified RAM display. Confirm the three Anima paths in Preferences. With full Anima files, start a single epoch using the generated `sample images` folder and a fresh output directory. Check the preview and export, open the LoRA in Studio and render an image. Stop the test server afterward.
+Visit the printed loopback URL in Safari. Check the file and folder pickers, the Anima Standard preset, SDXL selection and the Unified RAM display. Confirm the three Anima paths in Preferences. With full Anima files, run **Anima Standard** on the generated `sample images` folder with previews off, EMA 0.98 and a fresh output directory. Compare the displayed loss with the first step in the loss log, rounded to four decimal places. Check the export, open the LoRA in Studio and render an image. Stop the test server afterward.
 
 Report hardware, macOS and PyTorch versions, results per family and model size, memory observations, failures, skipped checks and report locations. Keep all files local.
 
 ## Checks performed for this package
 
-Linux CPU controls used miniature weights with simulated Mac browser settings. All eight profiles reproduced the final validation loss, exported tensors, AdamW state and preview pixels after resuming. Each exported adapter loaded and affected the generated latents. The Anima fixtures write separate safetensors files, use small synthetic vocabularies and retain all 28 or 40 DiT blocks.
+Linux CPU controls used miniature weights with simulated Mac browser settings. All eight profiles reproduced the final validation loss, native training weights, exported tensors, AdamW state and preview pixels after resuming. Each exported adapter loaded and affected the generated latents. The Anima fixtures write separate safetensors files, use small synthetic vocabularies and retain all 28 or 40 DiT blocks.
 
-The live HTTP check exercises training plans with placeholder files for 25 Mac presets. Separate controls exercise the cache and training commands generated by the Anima browser form and a miniature Anima Studio render. For a Linux control with the project dependencies installed, run `python checks/macos_e2e.py --cpu-control --family KEY`. The control never loads full checkpoints.
+The live HTTP check exercises training plans with placeholder files for 26 Mac presets. Separate controls exercise the cache and training commands generated by the Anima browser form and a miniature Anima Studio render. For a Linux control with the project dependencies installed, run `python checks/macos_e2e.py --cpu-control --family KEY`. The control never loads full checkpoints.
 
 An additional Linux CPU run used those miniature Anima weights with the 704 × 704 training settings and 512 × 512 previews. Validation loss, all 840 exported tensors, AdamW state and preview pixels matched after resume. The loader attached all 280 LoRA modules. This checks the training workflow at the reference image size. It does not measure full model memory use or Metal performance.
 
 ## Separate M1 Pro reference run
 
-The local validation session used a separately patched copy on an M1 Pro with 32 GiB of unified memory, macOS 26.5 and PyTorch 2.15.0. This ZIP still needs its own full-size Metal and Safari checks.
+On 2026-12-26, a separately patched copy of the original validation ZIP ran on an M1 Pro with 32 GiB of unified memory, macOS 26.5, arm64 Python 3.12.16, PyTorch 2.15.0 and Safari 26.5. The following results summarize the seven reports from that copy. This revision still needs its own Metal and Safari checks, including the six newer profiles.
 
-- Full Anima Base v1.0 ran with the 704 × 704 settings above and MPS fallback disabled. Final validation loss was 0.000986 for both runs. All 840 exported tensors, AdamW state and epoch-two preview pixels matched after resume. The loader attached all 280 LoRA modules.
-- Safari file and folder selection worked with the in-page picker. A one-step training job initially displayed zero loss. The fix in this package updates the run card after recording the current step on MPS. The separate Safari retest displayed 0.0016 for a logged loss of 0.001633 and reproduced all 840 exported tensors.
-- Miniature SDXL matched all 144 exported tensors and AdamW state after resume. No complete SDXL checkpoint was available for a full-size test.
+- Two full Anima Base v1.0 runs used the offline 704 × 704 settings above with EMA and MPS fallback disabled. Both reproduced the final validation loss of 0.000985686550848186 after resume. All 840 native tensors, 840 exported tensors, AdamW state for 560 parameters and epoch-two preview pixels matched. Reload attached all 280 modules. With seed 42 and four steps at 512 × 512, the adapter changed 247,460 pixels. Both renders looked blurry and green tinted.
+- Safari file and folder selection worked with the in-page picker. A one-step Anima Standard job with EMA 0.98 and previews off initially displayed zero loss. The fix in this package updates the run card after recording the current step on MPS. The separate Safari retest displayed 0.0016 for a logged loss of 0.001633 and reproduced all 840 exported tensors.
+- Three miniature SDXL runs matched all 144 exported tensors, AdamW state and preview pixels after resume. No complete SDXL checkpoint was available for a full-size test.
+- With PyTorch memory limits enabled, neither full run ran out of memory. System-wide memory pressure reached warning levels on 9 of 113 samples in the first run and 1 of 104 in the second. Neither reached critical pressure. System swap peaked at 9.92 and 9.45 GiB respectively. Other apps contribute to these figures.
+- The targeted Mac test suite passed 71 tests with three warnings. `pip check` also passed.

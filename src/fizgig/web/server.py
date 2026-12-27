@@ -1366,7 +1366,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         python=sys.executable,
         repo_dir=BASE_DIR, image_folder=str(image_folder or "").strip(),
         cache_root=pref_path(prefs, "cache_dir"), samples_dir=os.path.join(out_dir, "sample"),
-        inference_int8=str(prefs.get("inference_int8", "")).strip() in ("1", "True", "true"),
+        inference_int8=not mps_requested() and str(prefs.get("inference_int8", "")).strip() in ("1", "True", "true"),
         vram_reclaim={k: prefs.get(k, d) for k, d in launch.RECLAIM_PREF_DEFAULTS.items()},
         captioner=captioner if captioner and os.path.isfile(captioner) else "",
         caption_overrides=dict(raw_ovr) if isinstance(raw_ovr, dict) else {},
